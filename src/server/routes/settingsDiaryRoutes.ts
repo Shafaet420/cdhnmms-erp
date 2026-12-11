@@ -1,0 +1,340 @@
+import type { Express } from 'express';
+import {
+  verifyTenantGuard,
+  requireRoles,
+  ACADEMIC_WRITE_ROLES,
+  type AuthRequest,
+} from '../../middleware/auth.ts';
+import { getStudents } from '../../db/students.ts';
+import { mutateTenantSettingsAtomic } from '../../db/settings.ts';
+import {
+  resolveAuthorizedTenantId,
+  resolveCallerStudentIds,
+} from '../serverHelpers.ts';
+import { toSafeClientError } from '../concurrencyLock.ts';
+
+function sanitizeDiaryInput(raw: any, tenantId: string, existingId?: string) {
+  const cleanStr = (v: unknown, maxLen: number) =>
+    typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
+  const id = existingId || cleanStr(raw?.id, 128) || `dry-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  return {
+    id,
+    institution_id: tenantId,
+    date: cleanStr(raw?.date, 32) || new Date().toISOString().split('T')[0],
+    class_id: cleanStr(raw?.class_id, 80),
+    class_name: cleanStr(raw?.class_name, 120),
+    section: cleanStr(raw?.section, 40),
+    subject_id: cleanStr(raw?.subject_id, 80),
+    subject_name: cleanStr(raw?.subject_name, 140),
+    teacher_id: cleanStr(raw?.teacher_id, 128),
+    teacher_name: cleanStr(raw?.teacher_name, 140),
+    class_work: cleanStr(raw?.class_work, 2000),
+    home_work: cleanStr(raw?.home_work, 2000),
+    lesson_topic: cleanStr(raw?.lesson_topic, 500),
+    notes: cleanStr(raw?.notes, 1000),
+    attachment_url: cleanStr(raw?.attachment_url, 500) || undefined,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export function registerSettingsDiaryRoutes(app: Express) {
+  app.post('/api/settings/daily-diaries', verifyTenantGuard, requireRoles(ACADEMIC_WRITE_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (!body.subject_name && !body.class_work && !body.home_work && !body.lesson_topic) {
+        return res.status(400).json({
+          success: false,
+          error: 'ডাইরীর বিষয় বা পাঠের বিবরণ প্রদান করুন।',
+        });
+      }
+      const cleanEntry = sanitizeDiaryInput(body, tenantId);
+      const { updated, result: savedEntry } = await mutateTenantSettingsAtomic<any>(tenantId, (bundle) => {
+        const existingDiaries = Array.isArray(bundle.dailyDiaries) ? bundle.dailyDiaries : [];
+        const existing = existingDiaries.find((d: any) => d.id === cleanEntry.id);
+        const merged = {
+          ...(existing || {}),
+          ...cleanEntry,
+          created_at: existing?.created_at || body.created_at || new Date().toISOString(),
+          completed_by_students: existing?.completed_by_students || {},
+          signed_by_guardians: existing?.signed_by_guardians || {},
+        };
+        const nextDiaries = existing
+          ? existingDiaries.map((d: any) => (d.id === cleanEntry.id ? merged : d))
+          : [merged, ...existingDiaries].slice(0, 1500);
+        return {
+          next: { dailyDiaries: nextDiaries },
+          result: merged,
+        };
+      });
+      res.status(201).json({
+        success: true,
+        data: {
+          entry: savedEntry,
+          dailyDiaries: updated.dailyDiaries || [],
+          updated_at: updated.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to create daily diary') });
+    }
+  });
+
+  app.put('/api/settings/daily-diaries/:id', verifyTenantGuard, requireRoles(ACADEMIC_WRITE_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const diaryId = String(req.params.id || '').trim();
+      if (!diaryId) {
+        return res.status(400).json({ success: false, error: 'Diary ID is required' });
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      let found = false;
+      const { updated, result: savedEntry } = await mutateTenantSettingsAtomic<any>(tenantId, (bundle) => {
+        const existingDiaries = Array.isArray(bundle.dailyDiaries) ? bundle.dailyDiaries : [];
+        let updatedItem: any = null;
+        const nextDiaries = existingDiaries.map((d: any) => {
+          if (d.id !== diaryId) return d;
+          found = true;
+          const sanitized = sanitizeDiaryInput({ ...d, ...body }, tenantId, diaryId);
+          // Strictly preserve concurrent student homework completions & guardian signatures
+          updatedItem = {
+            ...d,
+            ...sanitized,
+            completed_by_students: d.completed_by_students || {},
+            signed_by_guardians: d.signed_by_guardians || {},
+          };
+          return updatedItem;
+        });
+        return {
+          next: found ? { dailyDiaries: nextDiaries } : {},
+          result: updatedItem,
+        };
+      });
+      if (!found) {
+        return res.status(404).json({ success: false, error: 'ডাইরী এন্ট্রি পাওয়া যায়নি।' });
+      }
+      res.json({
+        success: true,
+        data: {
+          entry: savedEntry,
+          dailyDiaries: updated.dailyDiaries || [],
+          updated_at: updated.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to update daily diary') });
+    }
+  });
+
+  app.delete('/api/settings/daily-diaries/:id', verifyTenantGuard, requireRoles(ACADEMIC_WRITE_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const diaryId = String(req.params.id || '').trim();
+      if (!diaryId) {
+        return res.status(400).json({ success: false, error: 'Diary ID is required' });
+      }
+      const { updated } = await mutateTenantSettingsAtomic(tenantId, (bundle) => {
+        const existingDiaries = Array.isArray(bundle.dailyDiaries) ? bundle.dailyDiaries : [];
+        return {
+          next: {
+            dailyDiaries: existingDiaries.filter((d: any) => d.id !== diaryId),
+          },
+        };
+      });
+      res.json({
+        success: true,
+        data: {
+          dailyDiaries: updated.dailyDiaries || [],
+          updated_at: updated.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to delete daily diary') });
+    }
+  });
+
+  app.patch('/api/settings/diary-interaction', verifyTenantGuard, async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const callerRole = String(req.user?.role || '');
+      const callerRoles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
+        ? (req.user as any).roles.map((r: any) => String(r))
+        : callerRole
+        ? [callerRole]
+        : [];
+      const callerUid = String(req.user?.uid || '');
+      const isStaffCaller = Boolean(
+        req.user?.is_super_admin ||
+          callerRoles.includes('super_admin') ||
+          callerRoles.some((r) => ACADEMIC_WRITE_ROLES.includes(r))
+      );
+      const { diaryId, classId, date, studentId, action, is_completed, remarks } = req.body || {};
+      const studentKey = studentId ? String(studentId).trim() : callerUid.trim();
+      const allowedClassIds = new Set<string>();
+      let callerAllowedIds = new Set<string>();
+
+      if (!isStaffCaller) {
+        const isGuardianCaller = callerRoles.includes('guardian');
+        const isStudentCaller = callerRoles.includes('student');
+        if (!isStudentCaller && !isGuardianCaller) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: Unauthorized role for diary interaction',
+          });
+        }
+        if (isStudentCaller && !isGuardianCaller && action !== 'homework') {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: Students can only update homework completion status',
+          });
+        }
+        callerAllowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+        if (!studentKey || !callerAllowedIds.has(studentKey)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: You can only update diary entries for your own student profile',
+          });
+        }
+        try {
+          const tenantStudents = await getStudents(tenantId);
+          for (const s of tenantStudents || []) {
+            const sid = String(s.id || '');
+            const scode = String(s.student_id || s.studentId || s.metaPayload?.student_id || '');
+            if (sid === studentKey || scode === studentKey || callerAllowedIds.has(sid) || callerAllowedIds.has(scode)) {
+              const cid = String(s.class_id || s.classId || s.metaPayload?.class_id || '');
+              if (cid) allowedClassIds.add(cid);
+            }
+          }
+        } catch {
+          // ignore student class lookup error
+        }
+      }
+
+      const { updated } = await mutateTenantSettingsAtomic(tenantId, (bundle) => {
+        const existingDiaries = Array.isArray(bundle.dailyDiaries) ? bundle.dailyDiaries : [];
+        const nowIso = new Date().toISOString();
+
+        const nextDiaries = existingDiaries.map((d: any) => {
+          if (!isStaffCaller && allowedClassIds.size > 0 && d.class_id && !allowedClassIds.has(String(d.class_id))) {
+            return d;
+          }
+          if (action === 'homework' && d.id === diaryId) {
+            const completedFlag = Boolean(is_completed);
+            const nextCompletedBy = studentKey
+              ? {
+                  ...(d.completed_by_students || {}),
+                  [studentKey]: {
+                    is_completed: completedFlag,
+                    completed_at: completedFlag ? nowIso : undefined,
+                  },
+                }
+              : d.completed_by_students;
+            return {
+              ...d,
+              ...(isStaffCaller && !studentId
+                ? {
+                    is_completed: completedFlag,
+                    completed_at: completedFlag ? nowIso : undefined,
+                  }
+                : {}),
+              completed_by_students: nextCompletedBy,
+            };
+          }
+          if (action === 'sign' && d.id === diaryId) {
+            const cleanRemarks =
+              (typeof remarks === 'string' && remarks.trim().slice(0, 500)) ||
+              d.guardian_remarks ||
+              'অভিভাবক কর্তৃক যাচাইকৃত ও স্বাক্ষরিত।';
+            const nextSignedBy = studentKey
+              ? {
+                  ...(d.signed_by_guardians || {}),
+                  [studentKey]: {
+                    guardian_signed: true,
+                    guardian_signed_at: nowIso,
+                    guardian_remarks: cleanRemarks,
+                  },
+                }
+              : d.signed_by_guardians;
+            return {
+              ...d,
+              ...(isStaffCaller && !studentId
+                ? {
+                    guardian_signed: true,
+                    guardian_signed_at: nowIso,
+                    guardian_remarks: cleanRemarks,
+                  }
+                : {}),
+              signed_by_guardians: nextSignedBy,
+            };
+          }
+          if (action === 'batch_sign' && d.class_id === classId && d.date === date) {
+            const cleanRemarks =
+              (typeof remarks === 'string' && remarks.trim().slice(0, 500)) ||
+              d.guardian_remarks ||
+              'অভিভাবক কর্তৃক আজকের সকল পাঠ যাচাইকৃত।';
+            const nextSignedBy = studentKey
+              ? {
+                  ...(d.signed_by_guardians || {}),
+                  [studentKey]: {
+                    guardian_signed: true,
+                    guardian_signed_at: nowIso,
+                    guardian_remarks: cleanRemarks,
+                  },
+                }
+              : d.signed_by_guardians;
+            return {
+              ...d,
+              ...(isStaffCaller && !studentId
+                ? {
+                    guardian_signed: true,
+                    guardian_signed_at: nowIso,
+                    guardian_remarks: cleanRemarks,
+                  }
+                : {}),
+              signed_by_guardians: nextSignedBy,
+            };
+          }
+          return d;
+        });
+
+        return {
+          next: {
+            dailyDiaries: nextDiaries,
+          },
+        };
+      });
+
+      const responseDiaries = isStaffCaller
+        ? updated.dailyDiaries
+        : (updated.dailyDiaries || []).map((diary: any) => {
+            const filteredCompleted: Record<string, any> = {};
+            if (diary.completed_by_students && typeof diary.completed_by_students === 'object') {
+              for (const [k, v] of Object.entries(diary.completed_by_students)) {
+                if (callerAllowedIds.has(String(k))) filteredCompleted[k] = v;
+              }
+            }
+            const filteredSigned: Record<string, any> = {};
+            if (diary.signed_by_guardians && typeof diary.signed_by_guardians === 'object') {
+              for (const [k, v] of Object.entries(diary.signed_by_guardians)) {
+                if (callerAllowedIds.has(String(k))) filteredSigned[k] = v;
+              }
+            }
+            return {
+              ...diary,
+              completed_by_students: filteredCompleted,
+              signed_by_guardians: filteredSigned,
+            };
+          });
+
+      res.json({
+        success: true,
+        data: {
+          dailyDiaries: responseDiaries,
+          updated_at: updated.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to update diary interaction') });
+    }
+  });
+}

@@ -1,0 +1,402 @@
+import type { Express } from 'express';
+import {
+  verifyTenantGuard,
+  requireRoles,
+  INSTITUTION_ADMIN_ROLES,
+  DELETE_AUTHORITY_ROLES,
+  STAFF_MANAGEMENT_ROLES,
+  blockAccountLoginIdentifiers,
+  sanitizeRestrictedProfileUpdateBody,
+  type AuthRequest,
+} from '../../middleware/auth.ts';
+import {
+  getTeachers,
+  createTeacher,
+  deleteTeacher,
+  updateTeacher,
+  getStaff,
+  createStaff,
+  updateStaff,
+  deleteStaff,
+} from '../../db/teachers.ts';
+import {
+  resolveAuthorizedTenantId,
+  sanitizeEmployeePayrollFields,
+  sanitizeEmployeeForLearnerView,
+} from '../serverHelpers.ts';
+import { toSafeClientError } from '../concurrencyLock.ts';
+import { validateAndNormalizeEmployeeInput } from '../studentAdmissionValidators.ts';
+import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+
+const HR_SENSITIVE_ROLES = new Set<string>([...INSTITUTION_ADMIN_ROLES, 'accountant']);
+
+function canViewOrEditSensitiveHr(req: AuthRequest): boolean {
+  if (req.user?.is_super_admin) return true;
+  const roles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
+    ? (req.user as any).roles
+    : req.user?.role
+    ? [req.user.role]
+    : [];
+  return roles.some((r) => HR_SENSITIVE_ROLES.has(String(r)));
+}
+
+function canEditEmployeeRoles(req: AuthRequest): boolean {
+  if (req.user?.is_super_admin) return true;
+  const roles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
+    ? (req.user as any).roles
+    : req.user?.role
+    ? [req.user.role]
+    : [];
+  return roles.some((r) => INSTITUTION_ADMIN_ROLES.includes(String(r)));
+}
+
+export function registerStaffAndTeachersRoutes(app: Express) {
+  // Teachers Routes (Protected by verifyTenantGuard)
+  app.get('/api/teachers', verifyTenantGuard, async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const list = await getTeachers(tenantId);
+      const callerUid = String(req.user?.uid || '');
+      const isSensitiveHrViewer = canViewOrEditSensitiveHr(req);
+
+      if (!isSensitiveHrViewer) {
+        const callerRole = String(req.user?.role || '');
+        const isLearnerViewer = callerRole === 'student' || callerRole === 'guardian';
+        const sanitizedList = (list || []).map((t: any) => {
+          if (isLearnerViewer) return sanitizeEmployeeForLearnerView(t);
+          const isSelfRecord =
+            callerUid &&
+            (String(t.id || '') === callerUid ||
+              String(t.teacher_id || '') === callerUid ||
+              String(t.teacherId || '') === callerUid ||
+              String(t.metaPayload?.id || '') === callerUid ||
+              String(t.metaPayload?.teacher_id || '') === callerUid ||
+              String(t.mobile || '') === callerUid ||
+              String(t.metaPayload?.mobile || '') === callerUid);
+          return isSelfRecord ? t : sanitizeEmployeePayrollFields(t);
+        });
+        return res.json({ success: true, data: sanitizedList });
+      }
+      res.json({ success: true, data: list });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  app.post('/api/teachers', verifyTenantGuard, requireRoles(STAFF_MANAGEMENT_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const validation = validateAndNormalizeEmployeeInput(req.body, 'teacher', 'create', {
+        allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
+        allowRoleChanges: canEditEmployeeRoles(req),
+        allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+      });
+      if ('error' in validation) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+
+      const t = await createTeacher({
+        ...validation.data,
+        institution_id: tenantId,
+      });
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'CREATE',
+        module: 'TeacherManagement',
+        target_id: String(t.teacher_id || t.id || ''),
+        details: `নতুন শিক্ষক যুক্ত করা হয়েছে: ${validation.data.name_bn} (ID: ${t.teacher_id})।`,
+        severity: 'info',
+        compliance_tag: 'TEACHER_CREATED',
+      });
+
+      res.json({ success: true, data: t });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  app.put('/api/teachers/:id', verifyTenantGuard, requireRoles(STAFF_MANAGEMENT_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const targetId = String(req.params.id || '').trim();
+      const existingList = await getTeachers(tenantId);
+      const existing = (existingList || []).find((t: any) => {
+        const meta = t.metaPayload || {};
+        return (
+          String(t.id || '') === targetId ||
+          String(meta.id || '') === targetId ||
+          String(t.teacherId || t.teacher_id || meta.teacher_id || '') === targetId
+        );
+      });
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          error: 'সংশ্লিষ্ট শিক্ষক খুঁজে পাওয়া যায়নি।',
+        });
+      }
+
+      const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);
+      const validation = validateAndNormalizeEmployeeInput(restrictedBody, 'teacher', 'update', {
+        allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
+        allowRoleChanges: canEditEmployeeRoles(req),
+        allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+      });
+      if ('error' in validation) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+
+      const t = await updateTeacher(targetId, validation.data, tenantId);
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'UPDATE',
+        module: 'TeacherManagement',
+        target_id: String(existing.teacherId || existing.metaPayload?.teacher_id || targetId),
+        details: `শিক্ষকের তথ্য হালনাগাদ করা হয়েছে: ${validation.data.name_bn || existing.metaPayload?.name_bn || targetId}।`,
+        severity: 'info',
+        compliance_tag: 'TEACHER_UPDATED',
+      });
+
+      res.json({ success: true, data: t });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  app.delete('/api/teachers/:id', verifyTenantGuard, requireRoles(DELETE_AUTHORITY_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const callerUid = String(req.user?.uid || '').trim().toLowerCase();
+      const targetId = String(req.params.id || '').trim();
+      const list = await getTeachers(tenantId);
+      const matched = (list || []).find((t: any) => {
+        const meta = t.metaPayload || {};
+        return (
+          String(t.id || '') === targetId ||
+          String(meta.id || '') === targetId ||
+          String(t.teacherId || t.teacher_id || meta.teacher_id || '') === targetId
+        );
+      });
+      if (!matched) {
+        return res.status(404).json({
+          success: false,
+          error: 'মুছে ফেলার জন্য শিক্ষক খুঁজে পাওয়া যায়নি।',
+        });
+      }
+
+      const targetIds = [
+        targetId,
+        matched?.id ? String(matched.id) : undefined,
+        matched?.teacherId,
+        matched?.teacher_id,
+        matched?.metaPayload?.id,
+        matched?.metaPayload?.teacher_id,
+        matched?.mobile,
+        matched?.metaPayload?.mobile,
+        matched?.email,
+        matched?.metaPayload?.email,
+      ].filter(Boolean) as string[];
+
+      if (callerUid && targetIds.some((ident) => ident.toLowerCase() === callerUid)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: আপনি নিজের প্রোফাইল ডিলিট করতে পারবেন না।',
+        });
+      }
+
+      await deleteTeacher(targetId, tenantId);
+      blockAccountLoginIdentifiers(targetIds, tenantId);
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'DELETE',
+        module: 'TeacherManagement',
+        target_id: String(matched?.teacherId || matched?.metaPayload?.teacher_id || targetId),
+        details: `শিক্ষক প্রোফাইল অপসারণ করা হয়েছে: ${matched?.metaPayload?.name_bn || matched?.fullNameEn || targetId}।`,
+        severity: 'high',
+        compliance_tag: 'TEACHER_DELETED',
+      });
+
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  // Staff Routes (Protected by verifyTenantGuard)
+  app.get('/api/staff', verifyTenantGuard, async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const list = await getStaff(tenantId);
+      const callerUid = String(req.user?.uid || '');
+      const isSensitiveHrViewer = canViewOrEditSensitiveHr(req);
+
+      if (!isSensitiveHrViewer) {
+        const callerRole = String(req.user?.role || '');
+        const isLearnerViewer = callerRole === 'student' || callerRole === 'guardian';
+        const sanitizedList = (list || []).map((st: any) => {
+          if (isLearnerViewer) return sanitizeEmployeeForLearnerView(st);
+          const isSelfRecord =
+            callerUid &&
+            (String(st.id || '') === callerUid ||
+              String(st.employee_id || '') === callerUid ||
+              String(st.staff_id || '') === callerUid ||
+              String(st.metaPayload?.id || '') === callerUid ||
+              String(st.metaPayload?.employee_id || '') === callerUid ||
+              String(st.metaPayload?.staff_id || '') === callerUid ||
+              String(st.mobile || '') === callerUid ||
+              String(st.metaPayload?.mobile || '') === callerUid);
+          return isSelfRecord ? st : sanitizeEmployeePayrollFields(st);
+        });
+        return res.json({ success: true, data: sanitizedList });
+      }
+      res.json({ success: true, data: list });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  app.post('/api/staff', verifyTenantGuard, requireRoles(STAFF_MANAGEMENT_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const validation = validateAndNormalizeEmployeeInput(req.body, 'staff', 'create', {
+        allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
+        allowRoleChanges: canEditEmployeeRoles(req),
+        allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+      });
+      if ('error' in validation) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+
+      const s = await createStaff({
+        ...validation.data,
+        institution_id: tenantId,
+      });
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'CREATE',
+        module: 'StaffManagement',
+        target_id: String(s.staff_id || s.employee_id || s.id || ''),
+        details: `নতুন কর্মকর্তা/স্টাফ যুক্ত করা হয়েছে: ${validation.data.name_bn}।`,
+        severity: 'info',
+        compliance_tag: 'STAFF_CREATED',
+      });
+
+      res.json({ success: true, data: s });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  app.put('/api/staff/:id', verifyTenantGuard, requireRoles(STAFF_MANAGEMENT_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const targetId = String(req.params.id || '').trim();
+      const existingList = await getStaff(tenantId);
+      const existing = (existingList || []).find((st: any) => {
+        const meta = st.metaPayload || {};
+        return (
+          String(st.id || '') === targetId ||
+          String(meta.id || '') === targetId ||
+          String(st.staffId || st.staff_id || st.employee_id || meta.staff_id || meta.employee_id || '') === targetId
+        );
+      });
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          error: 'সংশ্লিষ্ট কর্মকর্তা বা স্টাফ খুঁজে পাওয়া যায়নি।',
+        });
+      }
+
+      const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);
+      const validation = validateAndNormalizeEmployeeInput(restrictedBody, 'staff', 'update', {
+        allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
+        allowRoleChanges: canEditEmployeeRoles(req),
+        allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+      });
+      if ('error' in validation) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+
+      const s = await updateStaff(targetId, validation.data, tenantId);
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'UPDATE',
+        module: 'StaffManagement',
+        target_id: String(existing.staffId || existing.metaPayload?.employee_id || targetId),
+        details: `স্টাফ প্রোফাইল হালনাগাদ করা হয়েছে: ${validation.data.name_bn || existing.metaPayload?.name_bn || targetId}।`,
+        severity: 'info',
+        compliance_tag: 'STAFF_UPDATED',
+      });
+
+      res.json({ success: true, data: s });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  app.delete('/api/staff/:id', verifyTenantGuard, requireRoles(DELETE_AUTHORITY_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const callerUid = String(req.user?.uid || '').trim().toLowerCase();
+      const targetId = String(req.params.id || '').trim();
+      const list = await getStaff(tenantId);
+      const matched = (list || []).find((st: any) => {
+        const meta = st.metaPayload || {};
+        return (
+          String(st.id || '') === targetId ||
+          String(meta.id || '') === targetId ||
+          String(st.staffId || st.staff_id || st.employee_id || meta.staff_id || meta.employee_id || '') === targetId
+        );
+      });
+      if (!matched) {
+        return res.status(404).json({
+          success: false,
+          error: 'মুছে ফেলার জন্য কর্মকর্তা বা স্টাফ খুঁজে পাওয়া যায়নি।',
+        });
+      }
+
+      const targetIds = [
+        targetId,
+        matched?.id ? String(matched.id) : undefined,
+        matched?.staffId,
+        matched?.staff_id,
+        matched?.employee_id,
+        matched?.metaPayload?.id,
+        matched?.metaPayload?.staff_id,
+        matched?.metaPayload?.employee_id,
+        matched?.mobile,
+        matched?.metaPayload?.mobile,
+        matched?.email,
+        matched?.metaPayload?.email,
+      ].filter(Boolean) as string[];
+
+      if (callerUid && targetIds.some((ident) => ident.toLowerCase() === callerUid)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: আপনি নিজের প্রোফাইল ডিলিট করতে পারবেন না।',
+        });
+      }
+
+      await deleteStaff(targetId, tenantId);
+      blockAccountLoginIdentifiers(targetIds, tenantId);
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'DELETE',
+        module: 'StaffManagement',
+        target_id: String(matched?.staffId || matched?.metaPayload?.employee_id || targetId),
+        details: `স্টাফ প্রোফাইল অপসারণ করা হয়েছে: ${matched?.metaPayload?.name_bn || matched?.fullNameEn || targetId}।`,
+        severity: 'high',
+        compliance_tag: 'STAFF_DELETED',
+      });
+
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(e) });
+    }
+  });
+}

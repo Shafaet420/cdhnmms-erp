@@ -1,0 +1,65 @@
+{
+  "name": "ছনগাঁও দারুল হিকমাহ্ মাদ্রাসা ও স্কুল ইআরপি",
+  "short_name": "CDHNMS ERP",
+  "description": "অফলাইন-সক্ষম স্মার্ট মাদ্রাসা ও স্কুল ম্যানেজমেন্ট প্ল্যাটফর্ম। ইন্টারনেট ছাড়াই হাজিরা গ্রহণ ও শিক্ষার্থী তথ্য পরিচালনা করুন।",
+  "start_url": "/",
+  "id": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#047857",
+  "theme_color": "#047857",
+  "orientation": "any",
+  "categories": ["education", "productivity", "utilities"],
+  "lang": "bn",
+  "dir": "ltr",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "দৈনিক হাজিরা (Attendance)",
+      "short_name": "হাজিরা",
+      "description": "ইন্টারনেট ছাড়াও ১-ক্লিকে অফলাইনে হাজিরা গ্রহণ করুন",
+      "url": "/?view=attendance",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "শিক্ষার্থী ও অভিভাবক পোর্টাল",
+      "short_name": "পোর্টাল",
+      "description": "ডায়েরি, ফলাফল, হাজিরা ও অনলাইন ফি পরিশোধ",
+      "url": "/?view=student_portal",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "ফি ও রসিদ ব্যবস্থাপনা",
+      "short_name": "ফি কালেকশন",
+      "description": "মাসিক বেতন ও বকেয়া ফি যাচাই",
+      "url": "/?view=fees",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
+  "screenshots": []
+}

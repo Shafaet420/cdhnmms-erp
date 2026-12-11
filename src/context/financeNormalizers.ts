@@ -1,0 +1,89 @@
+import { FeeInvoice, AccountingTransaction } from '../types';
+
+export const normalizeInstitutionId = (rawId: any, fallback = 'inst-001'): string => {
+  if (!rawId) return fallback;
+  const s = String(rawId).trim();
+  if (/^\d+$/.test(s)) {
+    return `inst-${s.padStart(3, '0')}`;
+  }
+  return s;
+};
+
+export const normalizeInvoice = (inv: any): FeeInvoice => {
+  const meta = inv?.metaPayload || {};
+  const invNo = inv?.invoiceNo || inv?.invoice_no || meta.invoice_no || `INV-${inv?.id || Date.now()}`;
+  const total = Math.max(0, Number(inv?.totalAmount ?? inv?.total_amount ?? meta.total_amount) || 0);
+  const paid = Math.max(0, Number(inv?.paidAmount ?? inv?.paid_amount ?? meta.paid_amount) || 0);
+  const waiver = Math.min(
+    total,
+    Math.max(0, Number(inv?.waiver_discount ?? inv?.discount_amount ?? meta.waiver_discount ?? meta.discount_amount) || 0)
+  );
+  const rawStatus = inv?.status || meta.status;
+  const isVoided = rawStatus === 'Cancelled' || rawStatus === 'Refunded';
+  const due = isVoided
+    ? 0
+    : inv?.dueAmount !== undefined || inv?.due_amount !== undefined || meta.due_amount !== undefined
+    ? Math.max(0, Number(inv?.dueAmount ?? inv?.due_amount ?? meta.due_amount) || 0)
+    : Math.max(0, total - waiver - paid);
+  const studentId = inv?.studentId ? String(inv.studentId) : (inv?.student_id || meta.student_id || 'std-001');
+
+  const resolvedInstId = normalizeInstitutionId(inv?.institution_id || meta.institution_id || inv?.institutionId);
+  const defaultClassId =
+    resolvedInstId === 'inst-003'
+      ? 'cls-cdt-01'
+      : resolvedInstId === 'inst-004'
+      ? 'cls-kg-01'
+      : resolvedInstId === 'inst-005'
+      ? 'cls-tec-01'
+      : resolvedInstId === 'inst-002'
+      ? 'cls-qwm-01'
+      : 'cls-nurani-1';
+  const rawClassId = inv?.class_id || inv?.classId || meta.class_id;
+  const legacyClassMap: Record<string, string> = {
+    'cls-ahca-6': 'cls-cdt-01',
+    'cls-cdt-6': 'cls-cdt-01',
+    'cls-likg-play': 'cls-kg-01',
+    'cls-cmpti-cst1': 'cls-tec-01',
+    'cls-duq-mishkat': 'cls-qwm-01',
+  };
+
+  return {
+    ...meta,
+    id: String(meta.id || inv?.id || `inv-${Date.now()}`),
+    institution_id: resolvedInstId,
+    invoice_no: invNo,
+    student_id: studentId,
+    student_name: inv?.student_name || inv?.studentName || meta.student_name || 'শিক্ষার্থী',
+    class_id: (rawClassId && legacyClassMap[rawClassId]) || rawClassId || defaultClassId,
+    month: inv?.month || meta.month || 'জানুয়ারি',
+    year: inv?.year || meta.year || new Date().getFullYear(),
+    items: inv?.items || meta.items || [
+      { head_id: 'fee-01', head_name: 'টিউশন ফি', amount: total || 800 },
+    ],
+    total_amount: total,
+    paid_amount: paid,
+    due_amount: due,
+    waiver_discount: waiver > 0 ? waiver : meta.waiver_discount,
+    status: inv?.status || meta.status || (due === 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid'),
+    payment_method: inv?.paymentMethod || inv?.payment_method || meta.payment_method || 'ক্যাশ কাউন্টার',
+    payment_date: inv?.issueDate || inv?.payment_date || meta.payment_date || new Date().toISOString().split('T')[0],
+    qr_token: inv?.qr_token || meta.qr_token || `QR-REC-${invNo}-VERIFIED`,
+  };
+};
+
+export const normalizeTransaction = (tx: any): AccountingTransaction => {
+  const meta = tx?.metaPayload || {};
+  return {
+    ...meta,
+    id: String(meta.id || tx?.id || `tx-${Date.now()}`),
+    institution_id: normalizeInstitutionId(tx?.institution_id || meta.institution_id || tx?.institutionId),
+    voucher_no: tx?.voucherNo || tx?.voucher_no || meta.voucher_no || `VOU-${tx?.id || Date.now()}`,
+    type: tx?.type || meta.type || 'Income',
+    category_head: tx?.categoryHead || tx?.category_head || meta.category_head || 'সাধারণ আয়',
+    amount: Number(tx?.amount ?? meta.amount) || 0,
+    description: tx?.description || meta.description || '',
+    date: String(tx?.transactionDate || tx?.date || meta.date || new Date().toISOString().split('T')[0]).slice(0, 10),
+    handled_by: tx?.loggedBy || tx?.handled_by || meta.handled_by || 'হিসাবরক্ষক',
+    payment_method: tx?.paymentMethod || tx?.payment_method || meta.payment_method || 'ক্যাশ',
+  };
+};

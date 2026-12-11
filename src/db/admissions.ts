@@ -1,0 +1,352 @@
+import { and, eq, or, sql } from 'drizzle-orm';
+import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { admissions } from './schema.ts';
+import { initialAdmissions } from '../mock/initialData.ts';
+import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
+import { withKeyLock } from '../server/concurrencyLock.ts';
+import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts';
+
+let memoryAdmissions: any[] = loadCollectionSync('admissions', initialAdmissions);
+
+export async function createAdmission(data: any) {
+  const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId);
+  const instStringId = resolveInstitutionStringId(instNumericId);
+
+  return withKeyLock(`admissions:${instStringId}`, async () => {
+    const defaultClassForTenant =
+      instStringId === 'inst-002'
+        ? 'cls-qwm-01'
+        : instStringId === 'inst-003'
+        ? 'cls-cdt-01'
+        : instStringId === 'inst-004'
+        ? 'cls-kg-01'
+        : instStringId === 'inst-005'
+        ? 'cls-tec-01'
+        : 'cls-nurani-1';
+
+    const rawId = data.id || `adm-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    let applicationNo = String(data.application_no || data.applicationNo || `ADM-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`).trim();
+    const applicantNameBn = data.applicant_name_bn || data.applicantNameBn || '';
+    const applicantNameEn = data.applicant_name_en || data.applicantNameEn || applicantNameBn || 'Applicant';
+    const guardianName = data.father_name || data.father_name_bn || data.father_name_en || data.guardianName || 'অভিভাবক';
+    const guardianMobile = data.guardian_mobile || data.mobile || data.guardianMobile || '';
+    const classApplied = data.class_id || data.classApplied || data.applied_class_id || defaultClassForTenant;
+    const status = data.workflow_status || data.status || 'Submitted';
+
+    const existingSameIdIdx = memoryAdmissions.findIndex(
+      a => a.id === rawId && (a.institution_id || 'inst-001') === instStringId
+    );
+
+    if (existingSameIdIdx < 0) {
+      const usedAppNos = new Set(
+        memoryAdmissions
+          .filter(a => (a.institution_id || 'inst-001') === instStringId && a.id !== rawId)
+          .map(a => String(a.application_no || a.applicationNo || '').trim())
+          .filter(Boolean)
+      );
+      if (usedAppNos.has(applicationNo)) {
+        const match = applicationNo.match(/^(.*?)(\d+)$/);
+        const base = match ? match[1] : `${applicationNo}-`;
+        let seq = match ? parseInt(match[2], 10) : 101;
+        while (usedAppNos.has(`${base}${seq}`)) {
+          seq += 1;
+        }
+        applicationNo = `${base}${seq}`;
+      }
+    }
+
+    const newAdm = {
+      ...data,
+      id: rawId,
+      institution_id: instStringId,
+      institutionId: instNumericId,
+      application_no: applicationNo,
+      applicant_name_bn: applicantNameBn,
+      applicant_name_en: applicantNameEn,
+      guardian_mobile: guardianMobile,
+      workflow_status: status,
+      status,
+      metaPayload: {
+        ...data,
+        id: rawId,
+        institution_id: instStringId,
+        application_no: applicationNo,
+        applicant_name_bn: applicantNameBn,
+        applicant_name_en: applicantNameEn,
+        guardian_mobile: guardianMobile,
+        workflow_status: status,
+        status,
+      }
+    };
+
+    if (existingSameIdIdx >= 0) {
+      memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
+    } else {
+      memoryAdmissions.unshift(newAdm);
+    }
+    await persistCollectionAsync('admissions', memoryAdmissions);
+
+    if (!isSqlAvailable()) {
+      return newAdm;
+    }
+
+    try {
+      const result = await withDbRetry(async () => {
+        const existingSql = await db
+          .select({ id: admissions.id })
+          .from(admissions)
+          .where(
+            and(
+              eq(admissions.institutionId, instNumericId),
+              sql`${admissions.metaPayload}->>'id' = ${String(newAdm.id)}`
+            )
+          );
+
+        if (existingSql.length > 0) {
+          return await db
+            .update(admissions)
+            .set({
+              applicantNameBn,
+              applicantNameEn,
+              guardianName,
+              guardianMobile,
+              classApplied,
+              metaPayload: newAdm.metaPayload,
+              status,
+            })
+            .where(eq(admissions.id, existingSql[0].id))
+            .returning();
+        }
+
+        const sqlTenantRows = await db
+          .select({ applicationNo: admissions.applicationNo })
+          .from(admissions)
+          .where(eq(admissions.institutionId, instNumericId));
+        const sqlUsedNos = new Set(sqlTenantRows.map(r => String(r.applicationNo || '').trim()));
+        if (sqlUsedNos.has(applicationNo)) {
+          const match = applicationNo.match(/^(.*?)(\d+)$/);
+          const base = match ? match[1] : `${applicationNo}-`;
+          let seq = match ? parseInt(match[2], 10) : 101;
+          while (sqlUsedNos.has(`${base}${seq}`)) {
+            seq += 1;
+          }
+          applicationNo = `${base}${seq}`;
+          newAdm.application_no = applicationNo;
+          newAdm.metaPayload.application_no = applicationNo;
+        }
+
+        return await db.insert(admissions)
+          .values({
+            institutionId: instNumericId,
+            applicationNo,
+            applicantNameBn,
+            applicantNameEn,
+            guardianName,
+            guardianMobile,
+            classApplied,
+            metaPayload: newAdm.metaPayload,
+            status,
+          })
+          .returning();
+      });
+      return { ...newAdm, db_id: result[0]?.id };
+    } catch {
+      return newAdm;
+    }
+  });
+}
+
+export async function getAdmissions(tenantId?: string | number) {
+  let targetNumId: number | null = null;
+  let targetStringId: string | null = null;
+
+  if (tenantId) {
+    targetNumId = await resolveInstitutionNumericId(tenantId);
+    targetStringId = resolveInstitutionStringId(targetNumId);
+  }
+
+  if (!isSqlAvailable()) {
+    if (targetStringId) {
+      return memoryAdmissions.filter(a => (a.institution_id || 'inst-001') === targetStringId || a.institutionId === targetNumId);
+    }
+    return memoryAdmissions;
+  }
+
+  try {
+    const res: any[] = await withDbRetry(async () => {
+      const query = db.select().from(admissions);
+      if (targetNumId !== null) {
+        return await query.where(eq(admissions.institutionId, targetNumId));
+      }
+      return await query;
+    });
+    return res;
+  } catch {
+    if (targetStringId) {
+      return memoryAdmissions.filter(a => (a.institution_id || 'inst-001') === targetStringId || a.institutionId === targetNumId);
+    }
+    return memoryAdmissions;
+  }
+}
+
+export async function getAdmissionById(id: string, tenantId: string | number) {
+  const list = await getAdmissions(tenantId);
+  return (
+    (list || []).find((a: any) => {
+      const meta = a.metaPayload || {};
+      return (
+        String(a.id) === String(id) ||
+        String(meta.id || '') === String(id) ||
+        String(a.application_no || a.applicationNo || meta.application_no || '') === String(id)
+      );
+    }) || null
+  );
+}
+
+export async function updateAdmission(id: string, data: any, tenantId?: string | number) {
+  const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : await resolveInstitutionNumericId(data?.institution_id || data?.institutionId);
+  const targetStringId = resolveInstitutionStringId(targetNumId);
+
+  return withKeyLock(`admissions:${targetStringId}`, async () => {
+    const safePatch: Record<string, any> = { ...(data || {}) };
+    delete safePatch.institution_id;
+    delete safePatch.institutionId;
+    delete safePatch.id;
+    delete safePatch.db_id;
+    delete safePatch.application_no;
+    delete safePatch.applicationNo;
+    safePatch.updated_at = new Date().toISOString();
+
+    let updatedRecord: any = null;
+    let foundInMemory = false;
+    memoryAdmissions = memoryAdmissions.map(a => {
+      const meta = a.metaPayload || {};
+      const isMatch =
+        String(a.id) === String(id) ||
+        String(meta.id || '') === String(id) ||
+        String(a.application_no || a.applicationNo || meta.application_no || '') === String(id);
+      const isSameTenant = !tenantId || (a.institution_id || 'inst-001') === targetStringId || a.institutionId === targetNumId;
+      if (isMatch && isSameTenant) {
+        foundInMemory = true;
+        const mergedMeta = {
+          ...meta,
+          ...a,
+          ...safePatch,
+          id: meta.id || a.id,
+          application_no: meta.application_no || a.application_no || a.applicationNo,
+          institution_id: targetStringId,
+        };
+        delete mergedMeta.metaPayload;
+        updatedRecord = {
+          ...a,
+          ...safePatch,
+          institution_id: targetStringId,
+          institutionId: targetNumId,
+          metaPayload: mergedMeta,
+        };
+        return updatedRecord;
+      }
+      return a;
+    });
+    if (foundInMemory) {
+      await persistCollectionAsync('admissions', memoryAdmissions);
+    }
+
+    if (!isSqlAvailable()) {
+      return foundInMemory ? updatedRecord : null;
+    }
+
+    try {
+      return await withDbRetry(async () => {
+        const numId = Number(id);
+        let existingSqlRow: any = null;
+        if (!isNaN(numId) && Number.isInteger(numId)) {
+          const cond = tenantId ? and(eq(admissions.id, numId), eq(admissions.institutionId, targetNumId)) : eq(admissions.id, numId);
+          const rows = await db.select().from(admissions).where(cond);
+          existingSqlRow = rows[0] || null;
+        }
+        if (!existingSqlRow) {
+          const idOrAppNo = or(eq(admissions.applicationNo, String(id)), sql`${admissions.metaPayload}->>'id' = ${String(id)}`);
+          const cond = tenantId ? and(idOrAppNo, eq(admissions.institutionId, targetNumId)) : idOrAppNo;
+          const rows = await db.select().from(admissions).where(cond);
+          existingSqlRow = rows[0] || null;
+        }
+
+        if (!existingSqlRow) {
+          return foundInMemory ? updatedRecord : null;
+        }
+
+        const existingMeta = (existingSqlRow.metaPayload && typeof existingSqlRow.metaPayload === 'object')
+          ? existingSqlRow.metaPayload
+          : {};
+        const mergedMeta = {
+          ...existingMeta,
+          ...safePatch,
+          id: existingMeta.id || String(existingSqlRow.id),
+          application_no: existingSqlRow.applicationNo || existingMeta.application_no,
+          institution_id: targetStringId,
+        };
+        const updatePayload: any = {
+          metaPayload: mergedMeta,
+        };
+        if (safePatch.workflow_status || safePatch.status) {
+          updatePayload.status = safePatch.workflow_status || safePatch.status;
+        }
+        if (safePatch.guardian_mobile) {
+          updatePayload.guardianMobile = safePatch.guardian_mobile;
+        }
+
+        const rows = await db
+          .update(admissions)
+          .set(updatePayload)
+          .where(and(eq(admissions.id, existingSqlRow.id), eq(admissions.institutionId, targetNumId)))
+          .returning();
+        return rows[0] || updatedRecord;
+      });
+    } catch {
+      return foundInMemory ? updatedRecord : null;
+    }
+  });
+}
+
+export async function deleteAdmission(id: string, tenantId?: string | number) {
+  const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
+  const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
+  const lockKey = `admissions:${targetStringId || 'global'}`;
+
+  return withKeyLock(lockKey, async () => {
+    memoryAdmissions = memoryAdmissions.filter(a => {
+      const meta = a.metaPayload || {};
+      const isMatch =
+        String(a.id) === String(id) ||
+        String(meta.id || '') === String(id) ||
+        String(a.application_no || a.applicationNo || meta.application_no || '') === String(id);
+      if (!isMatch) return true;
+      if (targetStringId && (a.institution_id || 'inst-001') !== targetStringId && a.institutionId !== targetNumId) {
+        return true;
+      }
+      return false;
+    });
+    await persistCollectionAsync('admissions', memoryAdmissions);
+
+    if (!isSqlAvailable()) return { success: true };
+    try {
+      await withDbRetry(async () => {
+        const numId = Number(id);
+        if (!isNaN(numId) && Number.isInteger(numId)) {
+          const cond = targetNumId !== null ? and(eq(admissions.id, numId), eq(admissions.institutionId, targetNumId)) : eq(admissions.id, numId);
+          await db.delete(admissions).where(cond);
+        } else {
+          const idOrAppNo = or(eq(admissions.applicationNo, id), sql`${admissions.metaPayload}->>'id' = ${id}`);
+          const cond = targetNumId !== null ? and(idOrAppNo, eq(admissions.institutionId, targetNumId)) : idOrAppNo;
+          await db.delete(admissions).where(cond);
+        }
+      });
+      return { success: true };
+    } catch {
+      return { success: true };
+    }
+  });
+}
+
+

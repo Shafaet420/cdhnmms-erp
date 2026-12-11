@@ -1,0 +1,558 @@
+import { useState, useEffect } from 'react';
+import { Teacher, Institution } from '../../../types';
+import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
+import { initialTeachers } from '../../../mock/initialData';
+import { resolveInstCode, getInstitutionPrefix } from '../normalizers';
+import {
+  demotePrincipalRole,
+  findLinkedPrincipalTeacher,
+  hasExplicitPrincipalRole,
+  isHeadTeacherDesignation,
+} from '../../../utils/principalSyncHelpers';
+import { canDeleteTarget } from '../../../utils/deletePermissions';
+import {
+  DELETED_TEACHER_IDS_KEY,
+  UsePeopleAcademicParams,
+  readDeletedSet,
+  markDeletedIds,
+} from './peopleStorageHelpers';
+
+export function useTeachersSubModule({
+  currentInstId,
+  institution,
+  updateInstitutionConfig,
+  isTenantHydrated = false,
+  isOnline,
+  currentUserDetails,
+  currentUserRole,
+  currentUserRoles,
+  checkTenantAccess,
+  showToast,
+  addAuditLog,
+  sendSMSNotification,
+  addPortalNotification,
+  resetUserPassword,
+  moveToRecycleBin,
+  setOfflineSyncQueue,
+}: UsePeopleAcademicParams) {
+  const [teachers, setTeachers] = useState<Teacher[]>(() => {
+    const saved = safeStorage.getItem('cdhnms_teachers');
+    let parsed: any[] = [];
+    try {
+      parsed = saved ? JSON.parse(saved) : initialTeachers;
+    } catch {
+      parsed = initialTeachers;
+    }
+    const unique: Teacher[] = [];
+    const seen = new Set<string>();
+
+    for (const item of parsed) {
+      const initMatch = initialTeachers.find(
+        (it) => it.id === item.id || it.teacher_id === item.teacher_id
+      );
+      const resolvedInstId = resolveInstCode(
+        item.institution_id || item.institutionId || initMatch?.institution_id || 'inst-001'
+      );
+      const isNonMadrasa = ['inst-003', 'inst-004', 'inst-005'].includes(resolvedInstId);
+      const sanitized: Teacher = {
+        ...(initMatch || {}),
+        ...item,
+        name_bn:
+          item.name_bn || item.name || item.fullNameBn || initMatch?.name_bn || 'সম্মানিত শিক্ষক',
+        name_en: item.name_en || item.fullNameEn || initMatch?.name_en || 'Faculty Member',
+        designation:
+          item.designation ||
+          item.designation_bn ||
+          initMatch?.designation ||
+          (isNonMadrasa ? 'সহকারী শিক্ষক' : 'সহকারী শিক্ষক / উস্তাদ'),
+        qualification:
+          item.qualification ||
+          item.educational_qualification ||
+          initMatch?.qualification ||
+          (isNonMadrasa ? 'এম.এ / এম.এসসি (স্নাতকোত্তর)' : 'দাওরায়ে হাদিস / কামিল (মাস্টার্স সমমান)'),
+        department:
+          item.department ||
+          initMatch?.department ||
+          (isNonMadrasa ? 'সাধারণ শিক্ষা বিভাগ' : 'নূরানী ও ইসলামিক স্টাডিজ'),
+        institution_id: resolvedInstId,
+        status: (item.status?.toLowerCase() === 'inactive' ? 'inactive' : 'active') as
+          | 'active'
+          | 'inactive',
+      };
+      if (!seen.has(sanitized.id)) {
+        seen.add(sanitized.id);
+        unique.push(sanitized);
+      }
+    }
+
+    const deletedTeacherIds = readDeletedSet(DELETED_TEACHER_IDS_KEY);
+    const savedTeacherInsts = new Set(unique.map((t) => t.institution_id || 'inst-001'));
+    if (Array.isArray(initialTeachers)) {
+      for (const initT of initialTeachers) {
+        const initInst = resolveInstCode(initT.institution_id || 'inst-001');
+        if (
+          !savedTeacherInsts.has(initInst) &&
+          !deletedTeacherIds.has(initT.id) &&
+          !deletedTeacherIds.has(initT.teacher_id)
+        ) {
+          unique.push({
+            ...initT,
+            institution_id: initInst,
+          });
+        }
+      }
+    }
+
+    return unique;
+  });
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_teachers', JSON.stringify(teachers));
+  }, [teachers]);
+
+  // Keep ONLY the explicitly linked head teacher synced with institution settings
+  useEffect(() => {
+    if (!isTenantHydrated) return;
+    const targetInstId = institution?.id || currentInstId || 'inst-001';
+    const principalName = institution?.principal_name?.trim();
+    if (!principalName) return;
+
+    setTeachers((prev) => {
+      const matched = findLinkedPrincipalTeacher(prev, institution, targetInstId);
+      if (!matched) return prev;
+
+      const updatedTeachersToSync: Teacher[] = [];
+      let changed = false;
+      const nextDesignation = institution?.principal_designation?.trim() || matched.designation;
+      const nextPhoto = institution?.principal_photo?.trim() || matched.photo_url;
+      const existingRoles = Array.isArray(matched.roles) ? matched.roles : [];
+      const nextRoles = existingRoles.includes('principal')
+        ? existingRoles
+        : ['principal', ...existingRoles.filter((r) => r !== 'principal')];
+
+      const next = prev.map((t) => {
+        const tInst = t.institution_id || 'inst-001';
+        if (tInst !== targetInstId) return t;
+
+        if (t.id === matched.id) {
+          const needsUpdate =
+            t.name_bn !== principalName ||
+            (nextDesignation && t.designation !== nextDesignation) ||
+            (nextPhoto && t.photo_url !== nextPhoto) ||
+            t.role !== 'principal' ||
+            !existingRoles.includes('principal');
+          if (needsUpdate) {
+            changed = true;
+            const syncedTeacher: Teacher = {
+              ...t,
+              name_bn: principalName,
+              designation: nextDesignation,
+              photo_url: nextPhoto,
+              role: 'principal',
+              roles: nextRoles as any,
+            };
+            updatedTeachersToSync.push(syncedTeacher);
+            return syncedTeacher;
+          }
+          return t;
+        }
+
+        if (institution?.principal_teacher_id && hasExplicitPrincipalRole(t)) {
+          changed = true;
+          const demoted = demotePrincipalRole(t);
+          updatedTeachersToSync.push(demoted);
+          return demoted;
+        }
+        return t;
+      });
+
+      if (changed && updatedTeachersToSync.length > 0) {
+        updatedTeachersToSync.forEach((synced) => {
+          fetchWithAuthRetry(
+            `/api/teachers/${encodeURIComponent(synced.id || synced.teacher_id)}`,
+            {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(synced),
+            },
+            targetInstId
+          ).catch(() => {});
+        });
+        return next;
+      }
+      return prev;
+    });
+  }, [
+    isTenantHydrated,
+    institution?.id,
+    institution?.principal_teacher_id,
+    institution?.principal_name,
+    institution?.principal_designation,
+    institution?.principal_photo,
+    currentInstId,
+  ]);
+
+  const addTeacher = (data: Omit<Teacher, 'id' | 'teacher_id' | 'qr_token'> | any): Teacher => {
+    const targetInst = data.institution_id || currentInstId || 'inst-001';
+    const tenantTeachers = teachers.filter((t) => (t.institution_id || 'inst-001') === targetInst);
+    const instPrefix = institution?.code || getInstitutionPrefix(institution?.name_en || '');
+    const maxSeq = tenantTeachers.reduce((max, t) => {
+      const match = String(t.teacher_id || '').match(/(\d+)$/);
+      const num = match ? parseInt(match[1], 10) : 0;
+      return num > max ? num : max;
+    }, tenantTeachers.length);
+    let nextNum = maxSeq + 1;
+    let candidateTeacherId =
+      data.teacher_id || `${instPrefix}-TCH-${String(nextNum).padStart(3, '0')}`;
+    while (!data.teacher_id && teachers.some((t) => t.teacher_id === candidateTeacherId)) {
+      nextNum += 1;
+      candidateTeacherId = `${instPrefix}-TCH-${String(nextNum).padStart(3, '0')}`;
+    }
+    const teacher_id = candidateTeacherId;
+    const qr_token = data.qr_token || `QR-VERIFY-${teacher_id}`;
+    const shouldBePrincipal =
+      hasExplicitPrincipalRole(data) ||
+      (isHeadTeacherDesignation(data.designation) && !institution?.principal_teacher_id);
+    const rawRoles = Array.isArray(data.roles) ? [...data.roles] : [data.role || 'teacher'];
+    if (shouldBePrincipal && !rawRoles.includes('principal')) {
+      rawRoles.unshift('principal');
+    }
+    const newTeacher: Teacher = {
+      ...data,
+      id: data.id || `tch-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+      institution_id: targetInst,
+      teacher_id,
+      qr_token,
+      role: shouldBePrincipal ? 'principal' : data.role || 'teacher',
+      roles: rawRoles,
+    };
+
+    const demotedPrincipals: Teacher[] = [];
+    setTeachers((prev) => {
+      const adjustedPrev = shouldBePrincipal
+        ? prev.map((t) => {
+            if ((t.institution_id || 'inst-001') === targetInst && hasExplicitPrincipalRole(t)) {
+              const demoted = demotePrincipalRole(t);
+              demotedPrincipals.push(demoted);
+              return demoted;
+            }
+            return t;
+          })
+        : prev;
+      const next = [newTeacher, ...adjustedPrev];
+      safeStorage.setItem('cdhnms_teachers', JSON.stringify(next));
+      return next;
+    });
+
+    if (shouldBePrincipal && demotedPrincipals.length > 0) {
+      demotedPrincipals.forEach((demoted) => {
+        fetchWithAuthRetry(
+          `/api/teachers/${encodeURIComponent(demoted.id || demoted.teacher_id)}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(demoted),
+          },
+          targetInst
+        ).catch(() => {});
+      });
+    }
+
+    if (shouldBePrincipal && updateInstitutionConfig && targetInst === (institution?.id || currentInstId)) {
+      const nextInstPatch: Partial<Institution> = {
+        principal_teacher_id: newTeacher.id,
+        principal_name: newTeacher.name_bn,
+        principal_designation: newTeacher.designation || institution?.principal_designation,
+        ...(newTeacher.photo_url ? { principal_photo: newTeacher.photo_url } : {}),
+      };
+      void updateInstitutionConfig(nextInstPatch);
+    }
+
+    const teacherPayload = {
+      teacher_id: newTeacher.teacher_id,
+      name_en: newTeacher.name_en,
+      mobile: newTeacher.mobile,
+      email: newTeacher.email,
+      ...newTeacher,
+    };
+    const queueCreate = () => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        {
+          id: `q-tch-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          entity_type: 'teacher' as any,
+          action: 'CREATE',
+          summary_bn: `নতুন শিক্ষক: ${newTeacher.name_bn} (${teacher_id})`,
+          payload: teacherPayload,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+        ...prev,
+      ]);
+    };
+
+    const onlineTch = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (onlineTch) {
+      fetchWithAuthRetry(
+        '/api/teachers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(teacherPayload),
+        },
+        newTeacher.institution_id || currentInstId
+      )
+        .then(async (res) => {
+          if (res.ok) return;
+          if (res.status >= 400 && res.status < 500) {
+            const errJson = await res.json().catch(() => null);
+            showToast(errJson?.error || 'শিক্ষক সংরক্ষণ অনুমোদিত হয়নি।', 'error');
+            return;
+          }
+          queueCreate();
+        })
+        .catch(() => queueCreate());
+    } else {
+      queueCreate();
+    }
+
+    addAuditLog(
+      'CREATE',
+      'TEACHER_MANAGEMENT',
+      teacher_id,
+      `নতুন শিক্ষক ${newTeacher.name_bn} (${newTeacher.designation}) যুক্ত হয়েছেন। অটো ইউজার: ${teacher_id}`
+    );
+
+    const defaultPassword = (data.password || newTeacher.mobile || '123456').trim();
+    resetUserPassword(teacher_id, defaultPassword);
+    resetUserPassword(newTeacher.id, defaultPassword);
+
+    if (newTeacher.mobile) {
+      sendSMSNotification(
+        newTeacher.mobile,
+        newTeacher.name_bn,
+        'Credentials',
+        `মুহতারাম ${newTeacher.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে শিক্ষক হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${teacher_id}। নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করে প্রথমবারেই পাসওয়ার্ড পরিবর্তন করুন।`
+      );
+    }
+
+    addPortalNotification({
+      target_portal: 'admin',
+      title: 'শিক্ষক অটো ইউজার সক্রিয় ও কনফার্মেশন প্রেরণ',
+      message: `শিক্ষক ${newTeacher.name_bn} (আইডি: ${teacher_id})-এর অটো ইউজার সক্রিয় হয়েছে এবং নিবন্ধিত মোবাইলে কনফার্মেশন পাঠানো হয়েছে।`,
+      type: 'system',
+    });
+
+    showToast(
+      `শিক্ষক ${newTeacher.name_bn} সফলভাবে যুক্ত হয়েছেন। অটো ইউজার (${teacher_id}) সক্রিয় হয়েছে।`,
+      'success'
+    );
+    return newTeacher;
+  };
+
+  const updateTeacher = (id: string, updated: Partial<Teacher>) => {
+    const target = teachers.find((t) => t.id === id || t.teacher_id === id);
+    if (!target) return;
+    if (!checkTenantAccess(target.institution_id, 'সম্পাদনা')) return;
+    const targetInst = target.institution_id || currentInstId || 'inst-001';
+    const isLinkedPrincipal = Boolean(
+      institution?.principal_teacher_id &&
+        (institution.principal_teacher_id === target.id || institution.principal_teacher_id === target.teacher_id)
+    );
+    const mergedDraft: Teacher = { ...target, ...updated };
+    const promotedToPrincipal =
+      hasExplicitPrincipalRole(mergedDraft) ||
+      (!isLinkedPrincipal && Boolean(updated.designation && isHeadTeacherDesignation(updated.designation)));
+
+    const nextRoles = Array.isArray(mergedDraft.roles) ? [...mergedDraft.roles] : [mergedDraft.role || 'teacher'];
+    if (promotedToPrincipal && !nextRoles.includes('principal')) {
+      nextRoles.unshift('principal');
+    }
+    const nextTeacher: Teacher = {
+      ...mergedDraft,
+      role: promotedToPrincipal ? 'principal' : mergedDraft.role,
+      roles: nextRoles as any,
+    };
+
+    const demotedPrincipals: Teacher[] = [];
+    setTeachers((prev) =>
+      prev.map((t) => {
+        if (t.id === id || t.teacher_id === id) return nextTeacher;
+        if (
+          promotedToPrincipal &&
+          (t.institution_id || 'inst-001') === targetInst &&
+          hasExplicitPrincipalRole(t)
+        ) {
+          const demoted = demotePrincipalRole(t);
+          demotedPrincipals.push(demoted);
+          return demoted;
+        }
+        return t;
+      })
+    );
+
+    if (demotedPrincipals.length > 0) {
+      demotedPrincipals.forEach((demoted) => {
+        fetchWithAuthRetry(
+          `/api/teachers/${encodeURIComponent(demoted.id || demoted.teacher_id)}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(demoted),
+          },
+          targetInst
+        ).catch(() => {});
+      });
+    }
+
+    if (
+      (isLinkedPrincipal || promotedToPrincipal) &&
+      updateInstitutionConfig &&
+      targetInst === (institution?.id || currentInstId)
+    ) {
+      const nextPrincipalPhoto = nextTeacher.photo_url || institution?.principal_photo || '';
+      const needsInstSync =
+        institution?.principal_teacher_id !== nextTeacher.id ||
+        institution?.principal_name !== nextTeacher.name_bn ||
+        (nextTeacher.designation && institution?.principal_designation !== nextTeacher.designation) ||
+        (nextPrincipalPhoto && institution?.principal_photo !== nextPrincipalPhoto);
+      if (needsInstSync) {
+        void updateInstitutionConfig({
+          principal_teacher_id: nextTeacher.id,
+          principal_name: nextTeacher.name_bn,
+          principal_designation: nextTeacher.designation || institution?.principal_designation,
+          ...(nextPrincipalPhoto ? { principal_photo: nextPrincipalPhoto } : {}),
+        });
+      }
+    }
+
+    addAuditLog(
+      'UPDATE',
+      'TEACHER_MANAGEMENT',
+      target.teacher_id,
+      `শিক্ষক ${nextTeacher.name_bn} (${nextTeacher.designation}) এর প্রোফাইল ও দায়িত্ব আপডেট করা হয়েছে।`
+    );
+
+    const queueTeacherUpdate = () => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        {
+          id: `q-tch-upd-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          entity_type: 'teacher' as any,
+          action: 'UPDATE',
+          summary_bn: `শিক্ষক আপডেট: ${nextTeacher.name_bn} (${nextTeacher.teacher_id})`,
+          payload: nextTeacher,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+        ...prev,
+      ]);
+    };
+
+    const onlineTch = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (onlineTch) {
+      fetchWithAuthRetry(
+        `/api/teachers/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(nextTeacher),
+        },
+        nextTeacher.institution_id || currentInstId
+      )
+        .then(async (res) => {
+          if (res.ok) return;
+          if (res.status >= 400 && res.status < 500) {
+            const errJson = await res.json().catch(() => null);
+            showToast(errJson?.error || 'শিক্ষকের তথ্য আপডেট অনুমোদিত হয়নি।', 'error');
+            return;
+          }
+          queueTeacherUpdate();
+        })
+        .catch(() => queueTeacherUpdate());
+    } else {
+      queueTeacherUpdate();
+    }
+    showToast('শিক্ষকের প্রোফাইল আপডেট হয়েছে।', 'success');
+  };
+
+  const deleteTeacher = async (id: string, reason?: string): Promise<boolean> => {
+    const target = teachers.find((t) => t.id === id || t.teacher_id === id);
+    if (!target) return false;
+
+    const permission = canDeleteTarget(
+      {
+        currentUserDetails,
+        currentUserRole,
+        currentUserRoles,
+        activeInstitutionId: currentInstId,
+      },
+      {
+        id: target.id,
+        teacher_id: target.teacher_id,
+        email: target.email,
+        role: target.role || 'teacher',
+        roles: target.roles,
+        institution_id: target.institution_id || currentInstId,
+        type: 'teacher',
+      }
+    );
+    if (!permission.allowed) {
+      showToast(permission.reason || 'শিক্ষক প্রোফাইল মুছে ফেলার অনুমতি আপনার নেই।', 'error');
+      return false;
+    }
+    if (!checkTenantAccess(target.institution_id, 'মুছে ফেলা')) return false;
+
+    const online = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (online) {
+      try {
+        const res = await fetchWithAuthRetry(
+          `/api/teachers/${encodeURIComponent(target.id || target.teacher_id)}`,
+          { method: 'DELETE' },
+          target.institution_id || currentInstId
+        );
+        if (!res.ok && res.status >= 400 && res.status < 500) {
+          const errJson = await res.json().catch(() => null);
+          showToast(errJson?.error || 'শিক্ষক প্রোফাইল মুছে ফেলার অনুমতি নেই।', 'error');
+          return false;
+        }
+      } catch (err) {
+        console.warn('API sync fallback on deleteTeacher:', err);
+      }
+    }
+
+    markDeletedIds(DELETED_TEACHER_IDS_KEY, [target.id, target.teacher_id]);
+    setTeachers((prev) => {
+      const next = prev.filter((t) => t.id !== target.id && t.teacher_id !== target.teacher_id);
+      safeStorage.setItem('cdhnms_teachers', JSON.stringify(next));
+      return next;
+    });
+    if (
+      updateInstitutionConfig &&
+      institution?.principal_teacher_id &&
+      (institution.principal_teacher_id === target.id || institution.principal_teacher_id === target.teacher_id)
+    ) {
+      void updateInstitutionConfig({ principal_teacher_id: '' });
+    }
+    moveToRecycleBin({
+      item_type: 'teacher',
+      item_id: target.id || target.teacher_id,
+      item_name: target.name_bn,
+      item_subtext: `${target.designation || 'শিক্ষক'} | বিভাগ: ${target.department || ''}`,
+      item_data: target,
+      institution_id: target.institution_id,
+      reason: reason?.trim() || 'শিক্ষক তালিকা থেকে মোছা হয়েছে',
+    });
+    return true;
+  };
+
+  return {
+    teachers,
+    setTeachers,
+    addTeacher,
+    updateTeacher,
+    deleteTeacher,
+  };
+}

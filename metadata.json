@@ -1,0 +1,6 @@
+{
+  "name": "CDHNMS ERP - Education Management Platform",
+  "description": "Enterprise-grade white-label Education ERP and dynamic CMS platform for schools, colleges, madrasas, and Islamic institutions.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

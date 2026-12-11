@@ -1,0 +1,712 @@
+import type { Express } from 'express';
+import fs from 'fs';
+import path from 'path';
+import {
+  verifyTenantGuard,
+  requireRoles,
+  ACADEMIC_WRITE_ROLES,
+  FINANCE_WRITE_ROLES,
+  STAFF_MANAGEMENT_ROLES,
+  type AuthRequest,
+} from '../../middleware/auth.ts';
+import { updateInstitutionDb } from '../../db/institutions.ts';
+import { getExams } from '../../db/exams.ts';
+import { getTeachers, getStaff } from '../../db/teachers.ts';
+import {
+  getTenantSettingsBundle,
+  mutateTenantSettingsAtomic,
+  updateTenantExtendedCollectionsDb,
+} from '../../db/settings.ts';
+import {
+  ADMIN_INSTITUTION_ROLES,
+  resolveAuthorizedTenantId,
+  resolveCallerStudentIds,
+  isSafeMediaUrl,
+} from '../serverHelpers.ts';
+import { toSafeClientError } from '../concurrencyLock.ts';
+import {
+  EXAM_CONTROLLER_ROLES,
+  EXAM_MARKS_WRITE_ROLES,
+  isExamLockedOrPublishedRecord,
+  sanitizeSeatingPlanEntry,
+} from '../examValidators.ts';
+import { collectCallerSelfEmployeeIds } from '../attendanceValidators.ts';
+import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+
+const DANGEROUS_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const COLLECTION_MEDIA_KEY_RE = /(url|photo|avatar|logo|seal|signature|image|file|attachment|thumbnail|video|link)$/i;
+
+function sanitizePayloadValue<T>(val: T, depth = 0): T {
+  if (depth > 8 || val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizePayloadValue(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, any> = {};
+  for (const key of Object.keys(val as Record<string, any>)) {
+    if (DANGEROUS_PROP_KEYS.has(key)) continue;
+    const rawChild = (val as Record<string, any>)[key];
+    if (typeof rawChild === 'string' && COLLECTION_MEDIA_KEY_RE.test(key)) {
+      if (rawChild !== '' && !isSafeMediaUrl(rawChild, true)) {
+        clean[key] = '';
+        continue;
+      }
+    }
+    clean[key] = sanitizePayloadValue(rawChild, depth + 1);
+  }
+  return clean as T;
+}
+
+function pinTenantCollectionArray(items: any[], tenantId: string, maxLen: number): any[] {
+  return items
+    .filter((it) => it && typeof it === 'object' && !Array.isArray(it))
+    .slice(0, maxLen)
+    .map((it) => ({
+      ...sanitizePayloadValue(it),
+      institution_id: tenantId,
+    }));
+}
+
+function getCallerRoles(user: AuthRequest['user']): string[] {
+  if (!user) return [];
+  if (Array.isArray(user.roles) && user.roles.length > 0) {
+    return user.roles.map(String);
+  }
+  return user.role ? [String(user.role)] : [];
+}
+
+function hasAnyCallerRole(user: AuthRequest['user'], allowed: readonly string[]): boolean {
+  if (!user) return false;
+  if (user.is_super_admin) return true;
+  const roles = getCallerRoles(user);
+  return roles.some((r) => allowed.includes(r));
+}
+
+export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
+  app.put('/api/settings/collections', verifyTenantGuard, async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const callerRoles = getCallerRoles(req.user);
+      const canWriteAcademic = hasAnyCallerRole(req.user, ACADEMIC_WRITE_ROLES);
+      const canWriteFinance = hasAnyCallerRole(req.user, FINANCE_WRITE_ROLES);
+      const canWriteAdmin = hasAnyCallerRole(req.user, ADMIN_INSTITUTION_ROLES);
+      const canManageSeatingPlans = hasAnyCallerRole(req.user, EXAM_CONTROLLER_ROLES);
+      const canWriteExamRemarks = hasAnyCallerRole(req.user, EXAM_MARKS_WRITE_ROLES);
+
+      if (!canWriteAcademic && !canWriteFinance && !canWriteAdmin) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Only authorized academic, finance, or admin staff can replace institutional collections',
+        });
+      }
+
+      let sanitizedSeatingPlans: Record<string, any>[] | undefined;
+      if (req.body?.seatingPlans !== undefined) {
+        if (!canManageSeatingPlans) {
+          return res.status(403).json({
+            success: false,
+            error: 'অননুমোদিত: শুধুমাত্র পরীক্ষা নিয়ন্ত্রক বা প্রশাসনিক কর্তৃপক্ষ সিটিং প্ল্যান তৈরি বা পরিবর্তন করতে পারবেন।',
+          });
+        }
+        if (
+          !Array.isArray(req.body.seatingPlans) ||
+          req.body.seatingPlans.length > 300 ||
+          !req.body.seatingPlans.every((p: any) => p && typeof p === 'object' && !Array.isArray(p))
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ সিটিং প্ল্যান ডাটা ফরম্যাট।',
+          });
+        }
+        sanitizedSeatingPlans = req.body.seatingPlans
+          .map((p: any) => sanitizeSeatingPlanEntry(p, tenantId))
+          .filter((p: any): p is Record<string, any> => p !== null);
+      }
+
+      let sanitizedExamRemarks: Record<string, string> | undefined;
+      if (req.body?.examRemarks !== undefined) {
+        if (!canWriteExamRemarks) {
+          return res.status(403).json({
+            success: false,
+            error: 'অননুমোদিত: পরীক্ষার মন্তব্য সংরক্ষণের অনুমতি আপনার নেই।',
+          });
+        }
+        if (!req.body.examRemarks || typeof req.body.examRemarks !== 'object' || Array.isArray(req.body.examRemarks)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ মন্তব্য ডাটা ফরম্যাট।',
+          });
+        }
+
+        const [existingBundle, tenantExams] = await Promise.all([
+          getTenantSettingsBundle(tenantId),
+          getExams(tenantId),
+        ]);
+        const lockedExamIds = new Set<string>();
+        (tenantExams || [])
+          .filter((e: any) => isExamLockedOrPublishedRecord(e))
+          .forEach((e: any) => {
+            [e?.id, e?.examId, e?.metaPayload?.id]
+              .filter(Boolean)
+              .map(String)
+              .forEach((k) => lockedExamIds.add(k));
+          });
+        const prevRemarks: Record<string, any> =
+          existingBundle?.examRemarks && typeof existingBundle.examRemarks === 'object'
+            ? existingBundle.examRemarks
+            : {};
+        const incomingRemarks: Record<string, any> = req.body.examRemarks;
+        const incomingEntries = Object.entries(incomingRemarks);
+        if (incomingEntries.length > 5000) {
+          return res.status(400).json({
+            success: false,
+            error: 'মন্তব্য তালিকা সর্বোচ্চ ৫০০০টি এন্ট্রিতে সীমাবদ্ধ।',
+          });
+        }
+        sanitizedExamRemarks = {};
+        for (const [rawKey, rawVal] of incomingEntries) {
+          if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') continue;
+          const cleanKey = String(rawKey).trim().slice(0, 160);
+          if (!cleanKey || typeof rawVal !== 'string') continue;
+          sanitizedExamRemarks[cleanKey] = rawVal.trim().slice(0, 600);
+        }
+        const allKeys = new Set([...Object.keys(prevRemarks), ...Object.keys(sanitizedExamRemarks)]);
+        for (const key of allKeys) {
+          const parts = key.split('::');
+          const examId = parts.length > 1 ? parts[0] : '';
+          if (examId && lockedExamIds.has(examId) && prevRemarks[key] !== sanitizedExamRemarks[key]) {
+            return res.status(409).json({
+              success: false,
+              error: 'লক বা প্রকাশিত পরীক্ষার মন্তব্য পরিবর্তন করা যাবে না।',
+            });
+          }
+        }
+      }
+
+      const canWritePayroll = Boolean(
+        req.user?.is_super_admin ||
+          hasAnyCallerRole(req.user, ADMIN_INSTITUTION_ROLES) ||
+          callerRoles.includes('accountant')
+      );
+      const canManageDocuments = Boolean(
+        req.user?.is_super_admin ||
+          hasAnyCallerRole(req.user, ADMIN_INSTITUTION_ROLES) ||
+          hasAnyCallerRole(req.user, STAFF_MANAGEMENT_ROLES) ||
+          hasAnyCallerRole(req.user, FINANCE_WRITE_ROLES)
+      );
+
+      if (req.body?.feeStructures !== undefined) {
+        if (!canWriteFinance) {
+          return res.status(403).json({
+            success: false,
+            error: 'অননুমোদিত: ফি স্ট্রাকচার পরিবর্তনের অনুমতি আপনার নেই।',
+          });
+        }
+        if (
+          !Array.isArray(req.body.feeStructures) ||
+          req.body.feeStructures.length > 300 ||
+          !req.body.feeStructures.every(
+            (f: any) =>
+              Boolean(f) &&
+              typeof f === 'object' &&
+              !Array.isArray(f) &&
+              Number.isFinite(Number(f.amount)) &&
+              Number(f.amount) >= 0
+          )
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ ফি স্ট্রাকচার ডাটা।',
+          });
+        }
+      }
+
+      if (req.body?.payrollRecords !== undefined) {
+        if (!canWritePayroll) {
+          return res.status(403).json({
+            success: false,
+            error: 'অননুমোদিত: শুধুমাত্র হিসাবরক্ষক বা প্রতিষ্ঠান প্রশাসক পেরোল তৈরি ও বিতরণ করতে পারবেন।',
+          });
+        }
+        if (
+          !Array.isArray(req.body.payrollRecords) ||
+          req.body.payrollRecords.length > 500 ||
+          !req.body.payrollRecords.every(
+            (p: any) =>
+              Boolean(p) &&
+              typeof p === 'object' &&
+              !Array.isArray(p) &&
+              Number.isFinite(Number(p.net_salary)) &&
+              Number(p.net_salary) >= 0 &&
+              Number.isFinite(Number(p.basic_salary ?? 0)) &&
+              Number(p.basic_salary ?? 0) >= 0
+          )
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ পেরোল ডাটা ফরম্যাট।',
+          });
+        }
+      }
+
+      if (req.body?.issuedDocuments !== undefined && !canWriteAdmin) {
+        return res.status(403).json({
+          success: false,
+          error: 'অননুমোদিত: ইস্যুকৃত সনদের সম্পূর্ণ তালিকা প্রতিস্থাপন কেবল প্রতিষ্ঠান অ্যাডমিনের জন্য সংরক্ষিত। নতুন সনদ ইস্যু করতে ডকুমেন্ট রিকোয়েস্ট রুট ব্যবহার করুন।',
+        });
+      }
+
+      const updated = await updateTenantExtendedCollectionsDb(tenantId, {
+        dailyDiaries:
+          canWriteAcademic && Array.isArray(req.body?.dailyDiaries)
+            ? pinTenantCollectionArray(req.body.dailyDiaries, tenantId, 1000)
+            : undefined,
+        seatingPlans: canManageSeatingPlans ? sanitizedSeatingPlans : undefined,
+        examRemarks: canWriteExamRemarks ? sanitizedExamRemarks : undefined,
+        syllabusItems:
+          canWriteAcademic && Array.isArray(req.body?.syllabusItems)
+            ? pinTenantCollectionArray(req.body.syllabusItems, tenantId, 1000)
+            : undefined,
+        whatsappBotConfig:
+          canWriteAdmin &&
+          req.body?.whatsappBotConfig &&
+          typeof req.body.whatsappBotConfig === 'object' &&
+          !Array.isArray(req.body.whatsappBotConfig)
+            ? sanitizePayloadValue(req.body.whatsappBotConfig)
+            : undefined,
+        issuedDocuments:
+          canWriteAdmin && Array.isArray(req.body?.issuedDocuments)
+            ? pinTenantCollectionArray(req.body.issuedDocuments, tenantId, 2000)
+            : undefined,
+        feeStructures:
+          canWriteFinance && Array.isArray(req.body?.feeStructures)
+            ? pinTenantCollectionArray(req.body.feeStructures, tenantId, 300)
+            : undefined,
+        payrollRecords:
+          canWritePayroll && Array.isArray(req.body?.payrollRecords)
+            ? pinTenantCollectionArray(req.body.payrollRecords, tenantId, 500)
+            : undefined,
+      });
+
+      if (req.body?.seatingPlans !== undefined) {
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'UPDATE',
+          module: 'ExamSeatingPlan',
+          target_id: tenantId,
+          details: `পরীক্ষার সিটিং প্ল্যান আপডেট করা হয়েছে (মোট রুম: ${Array.isArray(updated.seatingPlans) ? updated.seatingPlans.length : 0})`,
+          severity: 'medium',
+          compliance_tag: 'SEATING_PLAN_UPDATED',
+        });
+      }
+
+      if (req.body?.payrollRecords !== undefined) {
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'UPDATE',
+          module: 'PayrollEngine',
+          target_id: tenantId,
+          details: `পেরোল শিট আপডেট/সংরক্ষণ করা হয়েছে (মোট রেকর্ড: ${Array.isArray(updated.payrollRecords) ? updated.payrollRecords.length : 0})`,
+          severity: 'medium',
+          compliance_tag: 'PAYROLL_UPDATED',
+        });
+      }
+
+      res.json({
+        success: true,
+        data: {
+          dailyDiaries: updated.dailyDiaries,
+          seatingPlans: updated.seatingPlans,
+          examRemarks: updated.examRemarks || {},
+          syllabusItems: updated.syllabusItems || [],
+          whatsappBotConfig: canWriteAdmin ? updated.whatsappBotConfig : undefined,
+          feeStructures: updated.feeStructures,
+          payrollRecords: canWritePayroll ? updated.payrollRecords : undefined,
+          issuedDocuments: canManageDocuments ? updated.issuedDocuments : undefined,
+          updated_at: updated.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to update collections') });
+    }
+  });
+
+  app.post('/api/settings/document-request', verifyTenantGuard, async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const callerRole = String(req.user?.role || '');
+      const callerRoles = getCallerRoles(req.user);
+      const callerUid = String(req.user?.uid || '');
+      const isDocumentIssuer = Boolean(
+        req.user?.is_super_admin ||
+          hasAnyCallerRole(req.user, ADMIN_INSTITUTION_ROLES) ||
+          hasAnyCallerRole(req.user, STAFF_MANAGEMENT_ROLES) ||
+          hasAnyCallerRole(req.user, FINANCE_WRITE_ROLES) ||
+          hasAnyCallerRole(req.user, EXAM_CONTROLLER_ROLES)
+      );
+      const isTeacherSelfRequester = !isDocumentIssuer && callerRoles.includes('teacher');
+
+      const docBody = req.body || {};
+      const recipientId = String(docBody.recipient_id || '').trim();
+      let recipientName = String(docBody.recipient_name || '').trim().slice(0, 140);
+      const documentType = String(docBody.document_type || '').trim();
+
+      if (!recipientId || !recipientName || !documentType) {
+        return res.status(400).json({
+          success: false,
+          error: 'Missing required document request fields (recipient_id, recipient_name, document_type)',
+        });
+      }
+
+      const allowedLearnerDocTypes = new Set([
+        'Testimonial',
+        'Transfer Certificate',
+        'Character Certificate',
+        'Marksheet',
+      ]);
+      const allowedTeacherDocTypes = new Set([
+        'Experience Certificate',
+        'Salary Certificate',
+        'Character Certificate',
+        'Teacher ID Card',
+      ]);
+
+      let callerAllowedIds = new Set<string>();
+      let authoritativeClassOrDesignation = String(docBody.class_or_designation || '').trim().slice(0, 120);
+      const rawMeta = typeof docBody.meta_payload === 'object' && docBody.meta_payload ? docBody.meta_payload : {};
+      let safeMetaPayload: Record<string, any> = rawMeta;
+
+      if (isTeacherSelfRequester) {
+        if (!allowedTeacherDocTypes.has(documentType)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অননুমোদিত সনদের ধরন। কেবল অভিজ্ঞতা, বেতন, চারিত্রিক সনদ বা আইডি কার্ড রি-ইস্যুর আবেদন করা যাবে।',
+          });
+        }
+        const [tenantTeachers, tenantStaff] = await Promise.all([
+          getTeachers(tenantId),
+          getStaff(tenantId),
+        ]);
+        callerAllowedIds = collectCallerSelfEmployeeIds(callerUid, tenantTeachers, tenantStaff);
+        if (!callerAllowedIds.has(recipientId)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: আপনি কেবল নিজের শিক্ষক প্রোফাইলের জন্য সনদ আবেদন করতে পারবেন।',
+          });
+        }
+        const matchedTeacher = (tenantTeachers || []).find((t: any) => {
+          const meta = t?.metaPayload || {};
+          return [t.id, t.teacher_id, t.teacherId, meta.id, meta.teacher_id]
+            .filter(Boolean)
+            .map(String)
+            .some((idVal) => callerAllowedIds.has(idVal));
+        });
+        const tMeta = matchedTeacher?.metaPayload || {};
+        const resolvedNameBn = String(matchedTeacher?.name_bn || matchedTeacher?.nameBn || tMeta.name_bn || recipientName).trim().slice(0, 140);
+        const resolvedNameEn = String(matchedTeacher?.name_en || matchedTeacher?.nameEn || tMeta.name_en || '').trim().slice(0, 140);
+        const resolvedTeacherCode = String(matchedTeacher?.teacher_id || matchedTeacher?.teacherId || tMeta.teacher_id || recipientId).trim().slice(0, 64);
+        const resolvedDesignation = String(matchedTeacher?.designation || tMeta.designation || authoritativeClassOrDesignation).trim().slice(0, 120);
+        const resolvedDepartment = String(matchedTeacher?.department || tMeta.department || '').trim().slice(0, 120);
+        const resolvedJoiningDate = String(matchedTeacher?.joining_date || tMeta.joining_date || '').trim().slice(0, 40);
+        const rawExpYears = matchedTeacher?.experience_years ?? tMeta.experience_years;
+        const computedExpYears =
+          Number.isFinite(Number(rawExpYears)) && Number(rawExpYears) > 0
+            ? Math.round(Number(rawExpYears))
+            : resolvedJoiningDate && !Number.isNaN(new Date(resolvedJoiningDate).getTime())
+            ? Math.max(1, new Date().getFullYear() - new Date(resolvedJoiningDate).getFullYear())
+            : 1;
+        const rawSalary = Number(matchedTeacher?.salary_amount ?? tMeta.salary_amount ?? matchedTeacher?.salary ?? 0);
+        const cleanSalary = Number.isFinite(rawSalary) && rawSalary > 0 ? Math.round(rawSalary) : 0;
+
+        recipientName = resolvedNameBn;
+        authoritativeClassOrDesignation = resolvedDesignation;
+        safeMetaPayload = {
+          name_bn: resolvedNameBn,
+          name_en: resolvedNameEn,
+          teacher_id: resolvedTeacherCode,
+          designation: resolvedDesignation,
+          department: resolvedDepartment,
+          joining_date: resolvedJoiningDate,
+          experience_years: `${computedExpYears} বছর`,
+          salary_amount: cleanSalary > 0 ? `${cleanSalary}/-` : 'নির্ধারিত নয়',
+          mobile: String(matchedTeacher?.mobile || tMeta.mobile || '').trim().slice(0, 30),
+          blood_group: String(matchedTeacher?.blood_group || tMeta.blood_group || '').trim().slice(0, 16),
+          photo_url: String(matchedTeacher?.photo_url || tMeta.photo_url || '').trim().slice(0, 500),
+          request_reason: String(rawMeta.request_reason || rawMeta.reason || 'দাপ্তরিক প্রয়োজন').trim().slice(0, 500),
+          requested_by: 'teacher',
+        };
+      } else if (!isDocumentIssuer) {
+        if (!callerRoles.includes('student') && !callerRoles.includes('guardian')) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: Only students, guardians, teachers, or authorized staff can submit document requests',
+          });
+        }
+        if (!allowedLearnerDocTypes.has(documentType)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অননুমোদিত সনদের ধরন। কেবল প্রশংসাপত্র, টিসি, চারিত্রিক সনদ বা মার্কশিটের আবেদন করা যাবে।',
+          });
+        }
+        callerAllowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+        if (!callerAllowedIds.has(recipientId)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: You can only request certificates for your own student profile',
+          });
+        }
+        safeMetaPayload = {
+          reason: String(rawMeta.reason || '').trim().slice(0, 500),
+          requested_by: callerRole,
+        };
+      }
+
+      const newDoc = {
+        id: String(docBody.id || `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`),
+        institution_id: tenantId,
+        document_type: documentType,
+        recipient_id: recipientId,
+        recipient_name: recipientName,
+        class_or_designation: authoritativeClassOrDesignation,
+        issue_date: String(docBody.issue_date || new Date().toISOString().split('T')[0]).slice(0, 32),
+        serial_no: String(docBody.serial_no || `REQ${Date.now().toString().substring(5)}`).slice(0, 64),
+        qr_token: String(docBody.qr_token || `VERIFY-${recipientId}-${Date.now().toString(36).toUpperCase()}`).slice(0, 128),
+        status: isDocumentIssuer ? String(docBody.status || 'Valid') : 'Pending',
+        digital_signature_present: isDocumentIssuer ? Boolean(docBody.digital_signature_present ?? true) : false,
+        meta_payload: sanitizePayloadValue(safeMetaPayload),
+      };
+
+      let duplicatePending = false;
+      const { updated } = await mutateTenantSettingsAtomic(tenantId, (bundle) => {
+        const existingDocs = Array.isArray(bundle.issuedDocuments) ? bundle.issuedDocuments : [];
+        if (!isDocumentIssuer) {
+          const alreadyPending = existingDocs.some(
+            (d: any) =>
+              String(d?.recipient_id || '').trim() === recipientId &&
+              String(d?.document_type || '').trim() === documentType &&
+              String(d?.status || '') === 'Pending'
+          );
+          if (alreadyPending) {
+            duplicatePending = true;
+            return { next: {} };
+          }
+        }
+        return {
+          next: {
+            issuedDocuments: [newDoc, ...existingDocs.filter((d: any) => d.id !== newDoc.id)],
+          },
+        };
+      });
+
+      if (duplicatePending) {
+        return res.status(409).json({
+          success: false,
+          error: 'এই সনদের জন্য আপনার একটি আবেদন ইতিমধ্যেই প্রক্রিয়াধীন (Pending) রয়েছে।',
+        });
+      }
+
+      const responseDocuments = isDocumentIssuer
+        ? updated.issuedDocuments
+        : (updated.issuedDocuments || []).filter((d: any) =>
+            callerAllowedIds.has(String(d?.recipient_id || '').trim())
+          );
+
+      res.json({
+        success: true,
+        data: {
+          document: newDoc,
+          issuedDocuments: responseDocuments,
+          updated_at: updated.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to submit document request') });
+    }
+  });
+
+  app.post('/api/settings/upload-asset', verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const assetType = String(req.body?.assetType || '').trim();
+      const dataUrl = String(req.body?.dataUrl || '').trim();
+
+      const fieldMap: Record<string, string> = {
+        logo: 'logo_url',
+        photo: 'principal_photo',
+        seal: 'seal_url',
+        sig: 'signature_url',
+        controller_sig: 'controller_signature_url',
+      };
+
+      const targetField = fieldMap[assetType];
+      if (!targetField) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid assetType. Expected one of: logo, photo, seal, sig, controller_sig',
+        });
+      }
+
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+        return res.status(400).json({
+          success: false,
+          error: 'Valid data:image/* payload is required',
+        });
+      }
+
+      const mimeMatch = dataUrl.match(/^data:image\/(png|webp|jpeg|jpg);base64,/i);
+      if (!mimeMatch) {
+        return res.status(400).json({
+          success: false,
+          error: 'Only PNG, WebP, or JPEG image formats are supported.',
+        });
+      }
+
+      const commaIdx = dataUrl.indexOf(',');
+      const base64Body = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : '';
+      const estimatedBytes = Math.floor((base64Body.length * 3) / 4);
+
+      if (estimatedBytes > 150 * 1024) {
+        return res.status(400).json({
+          success: false,
+          error: 'ইমেজ ফাইলটি ১৫০ KB-এর নিচে হতে হবে (অটো-রিসাইজ সীমা ৩০-৮০ KB)।',
+        });
+      }
+
+      let serverFilePath = '';
+      try {
+        const extRaw = mimeMatch[1].toLowerCase();
+        const ext = extRaw === 'jpeg' ? 'jpg' : extRaw;
+        const safeTenantDir = tenantId.replace(/[^a-zA-Z0-9_-]/g, '') || 'inst-001';
+        const baseUploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
+        const uploadDir = path.resolve(baseUploadsDir, safeTenantDir);
+        if (uploadDir.startsWith(baseUploadsDir + path.sep)) {
+          await fs.promises.mkdir(uploadDir, { recursive: true });
+          const fileName = `${assetType}_${Date.now()}.${ext}`;
+          const fullFilePath = path.resolve(uploadDir, fileName);
+          if (fullFilePath.startsWith(uploadDir + path.sep)) {
+            await fs.promises.writeFile(fullFilePath, Buffer.from(base64Body, 'base64'));
+            serverFilePath = `data/uploads/${safeTenantDir}/${fileName}`;
+          }
+        }
+      } catch {
+        // Non-fatal if container filesystem is read-only; dataUrl is still persisted in DB
+      }
+
+      const updatedInst = await updateInstitutionDb(tenantId, {
+        [targetField]: dataUrl,
+      });
+
+      res.json({
+        success: true,
+        data: {
+          field: targetField,
+          assetType,
+          dataUrl,
+          bytes: estimatedBytes,
+          serverFilePath,
+          updated_at: updatedInst?.updated_at || new Date().toISOString(),
+          institution: updatedInst,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to upload asset') });
+    }
+  });
+
+  app.get('/api/settings/modules-ops', verifyTenantGuard, async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const canAccessOps = Boolean(
+        req.user?.is_super_admin ||
+          hasAnyCallerRole(req.user, ADMIN_INSTITUTION_ROLES) ||
+          hasAnyCallerRole(req.user, ACADEMIC_WRITE_ROLES) ||
+          hasAnyCallerRole(req.user, FINANCE_WRITE_ROLES) ||
+          hasAnyCallerRole(req.user, STAFF_MANAGEMENT_ROLES)
+      );
+      if (!canAccessOps) {
+        return res.status(403).json({ success: false, error: 'Forbidden: Staff role required' });
+      }
+      const bundle = await getTenantSettingsBundle(tenantId);
+      res.json({
+        success: true,
+        data: {
+          futureModulesOps: bundle.futureModulesOps || null,
+          proxyEngineData: bundle.proxyEngineData || null,
+          updated_at: bundle.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to load operational module data') });
+    }
+  });
+
+  app.put('/api/settings/modules-ops', verifyTenantGuard, async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const canWriteOps = Boolean(
+        req.user?.is_super_admin ||
+          hasAnyCallerRole(req.user, ADMIN_INSTITUTION_ROLES) ||
+          hasAnyCallerRole(req.user, ACADEMIC_WRITE_ROLES) ||
+          hasAnyCallerRole(req.user, STAFF_MANAGEMENT_ROLES) ||
+          hasAnyCallerRole(req.user, FINANCE_WRITE_ROLES)
+      );
+      if (!canWriteOps) {
+        return res.status(403).json({
+          success: false,
+          error: 'অননুমোদিত: অপারেশনাল মডিউল ডাটা সংরক্ষণের অনুমতি আপনার নেই।',
+        });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const incomingFutureOps = body.futureModulesOps;
+      const incomingProxyData = body.proxyEngineData;
+
+      if (incomingFutureOps !== undefined && (typeof incomingFutureOps !== 'object' || Array.isArray(incomingFutureOps))) {
+        return res.status(400).json({ success: false, error: 'অবৈধ অপারেশনাল মডিউল ফরম্যাট।' });
+      }
+      if (incomingProxyData !== undefined && (typeof incomingProxyData !== 'object' || Array.isArray(incomingProxyData))) {
+        return res.status(400).json({ success: false, error: 'অবৈধ প্রক্সি ডাটা ফরম্যাট।' });
+      }
+
+      const cleanFutureOps = incomingFutureOps ? sanitizePayloadValue(incomingFutureOps) : undefined;
+      const cleanProxyData = incomingProxyData ? sanitizePayloadValue(incomingProxyData) : undefined;
+
+      const { updated } = await mutateTenantSettingsAtomic(tenantId, (current) => ({
+        next: {
+          futureModulesOps: cleanFutureOps
+            ? {
+                ...(current.futureModulesOps || {}),
+                ...(Array.isArray(cleanFutureOps.books) ? { books: cleanFutureOps.books.slice(0, 1000) } : {}),
+                ...(Array.isArray(cleanFutureOps.issuedBooks) ? { issuedBooks: cleanFutureOps.issuedBooks.slice(0, 2000) } : {}),
+                ...(Array.isArray(cleanFutureOps.requisitions) ? { requisitions: cleanFutureOps.requisitions.slice(0, 1000) } : {}),
+                ...(Array.isArray(cleanFutureOps.inventory) ? { inventory: cleanFutureOps.inventory.slice(0, 1000) } : {}),
+                ...(Array.isArray(cleanFutureOps.routes) ? { routes: cleanFutureOps.routes.slice(0, 200) } : {}),
+                ...(Array.isArray(cleanFutureOps.rooms) ? { rooms: cleanFutureOps.rooms.slice(0, 300) } : {}),
+              }
+            : current.futureModulesOps,
+          proxyEngineData: cleanProxyData
+            ? {
+                ...(current.proxyEngineData || {}),
+                ...(Array.isArray(cleanProxyData.assignments)
+                  ? { assignments: cleanProxyData.assignments.slice(0, 2000) }
+                  : {}),
+                ...(cleanProxyData.workload && typeof cleanProxyData.workload === 'object' && !Array.isArray(cleanProxyData.workload)
+                  ? { workload: cleanProxyData.workload }
+                  : {}),
+              }
+            : current.proxyEngineData,
+        },
+      }));
+
+      res.json({
+        success: true,
+        data: {
+          futureModulesOps: updated.futureModulesOps || null,
+          proxyEngineData: updated.proxyEngineData || null,
+          updated_at: updated.updated_at,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to save operational module data') });
+    }
+  });
+}

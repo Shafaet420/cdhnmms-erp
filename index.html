@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="bn">
+  <head>
+    <script>
+      (function () {
+        function isOpaqueNoise(msg, source, lineno, colno, err) {
+          var s = String((msg && msg.message) || msg || '');
+          var errStr = String((err && (err.message || err.stack)) || err || '');
+          var combined = s + ' ' + errStr + ' ' + String(source || '');
+          if (
+            s === 'Script error.' ||
+            s === 'Script error' ||
+            combined.indexOf('Script error') !== -1 ||
+            combined.indexOf('ResizeObserver loop') !== -1 ||
+            combined.indexOf('publickey-credentials') !== -1 ||
+            combined.indexOf('WebSocket closed without opened') !== -1 ||
+            combined.indexOf('failed to connect to websocket') !== -1 ||
+            combined.indexOf('vite-hmr') !== -1 ||
+            combined.indexOf('@vite/client') !== -1
+          ) {
+            return true;
+          }
+          if (!s && !source && !lineno && !colno && !err) {
+            return true;
+          }
+          return false;
+        }
+
+        // Prevent @vite/client from opening a failing HMR WebSocket in preview environments where HMR is disabled
+        try {
+          var NativeWebSocket = window.WebSocket;
+          if (typeof NativeWebSocket === 'function') {
+            var PatchedWebSocket = function (url, protocols) {
+              var protoStr = String(protocols || '');
+              var urlStr = String(url || '');
+              if (
+                protoStr.indexOf('vite') !== -1 ||
+                urlStr.indexOf('vite-hmr') !== -1
+              ) {
+                var listeners = {};
+                var dummyWs = {
+                  url: urlStr,
+                  readyState: 1,
+                  protocol: protoStr,
+                  extensions: '',
+                  bufferedAmount: 0,
+                  binaryType: 'blob',
+                  OPEN: 1,
+                  CONNECTING: 0,
+                  CLOSING: 2,
+                  CLOSED: 3,
+                  send: function () {},
+                  close: function () {
+                    this.readyState = 3;
+                  },
+                  addEventListener: function (type, cb) {
+                    if (!listeners[type]) listeners[type] = [];
+                    listeners[type].push(cb);
+                    if (type === 'open' && typeof cb === 'function') {
+                      setTimeout(function () {
+                        try {
+                          cb({ type: 'open', target: dummyWs });
+                        } catch (e) {}
+                      }, 10);
+                    }
+                  },
+                  removeEventListener: function (type, cb) {
+                    if (!listeners[type]) return;
+                    listeners[type] = listeners[type].filter(function (fn) {
+                      return fn !== cb;
+                    });
+                  },
+                  dispatchEvent: function () {
+                    return true;
+                  },
+                  onopen: null,
+                  onclose: null,
+                  onerror: null,
+                  onmessage: null,
+                };
+                setTimeout(function () {
+                  if (typeof dummyWs.onopen === 'function') {
+                    try {
+                      dummyWs.onopen({ type: 'open', target: dummyWs });
+                    } catch (e) {}
+                  }
+                }, 10);
+                return dummyWs;
+              }
+              return protocols !== undefined
+                ? new NativeWebSocket(url, protocols)
+                : new NativeWebSocket(url);
+            };
+            PatchedWebSocket.prototype = NativeWebSocket.prototype;
+            PatchedWebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+            PatchedWebSocket.OPEN = NativeWebSocket.OPEN;
+            PatchedWebSocket.CLOSING = NativeWebSocket.CLOSING;
+            PatchedWebSocket.CLOSED = NativeWebSocket.CLOSED;
+            window.WebSocket = PatchedWebSocket;
+          }
+        } catch (e) {}
+
+        // Filter multi-argument console.error calls (e.g., console.error('[vite]', Error('WebSocket closed without opened.')))
+        try {
+          if (window.console && typeof window.console.error === 'function') {
+            var origErr = window.console.error.bind(window.console);
+            window.console.error = function () {
+              try {
+                var allArgs = Array.prototype.slice
+                  .call(arguments)
+                  .map(function (a) {
+                    return String((a && (a.message || a.stack)) || a || '');
+                  })
+                  .join(' ');
+                if (isOpaqueNoise(allArgs, '', 0, 0, null)) {
+                  return;
+                }
+              } catch (e) {}
+              return origErr.apply(window.console, arguments);
+            };
+          }
+        } catch (e) {}
+
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (
+              isOpaqueNoise(
+                event.message,
+                event.filename,
+                event.lineno,
+                event.colno,
+                event.error
+              ) ||
+              (!event.filename && !event.error && event.lineno === 0)
+            ) {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+              return false;
+            }
+          },
+          true
+        );
+
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            var reason = event && event.reason;
+            var msg = String((reason && (reason.message || reason.stack)) || reason || '');
+            if (isOpaqueNoise(msg, '', 0, 0, reason)) {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+              return false;
+            }
+          },
+          true
+        );
+
+        try {
+          var nativeDesc =
+            Object.getOwnPropertyDescriptor(window, 'onerror') ||
+            Object.getOwnPropertyDescriptor(Window.prototype, 'onerror') ||
+            Object.getOwnPropertyDescriptor(EventTarget.prototype, 'onerror');
+          var currentHandler = window.onerror;
+          Object.defineProperty(window, 'onerror', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+              return currentHandler;
+            },
+            set: function (fn) {
+              if (typeof fn !== 'function') {
+                currentHandler = fn;
+                if (nativeDesc && nativeDesc.set) {
+                  nativeDesc.set.call(window, fn);
+                }
+                return;
+              }
+              var wrapped = function (message, source, lineno, colno, error) {
+                if (isOpaqueNoise(message, source, lineno, colno, error)) {
+                  return true;
+                }
+                return fn.call(this, message, source, lineno, colno, error);
+              };
+              currentHandler = wrapped;
+              if (nativeDesc && nativeDesc.set) {
+                nativeDesc.set.call(window, wrapped);
+              }
+            },
+          });
+        } catch (e) {}
+
+        // Evict only deprecated manual legacy caches (keep active Workbox PWA precache intact)
+        try {
+          if ('caches' in window && window.caches && typeof window.caches.keys === 'function') {
+            window.caches.keys().then(function (keys) {
+              keys.forEach(function (key) {
+                if (key === 'cdhnms-erp-cache-v1' || key === 'cdhnms-erp-cache-v2') {
+                  window.caches.delete(key).catch(function () {});
+                }
+              });
+            }).catch(function () {});
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CDHNMS ERP - Education Management Platform</title>
+    <meta name="description" content="Enterprise-grade white-label Education ERP and dynamic CMS platform for schools, colleges, madrasas, and Islamic institutions." />
+    <meta property="og:title" content="CDHNMS ERP - Education Management Platform" />
+    <meta property="og:description" content="Enterprise-grade white-label Education ERP and dynamic CMS platform for schools, colleges, madrasas, and Islamic institutions." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- PWA & Mobile Web App Meta Tags -->
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#047857" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="CDHNMS ERP" />
+    <meta name="application-name" content="CDHNMS ERP" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous">
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased font-sans transition-colors duration-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

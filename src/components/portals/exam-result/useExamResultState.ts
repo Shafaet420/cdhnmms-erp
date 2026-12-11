@@ -1,0 +1,486 @@
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { useERP } from '../../../context/ERPContext';
+import { useAcademic } from '../../../context/AcademicContext';
+import { computeTabulationData, ExamResultTab, MarkEntryRowState } from './examResultHelpers';
+import { parseNumericInput, sanitizeDecimalTextInput, toBengaliDigits } from '../../../utils/numberValidation';
+import {
+  buildAutoFillMarksState,
+  buildClearedMarksState,
+  buildMarksHydrationMap,
+  buildMarksSavePayload,
+} from './examMarksEntryHandlers';
+import { getExamPermissions } from '../../../utils/examRoleGuards';
+
+export const useExamResultState = () => {
+  const { institution, setCurrentView, showToast, currentUserRole, currentUserRoles } = useERP();
+  const permissions = useMemo(
+    () => getExamPermissions(currentUserRole, currentUserRoles),
+    [currentUserRole, currentUserRoles]
+  );
+  const {
+    exams,
+    classes,
+    subjects,
+    students,
+    departments,
+    examMarks,
+    resultSummaries,
+    getExamRemark,
+    saveExamRemark,
+    saveExamRemarksBatch,
+    saveMarks,
+    addExam,
+    updateExam,
+    deleteExam,
+    lockExamResults,
+    unlockExamResults,
+    approveAndPublishResults,
+  } = useAcademic();
+
+  const isMadrasa =
+    !institution?.category ||
+    [
+      'Qaumi_Madrasa',
+      'Alia_Madrasa',
+      'Noorani_Hafizia',
+      'madrasa_nurani',
+      'madrasa_qawmi',
+      'madrasa_hifz',
+      'islamic_academy',
+    ].includes(institution.category);
+
+  const [activeTab, setActiveTab] = useState<ExamResultTab>('marks_entry');
+  const [selectedExamId, setSelectedExamId] = useState(exams[0]?.id || '');
+  const [selectedClassId, setSelectedClassId] = useState(classes[0]?.id || '');
+  const [selectedSubjectId, setSelectedSubjectId] = useState(subjects[0]?.id || '');
+  const [marksPage, setMarksPage] = useState(1);
+  const [marksPageSize, setMarksPageSize] = useState<25 | 50 | 100>(25);
+  const [showMarksheetModal, setShowMarksheetModal] = useState(false);
+  const [selectedStudentForMarksheet, setSelectedStudentForMarksheet] = useState<any>(null);
+  const [draftRemarks, setDraftRemarks] = useState<Record<string, string>>({});
+
+  const [showAddExamModal, setShowAddExamModal] = useState(false);
+  const [showEditExamModal, setShowEditExamModal] = useState(false);
+  const [editingExam, setEditingExam] = useState<any>(null);
+  const [unlockModalExamId, setUnlockModalExamId] = useState<string | null>(null);
+  const [isUnlockingExam, setIsUnlockingExam] = useState(false);
+  const [showAutoFillConfirmModal, setShowAutoFillConfirmModal] = useState(false);
+
+  const requestUnlockExam = (examId: string) => {
+    if (!permissions.canPublishUnlockDeletePromote) {
+      showToast('শুধুমাত্র অধ্যক্ষ বা প্রতিষ্ঠান অ্যাডমিন ফলাফল আনলক করতে পারবেন।', 'error');
+      return;
+    }
+    setUnlockModalExamId(examId);
+  };
+
+  const confirmUnlockExam = async (reason: string) => {
+    if (!unlockModalExamId) return;
+    setIsUnlockingExam(true);
+    try {
+      const ok = await unlockExamResults(unlockModalExamId, reason);
+      if (ok !== false) {
+        setUnlockModalExamId(null);
+      }
+    } finally {
+      setIsUnlockingExam(false);
+    }
+  };
+
+  const getActiveRemarkValue = (studentId: string, altStudentId?: string) => {
+    const draftKey = `${selectedExamId}::${studentId}`;
+    if (draftRemarks[draftKey] !== undefined) return draftRemarks[draftKey];
+    return getExamRemark(selectedExamId, studentId, altStudentId);
+  };
+
+  useEffect(() => {
+    if (exams.length > 0 && !exams.some((e) => e.id === selectedExamId)) {
+      setSelectedExamId(exams[0].id);
+    }
+  }, [exams, selectedExamId]);
+
+  useEffect(() => {
+    if (classes.length > 0 && !classes.some((c) => c.id === selectedClassId)) {
+      setSelectedClassId(classes[0].id);
+    }
+  }, [classes, selectedClassId]);
+
+  useEffect(() => {
+    const classSubs = subjects.filter((s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId);
+    const validSubs = classSubs.length > 0 ? classSubs : subjects;
+    if (validSubs.length > 0 && !validSubs.some((s) => s.id === selectedSubjectId)) {
+      setSelectedSubjectId(validSubs[0].id);
+    }
+  }, [subjects, selectedClassId, selectedSubjectId]);
+
+  const classStudents = useMemo(
+    () =>
+      students.filter((s) => {
+        const matchesClass = s.class_id === selectedClassId || (!s.class_id && selectedClassId === classes[0]?.id);
+        if (!matchesClass) return false;
+        if (s.status !== 'transferred') return true;
+        return examMarks.some(
+          (m) => m.exam_id === selectedExamId && (m.student_id === s.id || m.student_id === s.student_id)
+        );
+      }),
+    [students, selectedClassId, classes, examMarks, selectedExamId]
+  );
+
+  const classSubjects = useMemo(() => {
+    const specific = subjects.filter(
+      (s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId
+    );
+    return specific.length > 0 ? specific : subjects;
+  }, [subjects, selectedClassId]);
+
+  const currentExam = useMemo(() => exams.find((e) => e.id === selectedExamId), [exams, selectedExamId]);
+  const isExamLocked = currentExam?.status === 'Marks Locked' || currentExam?.status === 'Published';
+
+  const activeSubject = useMemo(
+    () => subjects.find((s) => s.id === selectedSubjectId) || classSubjects[0] || subjects[0],
+    [subjects, selectedSubjectId, classSubjects]
+  );
+  const activeSubjFull = useMemo(() => Number(activeSubject?.full_marks || 100) || 100, [activeSubject]);
+  const activeSubjPass = useMemo(() => {
+    const raw = Number(activeSubject?.pass_marks);
+    return Number.isFinite(raw) && raw > 0 ? Math.min(activeSubjFull, raw) : undefined;
+  }, [activeSubject, activeSubjFull]);
+
+  const [marksState, setMarksState] = useState<Record<string, MarkEntryRowState>>({});
+  const [dirtyMarksMap, setDirtyMarksMap] = useState<Record<string, boolean>>({});
+  const [isSavingMarks, setIsSavingMarks] = useState(false);
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<{
+    type: 'exam' | 'class' | 'subject';
+    value: string;
+  } | null>(null);
+
+  const dirtyMarksRef = useRef<Record<string, boolean>>({});
+  dirtyMarksRef.current = dirtyMarksMap;
+  const lastScopeKeyRef = useRef<string>('');
+
+  const dirtyCount = useMemo(() => Object.values(dirtyMarksMap).filter(Boolean).length, [dirtyMarksMap]);
+
+  useEffect(() => {
+    const scopeKey = `${selectedExamId}::${selectedClassId}::${selectedSubjectId}`;
+    const isScopeChanged = lastScopeKeyRef.current !== scopeKey;
+    lastScopeKeyRef.current = scopeKey;
+
+    setMarksState((prev) =>
+      buildMarksHydrationMap({
+        classStudents,
+        examMarks,
+        selectedExamId,
+        selectedSubjectId,
+        isScopeChanged,
+        dirtyMarks: dirtyMarksRef.current,
+        prevMarks: prev,
+      })
+    );
+
+    if (isScopeChanged) {
+      setDirtyMarksMap({});
+    }
+  }, [selectedExamId, selectedClassId, selectedSubjectId, classStudents, examMarks]);
+
+  const applyScopeChange = (type: 'exam' | 'class' | 'subject', value: string) => {
+    setDirtyMarksMap({});
+    if (type === 'exam') {
+      setSelectedExamId(value);
+      setMarksPage(1);
+    } else if (type === 'class') {
+      setSelectedClassId(value);
+      setMarksPage(1);
+    } else {
+      setSelectedSubjectId(value);
+    }
+  };
+
+  const requestScopeChange = (type: 'exam' | 'class' | 'subject', value: string) => {
+    if (
+      (type === 'exam' && value === selectedExamId) ||
+      (type === 'class' && value === selectedClassId) ||
+      (type === 'subject' && value === selectedSubjectId)
+    ) {
+      return;
+    }
+    if (dirtyCount > 0 && !isExamLocked) {
+      setPendingSwitchAction({ type, value });
+      return;
+    }
+    applyScopeChange(type, value);
+  };
+
+  const handleScoreChange = (studentId: string, field: 'written' | 'viva', rawInput: string) => {
+    if (!permissions.canEnterMarks || isExamLocked) return;
+    const cleaned = sanitizeDecimalTextInput(rawInput);
+    const currentRow = marksState[studentId] || {
+      written: 0,
+      viva: 0,
+      writtenText: '',
+      vivaText: '',
+      is_absent: false,
+      hasSavedRecord: false,
+    };
+
+    if (cleaned === '') {
+      setDirtyMarksMap((prev) => ({ ...prev, [studentId]: true }));
+      setMarksState((prev) => ({
+        ...prev,
+        [studentId]: {
+          ...currentRow,
+          written: field === 'written' ? 0 : currentRow.written,
+          viva: field === 'viva' ? 0 : currentRow.viva,
+          writtenText: field === 'written' ? '' : (currentRow.writtenText ?? ''),
+          vivaText: field === 'viva' ? '' : (currentRow.vivaText ?? ''),
+          is_absent: false,
+        },
+      }));
+      return;
+    }
+
+    const parsedVal = Math.max(0, parseNumericInput(cleaned, 0));
+    const otherVal = field === 'written' ? Number(currentRow.viva) || 0 : Number(currentRow.written) || 0;
+    const maxForThisField = Math.max(0, activeSubjFull - otherVal);
+
+    let finalNum = parsedVal;
+    let finalText = cleaned;
+    if (parsedVal + otherVal > activeSubjFull) {
+      finalNum = maxForThisField;
+      finalText = String(maxForThisField);
+      showToast(
+        `লিখিত ও মৌখিক নম্বরের যোগফল বিষয়ের পূর্ণমান (${toBengaliDigits(activeSubjFull)}) অতিক্রম করতে পারবে না।`,
+        'warning'
+      );
+    }
+
+    setDirtyMarksMap((prev) => ({ ...prev, [studentId]: true }));
+    setMarksState((prev) => ({
+      ...prev,
+      [studentId]: {
+        ...currentRow,
+        written: field === 'written' ? finalNum : Number(currentRow.written) || 0,
+        viva: field === 'viva' ? finalNum : Number(currentRow.viva) || 0,
+        writtenText: field === 'written' ? finalText : (currentRow.writtenText ?? ''),
+        vivaText: field === 'viva' ? finalText : (currentRow.vivaText ?? ''),
+        is_absent: false,
+      },
+    }));
+  };
+
+  const handleToggleAbsent = (studentId: string, isAbsent: boolean) => {
+    if (!permissions.canEnterMarks || isExamLocked) return;
+    setDirtyMarksMap((prev) => ({ ...prev, [studentId]: true }));
+    setMarksState((prev) => {
+      const currentRow = prev[studentId] || {
+        written: 0,
+        viva: 0,
+        writtenText: '',
+        vivaText: '',
+        is_absent: false,
+        hasSavedRecord: false,
+      };
+      return {
+        ...prev,
+        [studentId]: {
+          ...currentRow,
+          written: isAbsent ? 0 : currentRow.written,
+          viva: isAbsent ? 0 : currentRow.viva,
+          writtenText: isAbsent ? '' : (currentRow.writtenText ?? ''),
+          vivaText: isAbsent ? '' : (currentRow.vivaText ?? ''),
+          is_absent: isAbsent,
+        },
+      };
+    });
+  };
+
+  const handleAutoFillSampleMarks = () => {
+    if (!permissions.canEnterMarks || isExamLocked) return;
+    setShowAutoFillConfirmModal(true);
+  };
+
+  const confirmAutoFillSampleMarks = () => {
+    if (!permissions.canEnterMarks || isExamLocked) return;
+    const { next, nextDirty } = buildAutoFillMarksState(classStudents, activeSubjFull, marksState);
+    setMarksState(next);
+    setDirtyMarksMap(nextDirty);
+    setShowAutoFillConfirmModal(false);
+    showToast(
+      `সকল শিক্ষার্থীর জন্য পূর্ণমান ${toBengaliDigits(activeSubjFull)} অনুযায়ী নমুনা নম্বর লোড করা হয়েছে।`,
+      'info'
+    );
+  };
+
+  const handleClearMarks = () => {
+    if (!permissions.canEnterMarks || isExamLocked) return;
+    const { next, nextDirty } = buildClearedMarksState(classStudents, marksState);
+    setMarksState(next);
+    setDirtyMarksMap(nextDirty);
+    showToast('অসংরক্ষিত নম্বরসমূহ রিসেট করা হয়েছে।', 'info');
+  };
+
+  const handleSaveMarks = async (): Promise<boolean> => {
+    if (isSavingMarks) return false;
+    if (!permissions.canEnterMarks) {
+      showToast('নম্বর এন্ট্রি বা সংরক্ষণের অনুমতি আপনার নেই।', 'error');
+      return false;
+    }
+    if (isExamLocked) {
+      showToast('পরীক্ষাটি লক করা রয়েছে। নম্বর সংরক্ষণ করতে প্রথমে পরীক্ষাটি আনলক করুন।', 'error');
+      return false;
+    }
+
+    const studentsToSave = classStudents.filter((s) => {
+      if (!dirtyMarksMap[s.id]) return false;
+      const st = marksState[s.id];
+      if (!st) return false;
+      const hasTyped = (st.writtenText ?? '') !== '' || (st.vivaText ?? '') !== '';
+      return Boolean(st.is_absent || hasTyped || st.hasSavedRecord);
+    });
+
+    if (studentsToSave.length === 0) {
+      showToast('সংরক্ষণের জন্য কোনো নতুন বা পরিবর্তিত নম্বর নেই।', 'info');
+      return false;
+    }
+
+    const built = buildMarksSavePayload({
+      studentsToSave,
+      marksState,
+      curSubj: activeSubject,
+      curSubjFullMarks: activeSubjFull,
+      activeSubjPass,
+      institutionId: institution?.id || 'inst-001',
+      selectedExamId,
+      selectedClassId,
+      isMadrasa,
+    });
+
+    if (built.ok === false) {
+      showToast(built.error, 'error');
+      return false;
+    }
+
+    setIsSavingMarks(true);
+    try {
+      const result = await saveMarks(built.items);
+      if (result?.success) {
+        setDirtyMarksMap({});
+        setMarksState((prev) => {
+          const updated = { ...prev };
+          studentsToSave.forEach((s) => {
+            if (updated[s.id]) {
+              updated[s.id] = { ...updated[s.id], hasSavedRecord: true };
+            }
+          });
+          return updated;
+        });
+        return true;
+      }
+      return false;
+    } finally {
+      setIsSavingMarks(false);
+    }
+  };
+
+  const handleOpenMarksheet = (student: any) => {
+    setSelectedStudentForMarksheet(student);
+    setShowMarksheetModal(true);
+  };
+
+  const handleOpenEditExam = (ex: any) => {
+    if (!permissions.canManageExamsAndLock) {
+      showToast('পরীক্ষার সময়সূচি সম্পাদনার অনুমতি কেবল পরীক্ষা নিয়ন্ত্রক বা অ্যাডমিনের রয়েছে।', 'warning');
+      return;
+    }
+    setEditingExam(ex);
+    setShowEditExamModal(true);
+  };
+
+  const tabulationData = useMemo(
+    () =>
+      computeTabulationData({
+        classStudents,
+        examMarks,
+        selectedExamId,
+        classSubjects,
+        marksState,
+        dirtyMarksMap,
+        selectedSubjectId,
+        isMadrasa,
+      }),
+    [classStudents, examMarks, selectedExamId, classSubjects, marksState, dirtyMarksMap, selectedSubjectId, isMadrasa]
+  );
+
+  return {
+    institution,
+    setCurrentView,
+    showToast,
+    exams,
+    classes,
+    subjects,
+    departments,
+    examMarks,
+    resultSummaries,
+    saveExamRemark,
+    saveExamRemarksBatch,
+    addExam,
+    updateExam,
+    deleteExam,
+    lockExamResults,
+    unlockExamResults,
+    approveAndPublishResults,
+    isMadrasa,
+    activeTab,
+    setActiveTab,
+    selectedExamId,
+    setSelectedExamId,
+    selectedClassId,
+    setSelectedClassId,
+    selectedSubjectId,
+    marksPage,
+    setMarksPage,
+    marksPageSize,
+    setMarksPageSize,
+    showMarksheetModal,
+    setShowMarksheetModal,
+    selectedStudentForMarksheet,
+    setDraftRemarks,
+    showAddExamModal,
+    setShowAddExamModal,
+    showEditExamModal,
+    setShowEditExamModal,
+    editingExam,
+    setEditingExam,
+    getActiveRemarkValue,
+    classStudents,
+    classSubjects,
+    isExamLocked,
+    activeSubjFull,
+    activeSubjPass,
+    marksState,
+    dirtyMarksMap,
+    dirtyCount,
+    isSavingMarks,
+    pendingSwitchAction,
+    setPendingSwitchAction,
+    applyScopeChange,
+    requestScopeChange,
+    handleScoreChange,
+    handleToggleAbsent,
+    permissions,
+    activeSubject,
+    unlockModalExamId,
+    setUnlockModalExamId,
+    isUnlockingExam,
+    requestUnlockExam,
+    confirmUnlockExam,
+    showAutoFillConfirmModal,
+    setShowAutoFillConfirmModal,
+    confirmAutoFillSampleMarks,
+    handleAutoFillSampleMarks,
+    handleClearMarks,
+    handleSaveMarks,
+    handleOpenMarksheet,
+    handleOpenEditExam,
+    tabulationData,
+  };
+};

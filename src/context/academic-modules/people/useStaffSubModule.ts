@@ -1,0 +1,288 @@
+import { useState, useEffect } from 'react';
+import { Staff } from '../../../types';
+import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
+import { initialStaff } from '../../../mock/initialData';
+import { getInstitutionPrefix } from '../normalizers';
+import { canDeleteTarget } from '../../../utils/deletePermissions';
+import {
+  DELETED_STAFF_IDS_KEY,
+  UsePeopleAcademicParams,
+  readDeletedSet,
+  markDeletedIds,
+} from './peopleStorageHelpers';
+
+export function useStaffSubModule({
+  currentInstId,
+  institution,
+  isOnline,
+  currentUserDetails,
+  currentUserRole,
+  currentUserRoles,
+  checkTenantAccess,
+  showToast,
+  addAuditLog,
+  sendSMSNotification,
+  addPortalNotification,
+  resetUserPassword,
+  moveToRecycleBin,
+  setOfflineSyncQueue,
+}: UsePeopleAcademicParams) {
+  const [staffList, setStaffList] = useState<Staff[]>(() => {
+    const deletedStaffIds = readDeletedSet(DELETED_STAFF_IDS_KEY);
+    const rawSaved = safeStorage.getItem('cdhnms_staff');
+    const saved = rawSaved ? safeStorage.getJSON<Staff[]>('cdhnms_staff', []) : null;
+    if (Array.isArray(saved)) {
+      const savedInsts = new Set(saved.map((s) => s.institution_id || 'inst-001'));
+      const missing = initialStaff.filter(
+        (s) =>
+          !savedInsts.has(s.institution_id || 'inst-001') &&
+          !deletedStaffIds.has(s.id) &&
+          !deletedStaffIds.has(s.employee_id)
+      );
+      return missing.length > 0 ? [...saved, ...missing] : saved;
+    }
+    return initialStaff.filter(
+      (s) => !deletedStaffIds.has(s.id) && !deletedStaffIds.has(s.employee_id)
+    );
+  });
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_staff', JSON.stringify(staffList));
+  }, [staffList]);
+
+  const addStaff = (data: Omit<Staff, 'id'> | any): Staff => {
+    const targetInst = data.institution_id || currentInstId || 'inst-001';
+    const tenantStaff = staffList.filter((s) => (s.institution_id || 'inst-001') === targetInst);
+    const instPrefix = institution?.code || getInstitutionPrefix(institution?.name_en || '');
+    const maxSeq = tenantStaff.reduce((max, s) => {
+      const match = String(s.employee_id || '').match(/(\d+)$/);
+      const num = match ? parseInt(match[1], 10) : 0;
+      return num > max ? num : max;
+    }, tenantStaff.length);
+    let nextIndex = maxSeq + 1;
+    const explicitId = data.employee_id || (data as any).staff_id;
+    let candidateEmpId =
+      explicitId || `${instPrefix}-EMP-${String(nextIndex).padStart(3, '0')}`;
+    while (!explicitId && staffList.some((s) => s.employee_id === candidateEmpId)) {
+      nextIndex += 1;
+      candidateEmpId = `${instPrefix}-EMP-${String(nextIndex).padStart(3, '0')}`;
+    }
+    const employee_id = candidateEmpId;
+    const newStaff: Staff = {
+      ...data,
+      id: data.id || `stf-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      institution_id: targetInst,
+      employee_id,
+      status: data.status || 'active',
+    };
+    setStaffList((prev) => {
+      const updated = [...prev, newStaff];
+      safeStorage.setItem('cdhnms_staff', JSON.stringify(updated));
+      return updated;
+    });
+
+    const queueStaffCreate = () => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        {
+          id: `q-stf-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          entity_type: 'staff' as any,
+          action: 'CREATE',
+          summary_bn: `নতুন স্টাফ: ${newStaff.name_bn} (${newStaff.employee_id})`,
+          payload: newStaff,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+        ...prev,
+      ]);
+    };
+
+    const onlineStf = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (onlineStf) {
+      fetchWithAuthRetry(
+        '/api/staff',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newStaff),
+        },
+        newStaff.institution_id
+      )
+        .then(async (res) => {
+          if (res.ok) return;
+          if (res.status >= 400 && res.status < 500) {
+            const errJson = await res.json().catch(() => null);
+            showToast(errJson?.error || 'স্টাফ সংরক্ষণ অনুমোদিত হয়নি।', 'error');
+            return;
+          }
+          queueStaffCreate();
+        })
+        .catch(() => queueStaffCreate());
+    } else {
+      queueStaffCreate();
+    }
+
+    const defaultPassword = (data.password || newStaff.mobile || '123456').trim();
+    resetUserPassword(newStaff.employee_id, defaultPassword);
+    resetUserPassword(newStaff.id, defaultPassword);
+
+    if (newStaff.mobile) {
+      sendSMSNotification(
+        newStaff.mobile,
+        newStaff.name_bn,
+        'Credentials',
+        `মুহতারাম ${newStaff.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে কর্মকর্তা/কর্মচারী হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${newStaff.employee_id}। নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করে প্রথমবারেই পাসওয়ার্ড পরিবর্তন করুন।`
+      );
+    }
+
+    addPortalNotification({
+      target_portal: 'admin',
+      title: 'স্টাফ অটো ইউজার সক্রিয় ও কনফার্মেশন প্রেরণ',
+      message: `কর্মকর্তা/স্টাফ ${newStaff.name_bn} (আইডি: ${newStaff.employee_id})-এর অটো ইউজার সক্রিয় হয়েছে এবং নিবন্ধিত মোবাইলে কনফার্মেশন পাঠানো হয়েছে।`,
+      type: 'system',
+    });
+
+    addAuditLog(
+      'CREATE',
+      'STAFF_MANAGEMENT',
+      newStaff.employee_id,
+      `নতুন স্টাফ ${newStaff.name_bn} যুক্ত করা হয়েছে। অটো ইউজার: ${newStaff.employee_id} (পাসওয়ার্ড নিরাপদে হ্যাশকৃত)`
+    );
+    showToast(
+      `স্টাফ ${newStaff.name_bn} যুক্ত হয়েছেন। অটো ইউজার (${newStaff.employee_id}) সক্রিয় হয়েছে।`,
+      'success'
+    );
+    return newStaff;
+  };
+
+  const updateStaff = (id: string, updated: Partial<Staff>) => {
+    const target = staffList.find((s) => s.id === id || s.employee_id === id);
+    if (!target) return;
+    if (!checkTenantAccess(target.institution_id, 'সম্পাদনা')) return;
+    const nextStaff = { ...target, ...updated };
+    setStaffList((prev) =>
+      prev.map((s) => (s.id === id || s.employee_id === id ? nextStaff : s))
+    );
+    addAuditLog(
+      'UPDATE',
+      'STAFF_MANAGEMENT',
+      target.employee_id || target.id,
+      `কর্মকর্তা/স্টাফ ${nextStaff.name_bn} (${nextStaff.designation}) এর তথ্য আপডেট করা হয়েছে।`
+    );
+
+    const queueStaffUpdate = () => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        {
+          id: `q-stf-upd-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          entity_type: 'staff' as any,
+          action: 'UPDATE',
+          summary_bn: `স্টাফ আপডেট: ${nextStaff.name_bn} (${nextStaff.employee_id})`,
+          payload: nextStaff,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+        ...prev,
+      ]);
+    };
+
+    const onlineStf = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (onlineStf) {
+      fetchWithAuthRetry(
+        `/api/staff/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(nextStaff),
+        },
+        nextStaff.institution_id || currentInstId
+      )
+        .then(async (res) => {
+          if (res.ok) return;
+          if (res.status >= 400 && res.status < 500) {
+            const errJson = await res.json().catch(() => null);
+            showToast(errJson?.error || 'স্টাফ তথ্য আপডেট অনুমোদিত হয়নি।', 'error');
+            return;
+          }
+          queueStaffUpdate();
+        })
+        .catch(() => queueStaffUpdate());
+    } else {
+      queueStaffUpdate();
+    }
+    showToast('কর্মকর্তা/স্টাফের তথ্য সফলভাবে আপডেট করা হয়েছে।', 'success');
+  };
+
+  const deleteStaff = async (id: string, reason?: string): Promise<boolean> => {
+    const target = staffList.find((s) => s.id === id || s.employee_id === id);
+    if (!target) return false;
+
+    const permission = canDeleteTarget(
+      {
+        currentUserDetails,
+        currentUserRole,
+        currentUserRoles,
+        activeInstitutionId: currentInstId,
+      },
+      {
+        id: target.id,
+        employee_id: target.employee_id,
+        email: target.email,
+        role: target.role || 'office_staff',
+        roles: target.roles,
+        institution_id: target.institution_id || currentInstId,
+        type: 'staff',
+      }
+    );
+    if (!permission.allowed) {
+      showToast(permission.reason || 'কর্মকর্তা/কর্মচারী মুছে ফেলার অনুমতি আপনার নেই।', 'error');
+      return false;
+    }
+    if (!checkTenantAccess(target.institution_id, 'মুছে ফেলা')) return false;
+
+    const online = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (online) {
+      try {
+        const res = await fetchWithAuthRetry(
+          `/api/staff/${encodeURIComponent(target.id || target.employee_id)}`,
+          { method: 'DELETE' },
+          target.institution_id || currentInstId
+        );
+        if (!res.ok && res.status >= 400 && res.status < 500) {
+          const errJson = await res.json().catch(() => null);
+          showToast(errJson?.error || 'কর্মকর্তা/কর্মচারী মুছে ফেলার অনুমতি নেই।', 'error');
+          return false;
+        }
+      } catch (err) {
+        console.warn('API sync fallback on deleteStaff:', err);
+      }
+    }
+
+    markDeletedIds(DELETED_STAFF_IDS_KEY, [target.id, target.employee_id]);
+    setStaffList((prev) => {
+      const updated = prev.filter((s) => s.id !== target.id && s.employee_id !== target.employee_id);
+      safeStorage.setItem('cdhnms_staff', JSON.stringify(updated));
+      return updated;
+    });
+    moveToRecycleBin({
+      item_type: 'staff',
+      item_id: target.id || (target as any).employee_id,
+      item_name: target.name_bn,
+      item_subtext: `${target.designation || 'কর্মচারী'} | মোবাইল: ${target.mobile || ''}`,
+      item_data: target,
+      institution_id: target.institution_id,
+      reason: reason?.trim() || 'স্টাফ তালিকা থেকে মোছা হয়েছে',
+    });
+    return true;
+  };
+
+  return {
+    staffList,
+    setStaffList,
+    addStaff,
+    updateStaff,
+    deleteStaff,
+  };
+}

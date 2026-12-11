@@ -1,0 +1,407 @@
+import fs from 'fs';
+import path from 'path';
+import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { institutions } from './schema.ts';
+import { eq } from 'drizzle-orm';
+import { initialInstitutions, initialInstitution } from '../mock/initialData.ts';
+import {
+  resolveInstitutionNumericId,
+  resolveInstitutionStringId,
+  refreshDynamicHostMap,
+} from './tenant.ts';
+
+const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'institutions_db.json');
+
+function loadPersistedInstitutions(): any[] {
+  try {
+    if (fs.existsSync(DB_FILE_PATH)) {
+      const content = fs.readFileSync(DB_FILE_PATH, 'utf-8');
+      const parsed = JSON.parse(content);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const initialMap = new Map(initialInstitutions.map((i) => [i.id, i]));
+        const merged = parsed.map((item) => {
+          const base = initialMap.get(item.id) || {};
+          return {
+            ...base,
+            ...item,
+            _persisted_from_disk: true,
+          };
+        });
+        initialInstitutions.forEach((item) => {
+          if (!merged.some((m) => m.id === item.id)) {
+            merged.push({ ...item, _is_seed_only: true });
+          }
+        });
+        return merged;
+      }
+    }
+  } catch {
+    // Fallback to initialInstitutions
+  }
+  return initialInstitutions.map((item) => ({ ...item, _is_seed_only: true }));
+}
+
+let writeQueue: Promise<void> = Promise.resolve();
+
+function savePersistedInstitutions(data: any[]): Promise<void> {
+  const cleanData = data.map((item) => {
+    const copy = { ...item };
+    delete copy._is_seed_only;
+    return copy;
+  });
+  const snapshot = JSON.stringify(cleanData, null, 2);
+  writeQueue = writeQueue.catch(() => {}).then(async () => {
+    try {
+      const dir = path.dirname(DB_FILE_PATH);
+      await fs.promises.mkdir(dir, { recursive: true });
+      const tmpPath = `${DB_FILE_PATH}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+      await fs.promises.writeFile(tmpPath, snapshot, 'utf-8');
+      await fs.promises.rename(tmpPath, DB_FILE_PATH);
+    } catch {
+      // Ignore disk write issues in read-only containers
+    }
+  });
+  return writeQueue;
+}
+
+let memoryInstitutions: any[] = loadPersistedInstitutions();
+refreshDynamicHostMap(memoryInstitutions);
+let institutionMutationQueue: Promise<any> = Promise.resolve();
+let lastSqlHostHydrationAt = 0;
+let inFlightHostHydration: Promise<void> | null = null;
+const HOST_MAP_REFRESH_TTL_MS = 15_000;
+
+/**
+ * Ensures the in-memory host -> institution_id map has been hydrated from SQL
+ * at least once on cold container boot (and refreshes on cache miss after a short TTL).
+ */
+export async function ensureHostMapHydrated(forceOnMiss = false): Promise<void> {
+  if (!isSqlAvailable()) return;
+  const now = Date.now();
+  const neverHydrated = lastSqlHostHydrationAt === 0;
+  const staleForMiss = forceOnMiss && now - lastSqlHostHydrationAt > HOST_MAP_REFRESH_TTL_MS;
+  if (!neverHydrated && !staleForMiss) return;
+
+  if (!inFlightHostHydration) {
+    inFlightHostHydration = getInstitutions()
+      .then(() => {
+        lastSqlHostHydrationAt = Date.now();
+      })
+      .catch(() => {
+        // Keep disk/memory host map active on transient SQL outage
+      })
+      .finally(() => {
+        inFlightHostHydration = null;
+      });
+  }
+  await inFlightHostHydration;
+}
+
+function pickNewestRecord(meta: any, mem: any): { primary: any; secondary: any } {
+  const memIsSeedOnly = Boolean(mem?._is_seed_only) && !mem?.updated_at;
+  if (memIsSeedOnly) {
+    return { primary: meta || {}, secondary: {} };
+  }
+  const metaTime = meta?.updated_at ? Date.parse(meta.updated_at) : 0;
+  const memTime = mem?.updated_at ? Date.parse(mem.updated_at) : 0;
+  if (memTime > metaTime) {
+    return { primary: mem || {}, secondary: meta || {} };
+  }
+  return { primary: meta || {}, secondary: mem || {} };
+}
+
+export async function getInstitutions() {
+  if (!isSqlAvailable()) {
+    return memoryInstitutions.map((m) => {
+      const copy = { ...m };
+      delete copy._is_seed_only;
+      delete copy._persisted_from_disk;
+      return copy;
+    });
+  }
+
+  try {
+    const list: any[] = await withDbRetry(() => db.select().from(institutions));
+    if (list && list.length > 0) {
+      const initialMap = new Map<string, any>(initialInstitutions.map((i) => [i.id, i]));
+
+      const merged = list.map((row) => {
+        const meta = (row.metaPayload as any) || {};
+        const stringId = meta.id || resolveInstitutionStringId(row.id);
+        const base = initialMap.get(stringId) || {};
+        const mem = memoryInstitutions.find((m) => m.id === stringId) || {};
+
+        const { primary, secondary } = pickNewestRecord(meta, mem);
+
+        const combined: any = {
+          ...base,
+          ...secondary,
+          ...primary,
+          db_id: row.id,
+          id: stringId,
+          name_bn:
+            primary.name_bn !== undefined
+              ? primary.name_bn
+              : secondary.name_bn !== undefined
+              ? secondary.name_bn
+              : row.name ?? base.name_bn,
+          name_en:
+            primary.name_en !== undefined
+              ? primary.name_en
+              : secondary.name_en !== undefined
+              ? secondary.name_en
+              : row.shortName ?? base.name_en,
+          address_bn:
+            primary.address_bn !== undefined
+              ? primary.address_bn
+              : secondary.address_bn !== undefined
+              ? secondary.address_bn
+              : row.address ?? base.address_bn,
+          phone:
+            primary.phone !== undefined
+              ? primary.phone
+              : secondary.phone !== undefined
+              ? secondary.phone
+              : row.phone ?? base.phone,
+          email:
+            primary.email !== undefined
+              ? primary.email
+              : secondary.email !== undefined
+              ? secondary.email
+              : row.email ?? base.email,
+          status: (primary.status || secondary.status || row.status || base.status || 'active').toLowerCase(),
+        };
+
+        // Preserve _tenant_settings_sync from whichever has the newest settings timestamp
+        if (meta?._tenant_settings_sync || mem?._tenant_settings_sync) {
+          const metaSyncTime = meta?._tenant_settings_sync?.updated_at
+            ? Date.parse(meta._tenant_settings_sync.updated_at)
+            : 0;
+          const memSyncTime = mem?._tenant_settings_sync?.updated_at
+            ? Date.parse(mem._tenant_settings_sync.updated_at)
+            : 0;
+          combined._tenant_settings_sync =
+            memSyncTime > metaSyncTime ? mem._tenant_settings_sync : meta._tenant_settings_sync || mem._tenant_settings_sync;
+        }
+
+        delete combined._is_seed_only;
+        delete combined._persisted_from_disk;
+        return combined;
+      });
+
+      const sqlIds = new Set(merged.map((m) => m.id));
+      for (const mem of memoryInstitutions) {
+        if (!sqlIds.has(mem.id)) {
+          const copy = { ...mem };
+          delete copy._is_seed_only;
+          delete copy._persisted_from_disk;
+          merged.push(copy);
+        }
+      }
+
+      // Keep in-memory cache synchronized with authoritative merged result
+      memoryInstitutions = merged.map((m) => ({ ...m, _persisted_from_disk: true }));
+      refreshDynamicHostMap(memoryInstitutions);
+
+      return merged;
+    }
+
+    return memoryInstitutions;
+  } catch {
+    return memoryInstitutions;
+  }
+}
+
+export async function findInstitutionByIdExact(instId: string | number) {
+  const all = await getInstitutions();
+  const strId = String(instId ?? '').trim();
+  if (!strId) return null;
+  const numId = /^\d+$/.test(strId) ? parseInt(strId, 10) : Number.NaN;
+
+  return all.find((i) => i.id === strId || (!Number.isNaN(numId) && i.db_id === numId)) || null;
+}
+
+export async function getInstitutionById(instId: string | number) {
+  const exact = await findInstitutionByIdExact(instId);
+  if (exact) return exact;
+  const all = await getInstitutions();
+  return all[0] || initialInstitution;
+}
+
+export const getInstitutionsRaw = getInstitutions;
+export const getInstitutionRawById = getInstitutionById;
+
+export async function updateInstitutionDb(instId: string | number, updated: any) {
+  const runMutation = async () => {
+    const numId = await resolveInstitutionNumericId(instId);
+    const strId = resolveInstitutionStringId(numId);
+
+    const isSettingsSyncOnly =
+      Object.keys(updated || {}).length === 1 && updated._tenant_settings_sync !== undefined;
+
+    const nowIso = new Date().toISOString();
+    const initialBase = initialInstitutions.find((i) => i.id === strId) || {};
+
+    let sqlExistingRow: any = null;
+    let existingMeta: any = {};
+
+    if (isSqlAvailable()) {
+      try {
+        const existingRows = await withDbRetry(() =>
+          db.select().from(institutions).where(eq(institutions.id, numId))
+        );
+        if (existingRows && existingRows.length > 0) {
+          sqlExistingRow = existingRows[0];
+          existingMeta = (sqlExistingRow.metaPayload as any) || {};
+        }
+      } catch {
+        // Continue with disk/memory store if SQL query fails
+      }
+    }
+
+    const memExisting = memoryInstitutions.find(
+      (i) => i.id === strId || i.id === instId || i.db_id === numId
+    );
+    const { primary, secondary } = pickNewestRecord(existingMeta, memExisting);
+
+    const sanitizedUpdated = { ...updated };
+    delete sanitizedUpdated._is_seed_only;
+    delete sanitizedUpdated._persisted_from_disk;
+
+    const nextRecord: any = {
+      ...initialBase,
+      ...secondary,
+      ...primary,
+      ...sanitizedUpdated,
+      id: strId,
+      db_id: numId,
+      updated_at: isSettingsSyncOnly
+        ? primary.updated_at || secondary.updated_at || nowIso
+        : nowIso,
+      _persisted_from_disk: true,
+    };
+    delete nextRecord._is_seed_only;
+
+    // Preserve existing _tenant_settings_sync if this update did not supply it
+    if (!sanitizedUpdated._tenant_settings_sync && (primary._tenant_settings_sync || secondary._tenant_settings_sync)) {
+      nextRecord._tenant_settings_sync = primary._tenant_settings_sync || secondary._tenant_settings_sync;
+    }
+
+    let targetFound = false;
+    memoryInstitutions = memoryInstitutions.map((i) => {
+      if (i.id === strId || i.id === instId || i.db_id === numId) {
+        targetFound = true;
+        return nextRecord;
+      }
+      return i;
+    });
+
+    if (!targetFound) {
+      memoryInstitutions.push(nextRecord);
+    }
+
+    refreshDynamicHostMap(memoryInstitutions);
+    await savePersistedInstitutions(memoryInstitutions);
+
+    const cleanResult = { ...nextRecord };
+    delete cleanResult._is_seed_only;
+    delete cleanResult._persisted_from_disk;
+
+    if (!isSqlAvailable()) {
+      return cleanResult;
+    }
+
+    try {
+      return await withDbRetry(async () => {
+        const updateFields: any = {
+          metaPayload: cleanResult,
+          updatedAt: new Date(),
+        };
+
+        if (cleanResult.name_bn !== undefined) updateFields.name = cleanResult.name_bn;
+        if (cleanResult.name_en !== undefined) updateFields.shortName = cleanResult.name_en;
+        if (cleanResult.address_bn !== undefined) updateFields.address = cleanResult.address_bn;
+        if (cleanResult.phone !== undefined) updateFields.phone = cleanResult.phone;
+        if (cleanResult.email !== undefined) updateFields.email = cleanResult.email;
+        if (cleanResult.status !== undefined) updateFields.status = cleanResult.status;
+
+        if (sqlExistingRow) {
+          await db.update(institutions)
+            .set(updateFields)
+            .where(eq(institutions.id, numId));
+        } else {
+          await db.insert(institutions).values({
+            id: numId,
+            name: cleanResult.name_bn ?? 'শিক্ষা প্রতিষ্ঠান',
+            shortName: cleanResult.name_en ?? 'Institution',
+            address: cleanResult.address_bn ?? '',
+            phone: cleanResult.phone ?? '',
+            email: cleanResult.email ?? '',
+            status: cleanResult.status || 'Active',
+            metaPayload: cleanResult,
+          });
+        }
+
+        return cleanResult;
+      });
+    } catch {
+      return cleanResult;
+    }
+  };
+
+  const queuedPromise = institutionMutationQueue.catch(() => {}).then(runMutation);
+  institutionMutationQueue = queuedPromise;
+  return await queuedPromise;
+}
+
+export async function createInstitutionDb(data: any) {
+  const runCreation = async () => {
+    const strId = data.id || `inst-${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const fullObj = {
+      ...data,
+      id: strId,
+      updated_at: nowIso,
+    };
+
+    const existingIdx = memoryInstitutions.findIndex((i) => i.id === strId);
+    if (existingIdx >= 0) {
+      memoryInstitutions[existingIdx] = { ...memoryInstitutions[existingIdx], ...fullObj, _persisted_from_disk: true };
+    } else {
+      memoryInstitutions.push({ ...fullObj, _persisted_from_disk: true });
+    }
+    refreshDynamicHostMap(memoryInstitutions);
+    await savePersistedInstitutions(memoryInstitutions);
+
+    if (!isSqlAvailable()) {
+      return fullObj;
+    }
+
+    try {
+      const inserted = await withDbRetry(async () => {
+        return await db.insert(institutions).values({
+          name: data.name_bn || data.name || 'নতুন শিক্ষা প্রতিষ্ঠান',
+          shortName: data.name_en || data.shortName || 'New Institution',
+          address: data.address_bn || data.address || '',
+          phone: data.phone || '',
+          email: data.email || '',
+          status: data.status || 'Active',
+          metaPayload: fullObj,
+        }).returning();
+      });
+
+      if (inserted && inserted[0]) {
+        fullObj.db_id = inserted[0].id;
+      }
+
+      return fullObj;
+    } catch {
+      return fullObj;
+    }
+  };
+
+  const queuedPromise = institutionMutationQueue.catch(() => {}).then(runCreation);
+  institutionMutationQueue = queuedPromise;
+  return await queuedPromise;
+}
+

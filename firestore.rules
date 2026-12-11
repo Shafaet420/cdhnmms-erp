@@ -1,0 +1,1785 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ==========================================
+    // Core Security, Schema & RBAC Helper Functions
+    // ==========================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyField(data, field, maxLen) {
+      return field in data && data[field] is string && data[field].size() > 0 && data[field].size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isNonNegNumber(data, field) {
+      return field in data && (data[field] is int || data[field] is float) && data[field] >= 0;
+    }
+
+    function isOptionalNonNegNumber(data, field) {
+      return !(field in data) || ((data[field] is int || data[field] is float) && data[field] >= 0);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSameTenant(instId) {
+      return hasUserProfile() &&
+        'institution_id' in getUserData() &&
+        getUserData().institution_id == instId;
+    }
+
+    function isResourceInSameTenant() {
+      return 'institution_id' in resource.data && isSameTenant(resource.data.institution_id);
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'shafaet1111@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/super_admins/$(request.auth.uid)) ||
+        (hasUserProfile() && (
+          ('role' in getUserData() && getUserData().role == 'super_admin') ||
+          ('roles' in getUserData() && getUserData().roles is list && 'super_admin' in getUserData().roles)
+        ))
+      );
+    }
+
+    function isTenantMember(instId) {
+      return isSignedIn() && (
+        isSuperAdmin() ||
+        isSameTenant(instId)
+      );
+    }
+
+    function hasAnyRole(allowedRoles) {
+      return isSignedIn() && (
+        isSuperAdmin() || (
+          hasUserProfile() && (
+            ('role' in getUserData() && getUserData().role in allowedRoles) ||
+            ('roles' in getUserData() && getUserData().roles is list && getUserData().roles.hasAny(allowedRoles))
+          )
+        )
+      );
+    }
+
+    function isInstitutionAdminRole() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal',
+        'vice_principal',
+        'madrasa_admin',
+        'nurani_admin',
+        'hifz_admin',
+        'school_admin',
+        'cadet_admin',
+        'coaching_admin',
+        'branch_admin'
+      ]);
+    }
+
+    function isDeleteAuthorityRole() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal'
+      ]);
+    }
+
+    function isAdmissionManagerRole() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal',
+        'admission_officer'
+      ]);
+    }
+
+    function isStaffManagementRole() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal',
+        'vice_principal',
+        'madrasa_admin',
+        'nurani_admin',
+        'hifz_admin',
+        'school_admin',
+        'cadet_admin',
+        'coaching_admin',
+        'branch_admin',
+        'office_staff',
+        'admission_officer'
+      ]);
+    }
+
+    function isAcademicStaffRole() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal',
+        'vice_principal',
+        'madrasa_admin',
+        'nurani_admin',
+        'hifz_admin',
+        'school_admin',
+        'cadet_admin',
+        'coaching_admin',
+        'branch_admin',
+        'teacher',
+        'exam_controller',
+        'office_staff',
+        'admission_officer',
+        'librarian',
+        'hostel_super'
+      ]);
+    }
+
+    function isFinanceRole() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal',
+        'vice_principal',
+        'madrasa_admin',
+        'nurani_admin',
+        'hifz_admin',
+        'school_admin',
+        'cadet_admin',
+        'coaching_admin',
+        'branch_admin',
+        'accountant',
+        'office_staff'
+      ]);
+    }
+
+    function isValidTenantRole(role) {
+      return role in [
+        'institution_admin',
+        'principal',
+        'vice_principal',
+        'madrasa_admin',
+        'nurani_admin',
+        'hifz_admin',
+        'school_admin',
+        'cadet_admin',
+        'coaching_admin',
+        'branch_admin',
+        'teacher',
+        'exam_controller',
+        'office_staff',
+        'admission_officer',
+        'librarian',
+        'hostel_super',
+        'accountant',
+        'student',
+        'guardian'
+      ];
+    }
+
+    function isValidTenantRoleList(rolesList) {
+      return rolesList is list &&
+        rolesList.size() > 0 &&
+        rolesList.size() <= 10 &&
+        rolesList.hasOnly([
+          'institution_admin',
+          'principal',
+          'vice_principal',
+          'madrasa_admin',
+          'nurani_admin',
+          'hifz_admin',
+          'school_admin',
+          'cadet_admin',
+          'coaching_admin',
+          'branch_admin',
+          'teacher',
+          'exam_controller',
+          'office_staff',
+          'admission_officer',
+          'librarian',
+          'hostel_super',
+          'accountant',
+          'student',
+          'guardian'
+        ]);
+    }
+
+    function isHrSensitiveRole() {
+      return isInstitutionAdminRole() || hasAnyRole(['accountant']);
+    }
+
+    function isExamAcademicRole() {
+      return isInstitutionAdminRole() || hasAnyRole(['teacher', 'exam_controller']);
+    }
+
+    function isStudentAttendanceWriter() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal',
+        'vice_principal',
+        'madrasa_admin',
+        'nurani_admin',
+        'hifz_admin',
+        'school_admin',
+        'cadet_admin',
+        'coaching_admin',
+        'branch_admin',
+        'teacher',
+        'office_staff'
+      ]);
+    }
+
+    function isStaffAttendanceManager() {
+      return hasAnyRole([
+        'super_admin',
+        'institution_admin',
+        'principal',
+        'vice_principal',
+        'madrasa_admin',
+        'nurani_admin',
+        'hifz_admin',
+        'school_admin',
+        'cadet_admin',
+        'coaching_admin',
+        'branch_admin',
+        'office_staff'
+      ]);
+    }
+
+    function isStaffAttendanceViewer() {
+      return isStaffAttendanceManager() || hasAnyRole(['accountant']);
+    }
+
+    function isOwnStudentDoc() {
+      return ('student_id' in resource.data && resource.data.student_id == request.auth.uid) ||
+        ('studentId' in resource.data && resource.data.studentId == request.auth.uid);
+    }
+
+    function isOwnPerformanceDoc() {
+      return isOwnStudentDoc() ||
+        ('student_ids' in resource.data && resource.data.student_ids is list && request.auth.uid in resource.data.student_ids);
+    }
+
+    function isOwnDiaryMapEntryOnly(data, existing, mapField) {
+      return !data.diff(existing).affectedKeys().hasAny([mapField]) || (
+        mapField in data &&
+        data[mapField] is map &&
+        data[mapField].size() <= 500 &&
+        (
+          (mapField in existing && existing[mapField] is map)
+            ? data[mapField].diff(existing[mapField]).affectedKeys().hasOnly([request.auth.uid])
+            : data[mapField].keys().hasOnly([request.auth.uid])
+        )
+      );
+    }
+
+    function isOwnAttendanceRecord() {
+      return isOwnStudentDoc() ||
+        ('person_id' in resource.data && resource.data.person_id == request.auth.uid);
+    }
+
+    function isStudentAttendanceDoc(data) {
+      return !('person_type' in data) || data.person_type == 'student';
+    }
+
+    function isPublicResource() {
+      return 'is_public' in resource.data && resource.data.is_public == true;
+    }
+
+    // ==========================================
+    // Collection Validation Blueprints
+    // ==========================================
+
+    function isValidUserFields(data) {
+      return data.keys().hasOnly([
+        'uid',
+        'email',
+        'role',
+        'roles',
+        'institution_id',
+        'name',
+        'phone',
+        'mobile',
+        'language',
+        'photo_url',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'role', 40) &&
+      (!('roles' in data) || (data.roles is list && data.roles.size() <= 10)) &&
+      isOptionalString(data, 'uid', 128) &&
+      isOptionalString(data, 'email', 200) &&
+      isOptionalString(data, 'name', 200) &&
+      isOptionalString(data, 'phone', 30) &&
+      isOptionalString(data, 'mobile', 30) &&
+      isOptionalString(data, 'language', 20) &&
+      isOptionalString(data, 'photo_url', 500) &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidDailyDiaryDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'date',
+        'class_id',
+        'section_id',
+        'subject_id',
+        'subject_name',
+        'teacher_id',
+        'teacher_name',
+        'topic',
+        'homework',
+        'classwork',
+        'home_work',
+        'class_work',
+        'notes',
+        'attachment_url',
+        'completed_by_students',
+        'signed_by_guardians',
+        'is_completed',
+        'completed_at',
+        'guardian_signed',
+        'guardian_signed_at',
+        'guardian_remarks',
+        'guardian_note',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'date', 32) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'class_id', 80) &&
+      isOptionalString(data, 'section_id', 40) &&
+      isOptionalString(data, 'subject_id', 80) &&
+      isOptionalString(data, 'subject_name', 160) &&
+      isOptionalString(data, 'teacher_id', 128) &&
+      isOptionalString(data, 'teacher_name', 160) &&
+      isOptionalString(data, 'topic', 400) &&
+      isOptionalString(data, 'homework', 4000) &&
+      isOptionalString(data, 'classwork', 4000) &&
+      isOptionalString(data, 'home_work', 4000) &&
+      isOptionalString(data, 'class_work', 4000) &&
+      isOptionalString(data, 'notes', 2000) &&
+      isOptionalString(data, 'attachment_url', 500) &&
+      isOptionalString(data, 'guardian_remarks', 500) &&
+      isOptionalString(data, 'guardian_note', 500) &&
+      isOptionalBool(data, 'is_completed') &&
+      isOptionalString(data, 'completed_at', 64) &&
+      isOptionalBool(data, 'guardian_signed') &&
+      isOptionalString(data, 'guardian_signed_at', 64) &&
+      (!('completed_by_students' in data) || (data.completed_by_students is map && data.completed_by_students.size() <= 500)) &&
+      (!('signed_by_guardians' in data) || (data.signed_by_guardians is map && data.signed_by_guardians.size() <= 500)) &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidPerformanceDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'student_id',
+        'studentId',
+        'student_ids',
+        'student_name',
+        'student_names',
+        'class_id',
+        'class_name',
+        'teacher_id',
+        'teacher_name',
+        'title',
+        'description',
+        'category',
+        'media_type',
+        'media_url',
+        'thumbnail_url',
+        'event_date',
+        'uploaded_by',
+        'uploaded_by_name',
+        'is_public',
+        'approval_status',
+        'approved_by',
+        'approved_at',
+        'likes_count',
+        'liked_by',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'title', 240) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'student_id', 128) &&
+      isOptionalString(data, 'studentId', 128) &&
+      (!('student_ids' in data) || (data.student_ids is list && data.student_ids.size() <= 50)) &&
+      isOptionalString(data, 'student_name', 200) &&
+      (!('student_names' in data) || (data.student_names is list && data.student_names.size() <= 50)) &&
+      isOptionalString(data, 'class_id', 80) &&
+      isOptionalString(data, 'class_name', 120) &&
+      isOptionalString(data, 'teacher_id', 128) &&
+      isOptionalString(data, 'teacher_name', 160) &&
+      isOptionalString(data, 'description', 3000) &&
+      isOptionalString(data, 'category', 80) &&
+      isOptionalString(data, 'media_type', 40) &&
+      isOptionalString(data, 'media_url', 1000) &&
+      isOptionalString(data, 'thumbnail_url', 1000) &&
+      isOptionalString(data, 'event_date', 32) &&
+      isOptionalString(data, 'uploaded_by', 128) &&
+      isOptionalString(data, 'uploaded_by_name', 160) &&
+      isOptionalBool(data, 'is_public') &&
+      (!('approval_status' in data) || (data.approval_status is string && data.approval_status in ['Pending', 'Approved', 'Rejected', 'pending', 'approved', 'rejected'])) &&
+      isOptionalString(data, 'approved_by', 128) &&
+      isOptionalString(data, 'approved_at', 64) &&
+      isOptionalNonNegNumber(data, 'likes_count') &&
+      (!('liked_by' in data) || (data.liked_by is list && data.liked_by.size() <= 1000)) &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidInstitutionAdminUpdate(data, existing) {
+      return (!('id' in data) || !('id' in existing) || data.id == existing.id) &&
+        data.diff(existing).affectedKeys().hasOnly([
+          'name_bn',
+          'name_en',
+          'short_name',
+          'tagline_bn',
+          'tagline_en',
+          'motto_bn',
+          'motto_en',
+          'logo_url',
+          'banner_url',
+          'favicon_url',
+          'primary_color',
+          'secondary_color',
+          'accent_color',
+          'theme_preset',
+          'address',
+          'address_bn',
+          'address_en',
+          'phone',
+          'email',
+          'website',
+          'eiin',
+          'established_year',
+          'principal_name',
+          'principal_message',
+          'social_links',
+          'office_hours',
+          'updated_at'
+        ]) &&
+        isOptionalString(data, 'name_bn', 200) &&
+        isOptionalString(data, 'name_en', 200) &&
+        isOptionalString(data, 'short_name', 100) &&
+        isOptionalString(data, 'tagline_bn', 300) &&
+        isOptionalString(data, 'tagline_en', 300) &&
+        isOptionalString(data, 'motto_bn', 300) &&
+        isOptionalString(data, 'motto_en', 300) &&
+        isOptionalString(data, 'logo_url', 500) &&
+        isOptionalString(data, 'banner_url', 500) &&
+        isOptionalString(data, 'favicon_url', 500) &&
+        isOptionalString(data, 'primary_color', 32) &&
+        isOptionalString(data, 'secondary_color', 32) &&
+        isOptionalString(data, 'accent_color', 32) &&
+        isOptionalString(data, 'theme_preset', 64) &&
+        isOptionalString(data, 'address', 500) &&
+        isOptionalString(data, 'address_bn', 500) &&
+        isOptionalString(data, 'address_en', 500) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'email', 200) &&
+        isOptionalString(data, 'website', 300) &&
+        isOptionalString(data, 'eiin', 40) &&
+        isOptionalString(data, 'principal_name', 200) &&
+        isOptionalString(data, 'principal_message', 3000) &&
+        isOptionalString(data, 'office_hours', 200) &&
+        (!('established_year' in data) || (data.established_year is string && data.established_year.size() <= 16) || (data.established_year is int && data.established_year >= 1800 && data.established_year <= 2100)) &&
+        (!('social_links' in data) || (data.social_links is map && data.social_links.size() <= 12)) &&
+        isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidStudentDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'student_id',
+        'name_bn',
+        'name_en',
+        'class_id',
+        'section',
+        'admission_no',
+        'father_name',
+        'mother_name',
+        'guardian_id',
+        'guardian_mobile',
+        'mobile',
+        'roll_no',
+        'gender',
+        'dob',
+        'blood_group',
+        'address',
+        'photo_url',
+        'academic_session',
+        'status',
+        'login_disabled',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'name_bn', 200) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'student_id', 128) &&
+      isOptionalString(data, 'name_en', 200) &&
+      isOptionalString(data, 'class_id', 80) &&
+      isOptionalString(data, 'section', 40) &&
+      isOptionalString(data, 'admission_no', 64) &&
+      isOptionalString(data, 'father_name', 200) &&
+      isOptionalString(data, 'mother_name', 200) &&
+      isOptionalString(data, 'guardian_id', 128) &&
+      isOptionalString(data, 'guardian_mobile', 30) &&
+      isOptionalString(data, 'mobile', 30) &&
+      isOptionalString(data, 'roll_no', 40) &&
+      isOptionalString(data, 'gender', 30) &&
+      isOptionalString(data, 'dob', 40) &&
+      isOptionalString(data, 'blood_group', 16) &&
+      isOptionalString(data, 'address', 400) &&
+      isOptionalString(data, 'photo_url', 500) &&
+      isOptionalString(data, 'academic_session', 40) &&
+      isOptionalString(data, 'status', 40) &&
+      isOptionalBool(data, 'login_disabled') &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidTeacherDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'teacher_id',
+        'name_bn',
+        'designation',
+        'mobile',
+        'login_disabled',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'name_bn', 200) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'teacher_id', 128) &&
+      isOptionalString(data, 'designation', 120) &&
+      isOptionalString(data, 'mobile', 30) &&
+      isOptionalBool(data, 'login_disabled') &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidStaffDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'staff_id',
+        'employee_id',
+        'name_bn',
+        'designation',
+        'mobile',
+        'login_disabled',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'name_bn', 200) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'staff_id', 128) &&
+      isOptionalString(data, 'employee_id', 128) &&
+      isOptionalString(data, 'designation', 120) &&
+      isOptionalString(data, 'mobile', 30) &&
+      isOptionalBool(data, 'login_disabled') &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidPublicAdmissionCreate(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'tracking_id',
+        'applicant_name_bn',
+        'applicant_name_en',
+        'father_name',
+        'mother_name',
+        'guardian_name',
+        'guardian_mobile',
+        'guardian_email',
+        'dob',
+        'gender',
+        'blood_group',
+        'birth_reg_no',
+        'religion',
+        'applying_class',
+        'department',
+        'shift',
+        'session',
+        'previous_school',
+        'present_address',
+        'permanent_address',
+        'photo_url',
+        'notes',
+        'status',
+        'workflow_status',
+        'submitted_at',
+        'created_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      exists(/databases/$(database)/documents/institutions/$(data.institution_id)) &&
+      isNonEmptyField(data, 'applicant_name_bn', 200) &&
+      'guardian_mobile' in data &&
+      data.guardian_mobile is string &&
+      data.guardian_mobile.size() >= 6 &&
+      data.guardian_mobile.size() <= 20 &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'tracking_id', 64) &&
+      isOptionalString(data, 'applicant_name_en', 200) &&
+      isOptionalString(data, 'father_name', 200) &&
+      isOptionalString(data, 'mother_name', 200) &&
+      isOptionalString(data, 'guardian_name', 200) &&
+      isOptionalString(data, 'guardian_email', 200) &&
+      isOptionalString(data, 'dob', 40) &&
+      isOptionalString(data, 'gender', 30) &&
+      isOptionalString(data, 'blood_group', 16) &&
+      isOptionalString(data, 'birth_reg_no', 64) &&
+      isOptionalString(data, 'religion', 40) &&
+      isOptionalString(data, 'applying_class', 100) &&
+      isOptionalString(data, 'department', 100) &&
+      isOptionalString(data, 'shift', 60) &&
+      isOptionalString(data, 'session', 40) &&
+      isOptionalString(data, 'previous_school', 200) &&
+      isOptionalString(data, 'present_address', 400) &&
+      isOptionalString(data, 'permanent_address', 400) &&
+      isOptionalString(data, 'photo_url', 500) &&
+      isOptionalString(data, 'notes', 1000) &&
+      isOptionalString(data, 'submitted_at', 64) &&
+      isOptionalString(data, 'created_at', 64) &&
+      (!('status' in data) || data.status == 'Submitted') &&
+      (!('workflow_status' in data) || data.workflow_status == 'Submitted');
+    }
+
+    function isValidAdmissionStatusValue(statusVal) {
+      return statusVal in ['Submitted', 'Verified', 'Under Review', 'Need Correction', 'Approved', 'Rejected'];
+    }
+
+    function isValidAdmissionUpdate(data, existing) {
+      return data.institution_id == existing.institution_id &&
+        isNonEmptyField(data, 'applicant_name_bn', 200) &&
+        data.diff(existing).affectedKeys().hasOnly([
+          'applicant_name_bn',
+          'applicant_name_en',
+          'father_name',
+          'mother_name',
+          'guardian_name',
+          'guardian_mobile',
+          'guardian_email',
+          'dob',
+          'gender',
+          'blood_group',
+          'birth_reg_no',
+          'religion',
+          'applying_class',
+          'department',
+          'shift',
+          'session',
+          'previous_school',
+          'present_address',
+          'permanent_address',
+          'photo_url',
+          'notes',
+          'status',
+          'workflow_status',
+          'reviewed_by',
+          'reviewed_at',
+          'updated_at'
+        ]) &&
+        (!('application_no' in existing) || !('application_no' in data) || data.application_no == existing.application_no) &&
+        isOptionalString(data, 'applicant_name_en', 200) &&
+        isOptionalString(data, 'father_name', 200) &&
+        isOptionalString(data, 'mother_name', 200) &&
+        isOptionalString(data, 'guardian_name', 200) &&
+        isOptionalString(data, 'guardian_mobile', 30) &&
+        isOptionalString(data, 'guardian_email', 200) &&
+        isOptionalString(data, 'dob', 32) &&
+        isOptionalString(data, 'gender', 32) &&
+        isOptionalString(data, 'blood_group', 16) &&
+        isOptionalString(data, 'birth_reg_no', 32) &&
+        isOptionalString(data, 'religion', 40) &&
+        isOptionalString(data, 'applying_class', 80) &&
+        isOptionalString(data, 'department', 120) &&
+        isOptionalString(data, 'shift', 40) &&
+        isOptionalString(data, 'session', 40) &&
+        isOptionalString(data, 'previous_school', 200) &&
+        isOptionalString(data, 'present_address', 400) &&
+        isOptionalString(data, 'permanent_address', 400) &&
+        isOptionalString(data, 'photo_url', 500) &&
+        isOptionalString(data, 'notes', 1000) &&
+        isOptionalString(data, 'reviewed_by', 128) &&
+        isOptionalString(data, 'reviewed_at', 64) &&
+        isOptionalString(data, 'updated_at', 64) &&
+        (!('status' in data) || (data.status is string && isValidAdmissionStatusValue(data.status))) &&
+        (!('workflow_status' in data) || (data.workflow_status is string && isValidAdmissionStatusValue(data.workflow_status))) &&
+        // Terminal state lock: Approved cannot be reverted or re-transitioned
+        (!('workflow_status' in existing) || existing.workflow_status != 'Approved' || !('workflow_status' in data) || data.workflow_status == 'Approved') &&
+        // Rejected cannot jump directly to Approved
+        (!('workflow_status' in existing) || existing.workflow_status != 'Rejected' || !('workflow_status' in data) || data.workflow_status != 'Approved');
+    }
+
+    function isValidAttendanceDoc(data) {
+      return data.keys().hasOnly([
+          'id',
+          'institution_id',
+          'person_id',
+          'student_id',
+          'studentId',
+          'person_type',
+          'date',
+          'status',
+          'class_id',
+          'section',
+          'in_time',
+          'out_time',
+          'remarks',
+          'sms_sent',
+          'offline_logged',
+          'synced_at',
+          'marked_by_uid',
+          'marked_by_name',
+          'marked_by_role',
+          'backdate_override',
+          'override_reason',
+          'updated_at'
+        ]) &&
+        isNonEmptyField(data, 'institution_id', 64) &&
+        isNonEmptyField(data, 'date', 10) &&
+        data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        isNonEmptyField(data, 'status', 20) &&
+        data.status in ['present', 'absent', 'late', 'leave'] &&
+        (
+          isNonEmptyField(data, 'person_id', 128) ||
+          isNonEmptyField(data, 'student_id', 128) ||
+          isNonEmptyField(data, 'studentId', 128)
+        ) &&
+        (!('person_type' in data) || (data.person_type is string && data.person_type in ['student', 'teacher', 'staff'])) &&
+        isOptionalString(data, 'id', 128) &&
+        isOptionalString(data, 'class_id', 80) &&
+        isOptionalString(data, 'section', 40) &&
+        isOptionalString(data, 'in_time', 32) &&
+        isOptionalString(data, 'out_time', 32) &&
+        isOptionalString(data, 'remarks', 300) &&
+        isOptionalString(data, 'synced_at', 64) &&
+        isOptionalString(data, 'marked_by_uid', 128) &&
+        isOptionalString(data, 'marked_by_name', 120) &&
+        isOptionalString(data, 'marked_by_role', 48) &&
+        isOptionalString(data, 'override_reason', 300) &&
+        isOptionalString(data, 'updated_at', 64) &&
+        (!('sms_sent' in data) || data.sms_sent is bool) &&
+        (!('offline_logged' in data) || data.offline_logged is bool) &&
+        (!('backdate_override' in data) || data.backdate_override is bool);
+    }
+
+    function isValidExamDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'title',
+        'term',
+        'session',
+        'status',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'title', 200) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'term', 100) &&
+      isOptionalString(data, 'session', 40) &&
+      isOptionalString(data, 'status', 40) &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidMarkDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'student_id',
+        'studentId',
+        'exam_id',
+        'subject',
+        'marks_obtained',
+        'total_marks',
+        'grade',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      (isNonEmptyField(data, 'student_id', 128) || isNonEmptyField(data, 'studentId', 128)) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'exam_id', 128) &&
+      isOptionalString(data, 'subject', 150) &&
+      isOptionalString(data, 'grade', 20) &&
+      isOptionalNonNegNumber(data, 'marks_obtained') &&
+      isOptionalNonNegNumber(data, 'total_marks') &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidInvoiceDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'student_id',
+        'studentId',
+        'invoice_no',
+        'student_name',
+        'class_id',
+        'month',
+        'amount',
+        'total_amount',
+        'paid_amount',
+        'due_amount',
+        'waiver_amount',
+        'items',
+        'payment_method',
+        'payment_date',
+        'due_date',
+        'transaction_id',
+        'status',
+        'cancel_reason',
+        'refund_reason',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      (isNonEmptyField(data, 'student_id', 128) || isNonEmptyField(data, 'studentId', 128)) &&
+      (isNonNegNumber(data, 'amount') || isNonNegNumber(data, 'total_amount')) &&
+      isOptionalNonNegNumber(data, 'amount') &&
+      isOptionalNonNegNumber(data, 'total_amount') &&
+      isOptionalNonNegNumber(data, 'paid_amount') &&
+      isOptionalNonNegNumber(data, 'due_amount') &&
+      isOptionalNonNegNumber(data, 'waiver_amount') &&
+      (!('items' in data) || (data.items is list && data.items.size() <= 50)) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'invoice_no', 80) &&
+      isOptionalString(data, 'student_name', 200) &&
+      isOptionalString(data, 'class_id', 80) &&
+      isOptionalString(data, 'month', 40) &&
+      isOptionalString(data, 'payment_method', 64) &&
+      isOptionalString(data, 'payment_date', 64) &&
+      isOptionalString(data, 'due_date', 64) &&
+      isOptionalString(data, 'transaction_id', 128) &&
+      isOptionalString(data, 'status', 40) &&
+      isOptionalString(data, 'cancel_reason', 400) &&
+      isOptionalString(data, 'refund_reason', 400) &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidTransactionDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'type',
+        'amount',
+        'student_id',
+        'studentId',
+        'description',
+        'status',
+        'cancel_reason',
+        'refund_reason',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'type', 40) &&
+      isNonNegNumber(data, 'amount') &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'student_id', 128) &&
+      isOptionalString(data, 'studentId', 128) &&
+      isOptionalString(data, 'description', 500) &&
+      isOptionalString(data, 'status', 40) &&
+      isOptionalString(data, 'cancel_reason', 400) &&
+      isOptionalString(data, 'refund_reason', 400) &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidNoticeDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'title',
+        'content',
+        'category',
+        'is_public',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'title', 300) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'content', 10000) &&
+      isOptionalString(data, 'category', 80) &&
+      isOptionalBool(data, 'is_public') &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidEventDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'title',
+        'description',
+        'date',
+        'location',
+        'is_public',
+        'created_at',
+        'updated_at'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'title', 300) &&
+      isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'description', 5000) &&
+      isOptionalString(data, 'date', 40) &&
+      isOptionalString(data, 'location', 200) &&
+      isOptionalBool(data, 'is_public') &&
+      isOptionalString(data, 'created_at', 64) &&
+      isOptionalString(data, 'updated_at', 64);
+    }
+
+    // ==========================================
+    // 1. Global Default Deny (Safety Net)
+    // ==========================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==========================================
+    // 2. Super Admins Registry
+    // ==========================================
+    match /super_admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (
+        request.auth.uid == adminId || isSuperAdmin()
+      );
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() &&
+        isValidId(adminId) &&
+        request.resource.data.keys().hasOnly(['uid', 'email', 'name', 'role', 'created_at', 'updated_at']) &&
+        isOptionalString(request.resource.data, 'uid', 128) &&
+        isOptionalString(request.resource.data, 'email', 200) &&
+        isOptionalString(request.resource.data, 'name', 200) &&
+        isOptionalString(request.resource.data, 'role', 40) &&
+        isOptionalString(request.resource.data, 'created_at', 64) &&
+        isOptionalString(request.resource.data, 'updated_at', 64);
+      allow delete: if isSuperAdmin() && isValidId(adminId) && request.auth.uid != adminId;
+    }
+
+    // ==========================================
+    // 3. User Profiles & Tenant Association
+    // ==========================================
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        isSuperAdmin() ||
+        (isInstitutionAdminRole() && isResourceInSameTenant())
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (isInstitutionAdminRole() && isResourceInSameTenant())
+      );
+
+      // Self-registration locked to student/guardian for an existing institution;
+      // Tenant admins may provision non-super-admin users within their own institution
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserFields(request.resource.data) &&
+        (!('uid' in request.resource.data) || request.resource.data.uid == userId) && (
+        isSuperAdmin() || (
+          request.auth.uid == userId &&
+          request.auth.token.email_verified == true &&
+          request.resource.data.role in ['student', 'guardian'] &&
+          (!('roles' in request.resource.data) || (
+            request.resource.data.roles is list &&
+            request.resource.data.roles.size() <= 2 &&
+            request.resource.data.roles.hasOnly(['student', 'guardian'])
+          )) &&
+          exists(/databases/$(database)/documents/institutions/$(request.resource.data.institution_id))
+        ) || (
+          isInstitutionAdminRole() &&
+          isSameTenant(request.resource.data.institution_id) &&
+          isValidTenantRole(request.resource.data.role) &&
+          (!('roles' in request.resource.data) || isValidTenantRoleList(request.resource.data.roles)) &&
+          (isDeleteAuthorityRole() || (
+            !(request.resource.data.role in ['institution_admin', 'principal']) &&
+            (!('roles' in request.resource.data) || !request.resource.data.roles.hasAny(['institution_admin', 'principal']))
+          ))
+        )
+      );
+
+      // Self-update strictly allowlisted (prevents shadow fields, role escalation & tenant hopping)
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserFields(request.resource.data) && (
+        isSuperAdmin() || (
+          request.auth.uid == userId &&
+          request.resource.data.institution_id == resource.data.institution_id &&
+          request.resource.data.role == resource.data.role &&
+          (!('roles' in resource.data) ? !('roles' in request.resource.data) : ('roles' in request.resource.data && request.resource.data.roles == resource.data.roles)) &&
+          (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid) &&
+          (!('created_at' in resource.data) || request.resource.data.created_at == resource.data.created_at) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name',
+            'email',
+            'phone',
+            'mobile',
+            'language',
+            'photo_url',
+            'updated_at'
+          ])
+        ) || (
+          isInstitutionAdminRole() &&
+          isResourceInSameTenant() &&
+          resource.data.role != 'super_admin' &&
+          (!('roles' in resource.data) || !(resource.data.roles is list && 'super_admin' in resource.data.roles)) &&
+          request.resource.data.institution_id == resource.data.institution_id &&
+          isValidTenantRole(request.resource.data.role) &&
+          (!('roles' in request.resource.data) || isValidTenantRoleList(request.resource.data.roles)) &&
+          (isDeleteAuthorityRole() || (
+            !(resource.data.role in ['institution_admin', 'principal']) &&
+            !(request.resource.data.role in ['institution_admin', 'principal']) &&
+            (!('roles' in resource.data) || !(resource.data.roles is list && resource.data.roles.hasAny(['institution_admin', 'principal']))) &&
+            (!('roles' in request.resource.data) || !request.resource.data.roles.hasAny(['institution_admin', 'principal']))
+          )) &&
+          (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid) &&
+          (!('created_at' in resource.data) || request.resource.data.created_at == resource.data.created_at)
+        )
+      );
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid != userId && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant() &&
+          resource.data.role != 'super_admin' &&
+          (!('roles' in resource.data) || !(resource.data.roles is list && 'super_admin' in resource.data.roles))
+        )
+      );
+    }
+
+    // ==========================================
+    // 4. Institutions Collection (Public Branding & CMS)
+    // ==========================================
+    match /institutions/{instId} {
+      // Single-institution branding lookup allowed by known ID; listing restricted to authenticated super admin or own tenant
+      allow get: if isValidId(instId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        ('id' in resource.data && isSameTenant(resource.data.id))
+      );
+
+      allow create: if isSuperAdmin() &&
+        isValidId(instId) &&
+        request.resource.data.keys().hasOnly([
+          'id',
+          'name_bn',
+          'name_en',
+          'code',
+          'subdomain',
+          'domain',
+          'phone',
+          'email',
+          'address',
+          'logo_url',
+          'banner_url',
+          'status',
+          'created_at',
+          'updated_at'
+        ]) &&
+        isNonEmptyField(request.resource.data, 'id', 64) &&
+        request.resource.data.id == instId &&
+        isNonEmptyField(request.resource.data, 'name_bn', 200) &&
+        isOptionalString(request.resource.data, 'name_en', 200) &&
+        isOptionalString(request.resource.data, 'code', 64) &&
+        isOptionalString(request.resource.data, 'subdomain', 128) &&
+        isOptionalString(request.resource.data, 'domain', 200) &&
+        isOptionalString(request.resource.data, 'phone', 40) &&
+        isOptionalString(request.resource.data, 'email', 200) &&
+        isOptionalString(request.resource.data, 'address', 500) &&
+        isOptionalString(request.resource.data, 'logo_url', 500) &&
+        isOptionalString(request.resource.data, 'banner_url', 500) &&
+        isOptionalString(request.resource.data, 'status', 40) &&
+        isOptionalString(request.resource.data, 'created_at', 64) &&
+        isOptionalString(request.resource.data, 'updated_at', 64);
+
+      // Tenant admins can only modify allowlisted branding/contact fields
+      allow update: if isValidId(instId) && (
+        isSuperAdmin() || (
+          isTenantMember(instId) &&
+          isInstitutionAdminRole() &&
+          isValidInstitutionAdminUpdate(request.resource.data, resource.data)
+        )
+      );
+
+      allow delete: if isSuperAdmin() && isValidId(instId);
+    }
+
+    // ==========================================
+    // 5. Multi-Tenant Student Records
+    // ==========================================
+    match /students/{studentId} {
+      allow get: if isSignedIn() && isValidId(studentId) && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isAcademicStaffRole() ||
+            isFinanceRole() ||
+            request.auth.uid == studentId ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isAcademicStaffRole() ||
+            isFinanceRole() ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(studentId) &&
+        isValidStudentDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isStaffManagementRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(studentId) &&
+        isValidStudentDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id &&
+        (!('student_id' in resource.data) || !('student_id' in request.resource.data) || request.resource.data.student_id == resource.data.student_id) && (
+          isSuperAdmin() || (
+            isStaffManagementRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(studentId) && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 6. Multi-Tenant Teacher Records (Least-Privilege PII Isolation)
+    // ==========================================
+    match /teachers/{teacherId} {
+      allow get: if isSignedIn() && isValidId(teacherId) && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isHrSensitiveRole() ||
+            request.auth.uid == teacherId ||
+            ('teacher_id' in resource.data && resource.data.teacher_id == request.auth.uid)
+          )
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isHrSensitiveRole() ||
+            ('teacher_id' in resource.data && resource.data.teacher_id == request.auth.uid)
+          )
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(teacherId) &&
+        isValidTeacherDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(teacherId) &&
+        isValidTeacherDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(teacherId) && request.auth.uid != teacherId && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 7. Multi-Tenant Staff Records (Least-Privilege PII Isolation)
+    // ==========================================
+    match /staff/{staffId} {
+      allow get: if isSignedIn() && isValidId(staffId) && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isHrSensitiveRole() ||
+            request.auth.uid == staffId ||
+            ('employee_id' in resource.data && resource.data.employee_id == request.auth.uid) ||
+            ('staff_id' in resource.data && resource.data.staff_id == request.auth.uid)
+          )
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isHrSensitiveRole() ||
+            ('employee_id' in resource.data && resource.data.employee_id == request.auth.uid) ||
+            ('staff_id' in resource.data && resource.data.staff_id == request.auth.uid)
+          )
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(staffId) &&
+        isValidStaffDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(staffId) &&
+        isValidStaffDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(staffId) && request.auth.uid != staffId && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 8. Multi-Tenant Admissions (Strict Public Allowlist)
+    // ==========================================
+    match /admissions/{admissionId} {
+      // Prospective applicants may submit strictly allowlisted fields for an existing institution
+      allow create: if isValidId(admissionId) && isValidPublicAdmissionCreate(request.resource.data);
+
+      allow get: if isSignedIn() && isValidId(admissionId) && (
+        isSuperAdmin() || (
+          isStaffManagementRole() &&
+          isResourceInSameTenant()
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isStaffManagementRole() &&
+          isResourceInSameTenant()
+        )
+      );
+
+      allow update: if isSignedIn() &&
+        isValidId(admissionId) &&
+        isValidAdmissionUpdate(request.resource.data, resource.data) && (
+          isSuperAdmin() || (
+            isStaffManagementRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(admissionId) && (
+        isSuperAdmin() || (
+          isAdmissionManagerRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 9. Multi-Tenant Attendance
+    // ==========================================
+    match /attendance/{attendanceId} {
+      allow get: if isSignedIn() && isValidId(attendanceId) && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isStaffAttendanceViewer() ||
+            (isAcademicStaffRole() && (isStudentAttendanceDoc(resource.data) || isOwnAttendanceRecord())) ||
+            isOwnAttendanceRecord()
+          )
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isStaffAttendanceViewer() ||
+            (isAcademicStaffRole() && (isStudentAttendanceDoc(resource.data) || isOwnAttendanceRecord())) ||
+            isOwnAttendanceRecord()
+          )
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(attendanceId) &&
+        isValidAttendanceDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isSameTenant(request.resource.data.institution_id) && (
+              isStaffAttendanceManager() ||
+              (isStudentAttendanceWriter() && isStudentAttendanceDoc(request.resource.data))
+            )
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(attendanceId) &&
+        isValidAttendanceDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id &&
+        request.resource.data.date == resource.data.date &&
+        (!('person_type' in resource.data) || !('person_type' in request.resource.data) || request.resource.data.person_type == resource.data.person_type) && (
+          isSuperAdmin() || (
+            isResourceInSameTenant() && (
+              isStaffAttendanceManager() ||
+              (isStudentAttendanceWriter() && isStudentAttendanceDoc(resource.data) && isStudentAttendanceDoc(request.resource.data))
+            )
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(attendanceId) && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 10. Multi-Tenant Exams & Marks
+    // ==========================================
+    match /exams/{examId} {
+      allow get: if isSignedIn() && isValidId(examId) && (
+        isSuperAdmin() ||
+        isResourceInSameTenant()
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        isResourceInSameTenant()
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(examId) &&
+        isValidExamDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isAcademicStaffRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(examId) &&
+        isValidExamDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isAcademicStaffRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(examId) && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    match /marks/{markId} {
+      allow get: if isSignedIn() && isValidId(markId) && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isExamAcademicRole() ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isExamAcademicRole() ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(markId) &&
+        isValidMarkDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isExamAcademicRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(markId) &&
+        isValidMarkDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isExamAcademicRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(markId) && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 11. Multi-Tenant Finance & Transactions (Immutable Audit Trail)
+    // Hard-delete is permanently disabled; use status transitions (Cancelled / Refunded / Void)
+    // ==========================================
+    match /invoices/{invoiceId} {
+      allow get: if isSignedIn() && isValidId(invoiceId) && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isFinanceRole() ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isFinanceRole() ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(invoiceId) &&
+        isValidInvoiceDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isFinanceRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(invoiceId) &&
+        isValidInvoiceDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id &&
+        (!('created_at' in resource.data) || request.resource.data.created_at == resource.data.created_at) &&
+        (!('student_id' in resource.data) || request.resource.data.student_id == resource.data.student_id) &&
+        // Terminal state lock: Cancelled/Refunded/Void invoices cannot change status or amount
+        (!('status' in resource.data) || !(resource.data.status in ['Cancelled', 'Refunded', 'Void']) || (
+          request.resource.data.status == resource.data.status &&
+          (!('amount' in resource.data) || request.resource.data.amount == resource.data.amount) &&
+          (!('total_amount' in resource.data) || request.resource.data.total_amount == resource.data.total_amount)
+        )) &&
+        // Paid invoices cannot mutate amount (only allow status transition to Refunded/Void/Cancelled with reason)
+        (!('status' in resource.data) || resource.data.status != 'Paid' || (
+          (!('amount' in resource.data) || request.resource.data.amount == resource.data.amount) &&
+          (!('total_amount' in resource.data) || request.resource.data.total_amount == resource.data.total_amount)
+        )) && (
+          isSuperAdmin() || (
+            isFinanceRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /transactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isFinanceRole() ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isResourceInSameTenant() && (
+            isFinanceRole() ||
+            isOwnStudentDoc()
+          )
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(txId) &&
+        isValidTransactionDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isFinanceRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(txId) &&
+        isValidTransactionDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id &&
+        request.resource.data.amount == resource.data.amount &&
+        request.resource.data.type == resource.data.type &&
+        (!('created_at' in resource.data) || request.resource.data.created_at == resource.data.created_at) &&
+        (!('status' in resource.data) || !(resource.data.status in ['Cancelled', 'Refunded', 'Void']) || request.resource.data.status == resource.data.status) && (
+          isSuperAdmin() || (
+            isFinanceRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // ==========================================
+    // 12. CMS Notices & Events (Fail-Closed Public Visibility)
+    // ==========================================
+    match /notices/{noticeId} {
+      allow get: if isValidId(noticeId) && (
+        isPublicResource() || (
+          isSignedIn() && (
+            isSuperAdmin() ||
+            isResourceInSameTenant()
+          )
+        )
+      );
+
+      allow list: if isPublicResource() || (
+        isSignedIn() && (
+          isSuperAdmin() ||
+          isResourceInSameTenant()
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(noticeId) &&
+        isValidNoticeDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(noticeId) &&
+        isValidNoticeDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(noticeId) && (
+        isSuperAdmin() || (
+          isInstitutionAdminRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (
+        isPublicResource() || (
+          isSignedIn() && (
+            isSuperAdmin() ||
+            isResourceInSameTenant()
+          )
+        )
+      );
+
+      allow list: if isPublicResource() || (
+        isSignedIn() && (
+          isSuperAdmin() ||
+          isResourceInSameTenant()
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(eventId) &&
+        isValidEventDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(eventId) &&
+        isValidEventDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isResourceInSameTenant()
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(eventId) && (
+        isSuperAdmin() || (
+          isInstitutionAdminRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 13. Daily Diaries & Student Performances
+    // ==========================================
+    match /daily_diaries/{diaryId} {
+      allow get: if isSignedIn() && isValidId(diaryId) && (
+        isSuperAdmin() || isResourceInSameTenant()
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || isResourceInSameTenant()
+      );
+      allow create: if isSignedIn() &&
+        isValidId(diaryId) &&
+        isValidDailyDiaryDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isAcademicStaffRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(diaryId) &&
+        isValidDailyDiaryDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isAcademicStaffRole() &&
+            isResourceInSameTenant()
+          ) || (
+            hasAnyRole(['student', 'guardian']) &&
+            isResourceInSameTenant() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'completed_by_students',
+              'signed_by_guardians',
+              'updated_at'
+            ]) &&
+            isOwnDiaryMapEntryOnly(request.resource.data, resource.data, 'completed_by_students') &&
+            isOwnDiaryMapEntryOnly(request.resource.data, resource.data, 'signed_by_guardians')
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(diaryId) && (
+        isSuperAdmin() || (
+          isAcademicStaffRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    match /performances/{perfId} {
+      allow get: if isValidId(perfId) && (
+        (isPublicResource() && 'approval_status' in resource.data && resource.data.approval_status in ['Approved', 'approved']) || (
+          isSignedIn() && (
+            isSuperAdmin() ||
+            (isResourceInSameTenant() && (isAcademicStaffRole() || isOwnPerformanceDoc()))
+          )
+        )
+      );
+      allow list: if (isPublicResource() && 'approval_status' in resource.data && resource.data.approval_status in ['Approved', 'approved']) || (
+        isSignedIn() && (
+          isSuperAdmin() ||
+          (isResourceInSameTenant() && (isAcademicStaffRole() || isOwnPerformanceDoc()))
+        )
+      );
+      allow create: if isSignedIn() &&
+        isValidId(perfId) &&
+        isValidPerformanceDoc(request.resource.data) && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isSameTenant(request.resource.data.institution_id)
+          ) || (
+            isAcademicStaffRole() &&
+            isSameTenant(request.resource.data.institution_id) &&
+            (!('is_public' in request.resource.data) || request.resource.data.is_public == false) &&
+            (!('approval_status' in request.resource.data) || request.resource.data.approval_status in ['Pending', 'pending'])
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(perfId) &&
+        isValidPerformanceDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id && (
+          isSuperAdmin() || (
+            isInstitutionAdminRole() &&
+            isResourceInSameTenant()
+          ) || (
+            isAcademicStaffRole() &&
+            isResourceInSameTenant() &&
+            (!('is_public' in request.resource.data) || request.resource.data.is_public == false || ('is_public' in resource.data && request.resource.data.is_public == resource.data.is_public)) &&
+            (!('approval_status' in request.resource.data) || request.resource.data.approval_status in ['Pending', 'pending'] || ('approval_status' in resource.data && request.resource.data.approval_status == resource.data.approval_status))
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(perfId) && (
+        isSuperAdmin() || (
+          isDeleteAuthorityRole() &&
+          isResourceInSameTenant()
+        )
+      );
+    }
+
+    // ==========================================
+    // 14. Read-Only Connection Probe (/test/connection)
+    // ==========================================
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

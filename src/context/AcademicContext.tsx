@@ -1,0 +1,718 @@
+import React, { createContext, useContext, useEffect, useMemo } from 'react';
+import { useERP } from './ERPContext';
+import { useFinance } from './FinanceContext';
+import { getApiHeaders, fetchSettingsBundle } from '../utils/safeStorage';
+import { ExamMarkItem } from '../types';
+import {
+  AcademicContextType,
+  AcademicPeopleModuleType,
+  AcademicCurriculumModuleType,
+  AcademicOperationsModuleType,
+  AcademicExamPromotionModuleType,
+} from './academic-modules/types';
+import {
+  normalizeStudent,
+  normalizeTeacher,
+  normalizeStaff,
+  normalizeAdmission,
+} from './academic-modules/normalizers';
+import { usePeopleAcademicModule } from './academic-modules/usePeopleAcademicModule';
+import { useCurriculumModule } from './academic-modules/useCurriculumModule';
+import { useAdmissionAttendanceDiaryModule } from './academic-modules/useAdmissionAttendanceDiaryModule';
+import { useExamPromotionModule } from './academic-modules/useExamPromotionModule';
+import { calculateCanonicalSubjectGrade } from '../utils/examGradingEngine';
+import { isMadrasaCategory } from '../utils/institutionCategory';
+
+export { normalizeStudent, normalizeTeacher, normalizeStaff, normalizeAdmission };
+export type {
+  AcademicContextType,
+  AcademicPeopleModuleType,
+  AcademicCurriculumModuleType,
+  AcademicOperationsModuleType,
+  AcademicExamPromotionModuleType,
+};
+
+// Granular Sub-Contexts for targeted subscriptions
+const AcademicPeopleContext = createContext<AcademicPeopleModuleType | undefined>(undefined);
+const AcademicCurriculumContext = createContext<AcademicCurriculumModuleType | undefined>(undefined);
+const AcademicOperationsContext = createContext<AcademicOperationsModuleType | undefined>(undefined);
+const AcademicExamPromotionContext = createContext<AcademicExamPromotionModuleType | undefined>(
+  undefined
+);
+
+// Unified Backward-Compatible Facade Context
+const AcademicContext = createContext<AcademicContextType | undefined>(undefined);
+
+export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const {
+    showToast,
+    addAuditLog,
+    sendSMSNotification,
+    institution,
+    updateInstitutionConfig,
+    activeInstitutionId,
+    isTenantHydrated,
+    isOnline,
+    issueDocument,
+    setOfflineSyncQueue,
+    addPortalNotification,
+    resetUserPassword,
+    currentUserRole,
+    currentUserRoles,
+    currentUserDetails,
+    selectedStudentId,
+    currentSessionId,
+    moveToRecycleBin,
+  } = useERP();
+  const { collectFeePayment } = useFinance();
+
+  const isSuperAdmin =
+    currentUserRole === 'super_admin' ||
+    (Array.isArray(currentUserRoles) && currentUserRoles.includes('super_admin'));
+  const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+
+  const checkTenantAccess = (
+    targetInstId?: string,
+    actionName: string = 'পরিবর্তন'
+  ): boolean => {
+    if (isSuperAdmin) return true;
+    const resolvedTarget =
+      !targetInstId || targetInstId === 'all' ? currentInstId : targetInstId;
+    if (resolvedTarget !== currentInstId) {
+      showToast(
+        `নিরাপত্তা সতর্কতা: অন্য প্রতিষ্ঠানের তথ্য ${actionName} করার অনুমতি আপনার নেই।`,
+        'error'
+      );
+      return false;
+    }
+    return true;
+  };
+
+  // 1. People Academic Module (Students, Guardians, Teachers, Staff)
+  const peopleMod = usePeopleAcademicModule({
+    currentInstId,
+    institution,
+    updateInstitutionConfig,
+    isTenantHydrated,
+    isOnline,
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles,
+    checkTenantAccess,
+    showToast,
+    addAuditLog,
+    sendSMSNotification,
+    addPortalNotification,
+    resetUserPassword,
+    moveToRecycleBin,
+    setOfflineSyncQueue,
+  });
+
+  const matchTenant = (itemInstId?: string) =>
+    (!itemInstId && currentInstId === 'inst-001') || itemInstId === currentInstId;
+
+  const tenantStudents = useMemo(
+    () => peopleMod.students.filter((s) => matchTenant(s.institution_id)),
+    [peopleMod.students, currentInstId]
+  );
+  const tenantTeachers = useMemo(
+    () => peopleMod.teachers.filter((t) => matchTenant(t.institution_id)),
+    [peopleMod.teachers, currentInstId]
+  );
+  const tenantStaff = useMemo(
+    () => peopleMod.staffList.filter((s) => matchTenant(s.institution_id)),
+    [peopleMod.staffList, currentInstId]
+  );
+  const tenantGuardians = useMemo(
+    () => peopleMod.guardians.filter((g) => matchTenant(g.institution_id)),
+    [peopleMod.guardians, currentInstId]
+  );
+
+  // 2. Curriculum Module (Departments, Classes, Subjects, Routines)
+  const curriculumMod = useCurriculumModule({
+    currentInstId,
+    institutionCategory: institution?.category,
+    teachers: tenantTeachers,
+    checkTenantAccess,
+    showToast,
+    addAuditLog,
+  });
+
+  const tenantClasses = useMemo(
+    () => curriculumMod.classes.filter((c) => matchTenant(c.institution_id)),
+    [curriculumMod.classes, currentInstId]
+  );
+  const tenantDepartments = useMemo(
+    () =>
+      curriculumMod.departments.filter((d) =>
+        d.institution_id && d.institution_id !== 'all'
+          ? d.institution_id === currentInstId
+          : currentInstId === 'inst-001'
+      ),
+    [curriculumMod.departments, currentInstId]
+  );
+  const tenantSubjects = useMemo(
+    () =>
+      curriculumMod.subjects.filter((s) => {
+        if (s.institution_id) return s.institution_id === currentInstId;
+        return tenantClasses.some((c) => c.id === s.class_id);
+      }),
+    [curriculumMod.subjects, tenantClasses, currentInstId]
+  );
+  const tenantRoutines = useMemo(
+    () =>
+      curriculumMod.routines.filter((r) => {
+        if (r.institution_id) return r.institution_id === currentInstId;
+        return tenantClasses.some((c) => c.id === r.class_id);
+      }),
+    [curriculumMod.routines, tenantClasses, currentInstId]
+  );
+
+  // 3. Operations Module (Admissions, Attendance, Daily Diaries, Student Performances)
+  const operationsMod = useAdmissionAttendanceDiaryModule({
+    currentInstId,
+    institution,
+    isOnline,
+    students: peopleMod.students,
+    tenantStudents,
+    setStudents: peopleMod.setStudents,
+    guardians: peopleMod.guardians,
+    setGuardians: peopleMod.setGuardians,
+    selectedStudentId,
+    currentUserDetails,
+    teachers: peopleMod.teachers,
+    classes: curriculumMod.classes,
+    checkTenantAccess,
+    showToast,
+    addAuditLog,
+    sendSMSNotification,
+    addPortalNotification,
+    resetUserPassword,
+    issueDocument,
+    collectFeePayment,
+    setOfflineSyncQueue,
+  });
+
+  const tenantAdmissions = useMemo(
+    () => operationsMod.admissions.filter((a) => matchTenant(a.institution_id)),
+    [operationsMod.admissions, currentInstId]
+  );
+  const tenantAttendance = useMemo(
+    () => operationsMod.attendanceRecords.filter((r) => matchTenant(r.institution_id)),
+    [operationsMod.attendanceRecords, currentInstId]
+  );
+  const tenantDailyDiaries = useMemo(
+    () => operationsMod.dailyDiaries.filter((d) => matchTenant(d.institution_id)),
+    [operationsMod.dailyDiaries, currentInstId]
+  );
+  const tenantStudentPerformances = useMemo(
+    () => operationsMod.studentPerformances.filter((p) => matchTenant(p.institution_id)),
+    [operationsMod.studentPerformances, currentInstId]
+  );
+
+  // 4. Exam & Promotion Module (Exams, Marks, Seating Plans, Promotions)
+  const examMod = useExamPromotionModule({
+    currentInstId,
+    institution,
+    students: peopleMod.students,
+    tenantStudents,
+    setStudents: peopleMod.setStudents,
+    classes: curriculumMod.classes,
+    subjects: tenantSubjects,
+    checkTenantAccess,
+    showToast,
+    addAuditLog,
+    moveToRecycleBin,
+    issueDocument,
+  });
+
+  const tenantExams = useMemo(
+    () => examMod.exams.filter((e) => matchTenant(e.institution_id)),
+    [examMod.exams, currentInstId]
+  );
+  const tenantExamMarks = useMemo(
+    () => examMod.examMarks.filter((m) => matchTenant(m.institution_id)),
+    [examMod.examMarks, currentInstId]
+  );
+  const tenantSeatingPlans = useMemo(
+    () => examMod.seatingPlans.filter((p) => matchTenant(p.institution_id)),
+    [examMod.seatingPlans, currentInstId]
+  );
+  const tenantResultSummaries = useMemo(
+    () =>
+      examMod.resultSummaries.filter((r) =>
+        (r as any).institution_id
+          ? matchTenant((r as any).institution_id)
+          : tenantStudents.some(
+              (s) => s.id === r.student_id || s.student_id === r.student_id
+            )
+      ),
+    [examMod.resultSummaries, tenantStudents, currentInstId]
+  );
+
+  // Server Hydration across all Academic Domains via consolidated settings bundle
+  useEffect(() => {
+    let isMounted = true;
+    const fetchAcademicData = async () => {
+      const isSelfScopedLearner =
+        currentUserRole === 'student' || currentUserRole === 'guardian';
+
+      try {
+        const bundleJson = await fetchSettingsBundle(currentInstId);
+        if (!isMounted || !bundleJson?.success || !bundleJson?.data) return;
+        const bundle = bundleJson.data;
+
+        if (Array.isArray(bundle.dailyDiaries)) {
+          operationsMod.setDailyDiaries((prev) => {
+            const others = prev.filter(
+              (d) => (d.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...bundle.dailyDiaries, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.seatingPlans)) {
+          examMod.setSeatingPlans((prev) => {
+            const others = prev.filter(
+              (p) => (p.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...bundle.seatingPlans, ...others];
+          });
+        }
+
+        if (bundle.examRemarks && typeof bundle.examRemarks === 'object') {
+          examMod.hydrateExamRemarks(currentInstId, bundle.examRemarks, isSelfScopedLearner);
+        }
+
+        if (Array.isArray(bundle.studentPerformances)) {
+          operationsMod.setStudentPerformances((prev) => {
+            const others = prev.filter(
+              (p) => (p.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...bundle.studentPerformances, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.teachers)) {
+          const mappedTeachers = bundle.teachers.map(normalizeTeacher);
+          peopleMod.setTeachers((prev) => {
+            const others = prev.filter(
+              (t) => (t.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...mappedTeachers, ...others];
+          });
+        }
+
+        if (!currentSessionId || !currentSessionId.startsWith('cdh_sess.v1.')) {
+          return;
+        }
+
+        if (Array.isArray(bundle.students)) {
+          const mapped = bundle.students.map(normalizeStudent);
+          peopleMod.setStudents((prev) => {
+            const others = prev.filter(
+              (s) => (s.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...mapped, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.staff)) {
+          const mapped = bundle.staff.map(normalizeStaff);
+          peopleMod.setStaffList((prev) => {
+            const others = prev.filter(
+              (s) => (s.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...mapped, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.admissions)) {
+          const mapped = bundle.admissions.map(normalizeAdmission);
+          operationsMod.setAdmissions((prev) => {
+            const others = prev.filter(
+              (a) => (a.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...mapped, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.exams)) {
+          const mapped = bundle.exams.map((e: any) => {
+            const resolvedStatus = e.metaPayload?.status || e.status || 'Upcoming';
+            return {
+              ...e.metaPayload,
+              id: e.examId || e.metaPayload?.id || String(e.id),
+              institution_id: currentInstId,
+              title: e.title,
+              term: e.term,
+              status: resolvedStatus,
+              academic_session:
+                e.metaPayload?.academic_session ||
+                institution?.current_session ||
+                String(new Date().getFullYear()),
+              approved_by_principal: Boolean(
+                e.metaPayload?.approved_by_principal ?? resolvedStatus === 'Published'
+              ),
+            };
+          });
+          examMod.setExams((prev) => {
+            const others = prev.filter(
+              (e) => (e.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...mapped, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.examMarks)) {
+          const isMadrasaInst = isMadrasaCategory(institution?.category);
+          const normMarks: ExamMarkItem[] = bundle.examMarks.map((m: any) => {
+            const exactMarks = Number(
+              m.metaPayload?.obtained_marks ?? m.metaPayload?.total_marks ?? m.marks
+            ) || 0;
+            const fullMarks = Number(
+              m.metaPayload?.max_marks ?? m.metaPayload?.full_marks ?? 100
+            ) || 100;
+            const passMarks =
+              m.metaPayload?.pass_marks != null
+                ? Number(m.metaPayload.pass_marks)
+                : undefined;
+            const isAbsent = Boolean(m.metaPayload?.is_absent);
+            const canonicalGrade = calculateCanonicalSubjectGrade({
+              obtained: exactMarks,
+              fullMarks,
+              passMarks,
+              isAbsent,
+              isMadrasa: isMadrasaInst,
+            });
+            return {
+              ...m.metaPayload,
+              id: m.metaPayload?.id || String(m.id),
+              institution_id: currentInstId,
+              exam_id: m.examId || m.metaPayload?.exam_id || 'ex-01',
+              student_id: m.studentId || m.metaPayload?.student_id || 'std-001',
+              subject_id: m.subjectId || m.metaPayload?.subject_id || 'sub-1',
+              marks: exactMarks,
+              total_marks: exactMarks,
+              obtained_marks: exactMarks,
+              written_marks:
+                m.metaPayload?.written_marks ?? Math.round(exactMarks / 2),
+              viva_or_practical:
+                m.metaPayload?.viva_or_practical ?? Math.floor(exactMarks / 2),
+              grade: m.metaPayload?.grade || canonicalGrade.grade,
+              gpa: m.metaPayload?.gpa ?? canonicalGrade.gpa,
+              subject_name: m.metaPayload?.subject_name || 'বিষয়',
+              student_name: m.metaPayload?.student_name || 'শিক্ষার্থী',
+              roll_no: m.metaPayload?.roll_no || '০১',
+              class_id:
+                m.metaPayload?.class_id || curriculumMod.classes[0]?.id || 'cls-nurani-1',
+              is_locked: m.metaPayload?.is_locked ?? false,
+            };
+          });
+          examMod.setExamMarks((prev) => {
+            const others = prev.filter(
+              (m) => (m.institution_id || 'inst-001') !== currentInstId
+            );
+            return [...normMarks, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.attendance)) {
+          const mapped = bundle.attendance
+            .map((r: any) => ({
+              ...r.metaPayload,
+              id: String(r.metaPayload?.id || r.recordId || r.id),
+              institution_id: currentInstId,
+              date: r.date || r.metaPayload?.date,
+              person_id: String(
+                r.metaPayload?.person_id ||
+                  r.personId ||
+                  r.person_id ||
+                  r.studentId ||
+                  r.student_id ||
+                  r.teacher_id ||
+                  r.employee_id ||
+                  ''
+              ),
+              person_type: (r.metaPayload?.person_type || r.personType || 'student') as any,
+              status: (r.metaPayload?.status || r.status || 'present').toLowerCase(),
+              in_time: r.metaPayload?.in_time || r.inTime,
+              remarks: r.remarks ?? r.metaPayload?.remarks,
+              sms_sent: r.metaPayload?.sms_sent ?? r.smsSent ?? false,
+            }))
+            .filter((r: any) => r.person_id && r.person_id !== 'unknown');
+          operationsMod.setAttendanceRecords((prev) => {
+            const others = prev.filter(
+              (r) => (r.institution_id || 'inst-001') !== currentInstId
+            );
+            const serverKeys = new Set(
+              mapped.map((r: any) => `${r.date}::${r.person_id}`)
+            );
+            const pendingOffline = prev.filter(
+              (r) =>
+                (r.institution_id || 'inst-001') === currentInstId &&
+                r.offline_logged &&
+                !serverKeys.has(`${r.date}::${r.person_id}`)
+            );
+            return [...pendingOffline, ...mapped, ...others];
+          });
+        }
+      } catch (e) {
+        console.warn('Academic bundle fetch fallback used:', e);
+      }
+    };
+    fetchAcademicData();
+    return () => {
+      isMounted = false;
+    };
+  }, [activeInstitutionId, institution.id, currentSessionId, currentUserRole]);
+
+  const peopleContextValue = useMemo<AcademicPeopleModuleType>(
+    () => ({
+      students: tenantStudents,
+      allStudents: peopleMod.students,
+      guardians: tenantGuardians,
+      teachers: tenantTeachers,
+      allTeachers: peopleMod.teachers,
+      staffList: tenantStaff,
+      allStaff: peopleMod.staffList,
+      addStudent: peopleMod.addStudent,
+      updateStudent: peopleMod.updateStudent,
+      issueStudentTC: peopleMod.issueStudentTC,
+      deleteStudent: peopleMod.deleteStudent,
+      addTeacher: peopleMod.addTeacher,
+      updateTeacher: peopleMod.updateTeacher,
+      deleteTeacher: peopleMod.deleteTeacher,
+      addStaff: peopleMod.addStaff,
+      updateStaff: peopleMod.updateStaff,
+      deleteStaff: peopleMod.deleteStaff,
+    }),
+    [
+      tenantStudents,
+      peopleMod.students,
+      tenantGuardians,
+      tenantTeachers,
+      peopleMod.teachers,
+      tenantStaff,
+      peopleMod.staffList,
+      peopleMod.addStudent,
+      peopleMod.updateStudent,
+      peopleMod.issueStudentTC,
+      peopleMod.deleteStudent,
+      peopleMod.addTeacher,
+      peopleMod.updateTeacher,
+      peopleMod.deleteTeacher,
+      peopleMod.addStaff,
+      peopleMod.updateStaff,
+      peopleMod.deleteStaff,
+    ]
+  );
+
+  const curriculumContextValue = useMemo<AcademicCurriculumModuleType>(
+    () => ({
+      departments: tenantDepartments,
+      classes: tenantClasses,
+      subjects: tenantSubjects,
+      routines: tenantRoutines,
+      addDepartment: curriculumMod.addDepartment,
+      updateDepartment: curriculumMod.updateDepartment,
+      deleteDepartment: curriculumMod.deleteDepartment,
+      addClass: curriculumMod.addClass,
+      updateClass: curriculumMod.updateClass,
+      deleteClass: curriculumMod.deleteClass,
+      addSubject: curriculumMod.addSubject,
+      updateSubject: curriculumMod.updateSubject,
+      deleteSubject: curriculumMod.deleteSubject,
+      addRoutine: curriculumMod.addRoutine,
+      updateRoutine: curriculumMod.updateRoutine,
+      deleteRoutine: curriculumMod.deleteRoutine,
+      copyDayRoutine: curriculumMod.copyDayRoutine,
+      clearClassRoutine: curriculumMod.clearClassRoutine,
+      generateDefaultRoutineForClass: curriculumMod.generateDefaultRoutineForClass,
+    }),
+    [
+      tenantDepartments,
+      tenantClasses,
+      tenantSubjects,
+      tenantRoutines,
+      curriculumMod.addDepartment,
+      curriculumMod.updateDepartment,
+      curriculumMod.deleteDepartment,
+      curriculumMod.addClass,
+      curriculumMod.updateClass,
+      curriculumMod.deleteClass,
+      curriculumMod.addSubject,
+      curriculumMod.updateSubject,
+      curriculumMod.deleteSubject,
+      curriculumMod.addRoutine,
+      curriculumMod.updateRoutine,
+      curriculumMod.deleteRoutine,
+      curriculumMod.copyDayRoutine,
+      curriculumMod.clearClassRoutine,
+      curriculumMod.generateDefaultRoutineForClass,
+    ]
+  );
+
+  const operationsContextValue = useMemo<AcademicOperationsModuleType>(
+    () => ({
+      admissions: tenantAdmissions,
+      attendanceRecords: tenantAttendance,
+      dailyDiaries: tenantDailyDiaries,
+      studentPerformances: tenantStudentPerformances,
+      submitAdmission: operationsMod.submitAdmission,
+      updateAdmissionWorkflow: operationsMod.updateAdmissionWorkflow,
+      markAttendance: operationsMod.markAttendance,
+      recordAttendance: operationsMod.recordAttendance,
+      recordAttendanceBatch: operationsMod.recordAttendanceBatch,
+      bulkMarkAttendance: operationsMod.bulkMarkAttendance,
+      fetchMonthlyAttendance: operationsMod.fetchMonthlyAttendance,
+      addDailyDiary: operationsMod.addDailyDiary,
+      updateDailyDiary: operationsMod.updateDailyDiary,
+      deleteDailyDiary: operationsMod.deleteDailyDiary,
+      toggleDiaryHomeworkStatus: operationsMod.toggleDiaryHomeworkStatus,
+      signDiaryAsGuardian: operationsMod.signDiaryAsGuardian,
+      batchSignDiary: operationsMod.batchSignDiary,
+      addStudentPerformance: operationsMod.addStudentPerformance,
+      updateStudentPerformance: operationsMod.updateStudentPerformance,
+      deleteStudentPerformance: operationsMod.deleteStudentPerformance,
+      likeStudentPerformance: operationsMod.likeStudentPerformance,
+    }),
+    [
+      tenantAdmissions,
+      tenantAttendance,
+      tenantDailyDiaries,
+      tenantStudentPerformances,
+      operationsMod.submitAdmission,
+      operationsMod.updateAdmissionWorkflow,
+      operationsMod.markAttendance,
+      operationsMod.recordAttendance,
+      operationsMod.recordAttendanceBatch,
+      operationsMod.bulkMarkAttendance,
+      operationsMod.fetchMonthlyAttendance,
+      operationsMod.addDailyDiary,
+      operationsMod.updateDailyDiary,
+      operationsMod.deleteDailyDiary,
+      operationsMod.toggleDiaryHomeworkStatus,
+      operationsMod.signDiaryAsGuardian,
+      operationsMod.batchSignDiary,
+      operationsMod.addStudentPerformance,
+      operationsMod.updateStudentPerformance,
+      operationsMod.deleteStudentPerformance,
+      operationsMod.likeStudentPerformance,
+    ]
+  );
+
+  const examContextValue = useMemo<AcademicExamPromotionModuleType>(
+    () => ({
+      exams: tenantExams,
+      examMarks: tenantExamMarks,
+      marksheets: tenantExamMarks,
+      resultSummaries: tenantResultSummaries,
+      seatingPlans: tenantSeatingPlans,
+      examRemarks: examMod.examRemarks,
+      getExamRemark: examMod.getExamRemark,
+      saveExamRemark: examMod.saveExamRemark,
+      saveExamRemarksBatch: examMod.saveExamRemarksBatch,
+      saveMarks: examMod.saveMarks,
+      addExam: examMod.addExam,
+      updateExam: examMod.updateExam,
+      deleteExam: examMod.deleteExam,
+      syncExamsForSemesterMode: examMod.syncExamsForSemesterMode,
+      lockExamResults: examMod.lockExamResults,
+      unlockExamResults: examMod.unlockExamResults,
+      approveAndPublishResults: examMod.approveAndPublishResults,
+      updateMarksheetRecord: examMod.updateMarksheetRecord,
+      generateSeatingPlan: examMod.generateSeatingPlan,
+      deleteSeatingPlan: examMod.deleteSeatingPlan,
+      addSeatingPlan: examMod.addSeatingPlan,
+      promoteStudentsBatch: examMod.promoteStudentsBatch,
+    }),
+    [
+      tenantExams,
+      tenantExamMarks,
+      tenantResultSummaries,
+      tenantSeatingPlans,
+      examMod.examRemarks,
+      examMod.getExamRemark,
+      examMod.saveExamRemark,
+      examMod.saveExamRemarksBatch,
+      examMod.saveMarks,
+      examMod.addExam,
+      examMod.updateExam,
+      examMod.deleteExam,
+      examMod.syncExamsForSemesterMode,
+      examMod.lockExamResults,
+      examMod.unlockExamResults,
+      examMod.approveAndPublishResults,
+      examMod.updateMarksheetRecord,
+      examMod.generateSeatingPlan,
+      examMod.deleteSeatingPlan,
+      examMod.addSeatingPlan,
+      examMod.promoteStudentsBatch,
+    ]
+  );
+
+  const unifiedFacadeValue = useMemo<AcademicContextType>(
+    () => ({
+      ...peopleContextValue,
+      ...curriculumContextValue,
+      ...operationsContextValue,
+      ...examContextValue,
+    }),
+    [peopleContextValue, curriculumContextValue, operationsContextValue, examContextValue]
+  );
+
+  return (
+    <AcademicPeopleContext.Provider value={peopleContextValue}>
+      <AcademicCurriculumContext.Provider value={curriculumContextValue}>
+        <AcademicOperationsContext.Provider value={operationsContextValue}>
+          <AcademicExamPromotionContext.Provider value={examContextValue}>
+            <AcademicContext.Provider value={unifiedFacadeValue}>
+              {children}
+            </AcademicContext.Provider>
+          </AcademicExamPromotionContext.Provider>
+        </AcademicOperationsContext.Provider>
+      </AcademicCurriculumContext.Provider>
+    </AcademicPeopleContext.Provider>
+  );
+};
+
+export const useAcademic = () => {
+  const context = useContext(AcademicContext);
+  if (context === undefined) {
+    throw new Error('useAcademic must be used within an AcademicProvider');
+  }
+  return context;
+};
+
+export const useAcademicPeople = () => {
+  const context = useContext(AcademicPeopleContext);
+  if (context === undefined) {
+    throw new Error('useAcademicPeople must be used within an AcademicProvider');
+  }
+  return context;
+};
+
+export const useAcademicCurriculum = () => {
+  const context = useContext(AcademicCurriculumContext);
+  if (context === undefined) {
+    throw new Error('useAcademicCurriculum must be used within an AcademicProvider');
+  }
+  return context;
+};
+
+export const useAcademicOperations = () => {
+  const context = useContext(AcademicOperationsContext);
+  if (context === undefined) {
+    throw new Error('useAcademicOperations must be used within an AcademicProvider');
+  }
+  return context;
+};
+
+export const useAcademicExams = () => {
+  const context = useContext(AcademicExamPromotionContext);
+  if (context === undefined) {
+    throw new Error('useAcademicExams must be used within an AcademicProvider');
+  }
+  return context;
+};

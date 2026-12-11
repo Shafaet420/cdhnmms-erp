@@ -1,0 +1,248 @@
+import type { AttendanceStatus, UserRole } from './core.ts';
+
+export type LogSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
+
+export interface AuditLog {
+  id: string;
+  timestamp: string;
+  user_name: string;
+  user_role: UserRole;
+  action_type: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'REJECT' | 'LOGIN' | 'LOGIN_FAILED' | 'SECURITY_VIOLATION' | 'OVERRIDE' | 'EXPORT' | 'SETTINGS_CHANGE' | 'RESTORE' | 'BACKUP' | 'SNAPSHOT';
+  module: string;
+  target_id: string;
+  ip_address: string;
+  details: string;
+  severity?: LogSeverity;
+  browser_device?: string;
+  checksum?: string;
+  prev_hash?: string;
+  hash_chain?: string;
+  is_sensitive?: boolean;
+  tamper_verified?: boolean;
+  device_fingerprint?: {
+    browser?: string;
+    os?: string;
+    screen?: string;
+    device_id?: string;
+    user_agent?: string;
+    platform?: string;
+  };
+  previous_state?: string;
+  new_state?: string;
+  compliance_tag?: string;
+  institution_id?: string;
+}
+
+export interface RecycleBinItem {
+  id: string;
+  item_type: 'student' | 'teacher' | 'staff' | 'transaction' | 'invoice' | 'notice' | 'exam' | string;
+  item_id: string;
+  item_name: string;
+  item_subtext?: string;
+  item_data: any;
+  institution_id: string;
+  deleted_at: string;
+  deleted_by_name?: string;
+  deleted_by_role?: string;
+  deleted_by?: string;
+  ip_address?: string;
+  retention_until?: string;
+  retention_days?: number;
+  days_left?: number;
+  reason?: string;
+}
+
+export interface InstitutionSecuritySettings {
+  institution_id?: string;
+  inactivity_timeout_minutes: number;
+  inactivity_warning_seconds: number;
+  enable_inactivity_timeout: boolean;
+  enable_concurrent_session_block: boolean;
+  hmac_secret_salt: string;
+  enable_daily_snapshot: boolean;
+  last_snapshot_at?: string;
+  auto_backup_cloud_target?: string;
+  soft_delete_retention_days: number;
+}
+
+export interface DatabaseSnapshot {
+  id: string;
+  label?: string;
+  trigger?: 'daily_cron' | 'manual' | string;
+  size_kb?: number;
+  records_count?: number;
+  created_at: string;
+  institution_id: string;
+  institution_name: string;
+  version: string;
+  record_counts?: {
+    students: number;
+    teachers: number;
+    staff: number;
+    classes: number;
+    transactions: number;
+    invoices: number;
+    audit_logs: number;
+    recycle_bin: number;
+  };
+  checksum: string;
+  encrypted: boolean;
+  created_by: string;
+  data_payload?: any;
+}
+
+export interface SMSQueueItem {
+  id: string;
+  institution_id?: string;
+  recipient_mobile: string;
+  recipient_name: string;
+  template_type: 'Admission' | 'Attendance' | 'Fee Reminder' | 'Result' | 'Notice' | 'General';
+  message: string;
+  sent_at: string;
+  status: 'Sent' | 'Failed' | 'Queued';
+  delivery_status?: 'Delivered' | 'Pending' | 'Failed' | string;
+}
+
+export interface OfflineSyncQueueItem {
+  id: string;
+  entity_type: 'attendance' | 'student' | 'fee' | 'admission' | 'mark';
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'BULK_ATTENDANCE';
+  summary_bn: string;
+  payload: any;
+  created_at: string;
+  synced: boolean;
+  synced_at?: string;
+  retry_count: number;
+}
+
+export interface PortalNotification {
+  id: string;
+  institution_id?: string;
+  target_portal: 'student_guardian' | 'teacher' | 'admin' | 'all';
+  target_roles?: string[];
+  recipient_id?: string;
+  recipient_name?: string;
+  recipient_mobile?: string;
+  title: string;
+  message: string;
+  category?: string;
+  type?: 'attendance_punch' | 'attendance_submission' | 'attendance_absent' | 'notice' | 'system' | 'general';
+  timestamp: string;
+  created_at?: string;
+  is_read: boolean;
+  meta?: {
+    person_type?: 'student' | 'teacher' | 'staff';
+    status?: AttendanceStatus;
+    method?: 'Card Punch' | 'Fingerprint' | 'Manual Submission' | 'Biometric Device' | string;
+    in_time?: string;
+    date?: string;
+    class_name?: string;
+    device_name?: string;
+    roll_no?: string;
+  };
+}
+
+// -------------------------------------------------------------
+// MODULE 7: PAYMENT & SMS GATEWAY CONFIGURATIONS
+// -------------------------------------------------------------
+export interface PaymentGatewayConfig {
+  institution_id?: string;
+  provider: 'bKash' | 'Nagad' | 'Rocket' | 'SSLCommerz' | 'Shurjopay' | 'BanglaQR' | string;
+  title_bn: string;
+  is_enabled: boolean;
+  is_active?: boolean;
+  mode: 'sandbox' | 'live';
+  merchant_id: string;
+  merchant_number?: string;
+  app_key: string;
+  app_secret: string;
+  webhook_url?: string;
+  logo?: string;
+  bank_name?: string;
+  bank_account_no?: string;
+  routing_no?: string;
+  merchant_name_bn?: string;
+  merchant_name_en?: string;
+  terminal_id?: string;
+}
+
+export interface BanglaQRConfig {
+  institution_id?: string;
+  merchant_name_bn: string;
+  merchant_name_en: string;
+  merchant_id: string; // MID e.g. "BQR-CDH-3570"
+  terminal_id: string; // TID e.g. "TID-01"
+  acquiring_bank: string; // e.g. "Islami Bank Bangladesh PLC"
+  bank_account_no: string;
+  routing_no: string;
+  merchant_category_code: string; // "8211"
+  is_enabled: boolean;
+  supported_wallets: string[];
+}
+
+export interface SMSGatewayConfig {
+  id?: string;
+  institution_id?: string;
+  provider: 'Greenweb' | 'BulkSMSBD' | 'Teletalk' | 'ReveSMS' | 'Elitbuzz' | string;
+  provider_name?: string;
+  title_bn: string;
+  is_enabled: boolean;
+  is_active?: boolean;
+  is_active_default: boolean;
+  api_key: string;
+  sender_id: string;
+  api_endpoint: string;
+  balance: number;
+  balance_credits?: number;
+  currency: string;
+  last_checked?: string;
+  status: 'active' | 'insufficient_balance' | 'invalid_key' | 'disabled';
+}
+
+// -------------------------------------------------------------
+// MODULE 8: TEACHER-GUARDIAN DIRECT MESSAGING (MULTI-TENANT)
+// -------------------------------------------------------------
+export interface DirectMessage {
+  id: string;
+  institution_id: string;
+  conversation_id: string; // e.g. "conv_tch-001_grd-001_std-001"
+  sender_id: string;
+  sender_name: string;
+  sender_role: 'teacher' | 'guardian' | 'institution_admin' | 'principal' | 'staff';
+  receiver_id: string;
+  receiver_name: string;
+  receiver_role: 'teacher' | 'guardian' | 'institution_admin' | 'principal' | 'staff';
+  student_id?: string;
+  student_name?: string;
+  student_roll?: string;
+  class_name?: string;
+  subject?: string;
+  message_text: string;
+  attachment_url?: string;
+  attachment_name?: string;
+  attachment_type?: 'image' | 'pdf' | 'audio' | 'document';
+  is_read: boolean;
+  read_at?: string;
+  created_at: string;
+}
+
+export interface ConversationThread {
+  conversation_id: string;
+  institution_id: string;
+  teacher_id: string;
+  teacher_name: string;
+  teacher_designation?: string;
+  teacher_avatar?: string;
+  teacher_mobile?: string;
+  guardian_id: string;
+  guardian_name: string;
+  guardian_mobile?: string;
+  guardian_avatar?: string;
+  student_id: string;
+  student_name: string;
+  student_roll?: string;
+  class_name?: string;
+  last_message?: DirectMessage;
+  unread_count: number;
+  updated_at: string;
+}

@@ -1,0 +1,1372 @@
+import type { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
+import { adminAuth } from '../lib/firebase-admin.ts';
+import type { DecodedIdToken } from 'firebase-admin/auth';
+import { extractTenantId, validateTenantAccess, resolveInstitutionStringId } from '../db/tenant.ts';
+import {
+  resolveServerSessionSecret,
+  hashPasswordScrypt,
+  isScryptHash,
+  verifyServerPassword,
+  extractSessionCookie,
+  isSafeCookieMutationRequest,
+  createSignedMediaQuery,
+  verifySignedMediaQuery,
+} from './authCrypto.ts';
+import {
+  type RegisteredCustomUserRecord,
+  loadPersistedCustomPasswordsSync,
+  savePersistedCustomPasswordsAsync,
+  loadPersistedCustomUsersRegistrySync,
+  savePersistedCustomUsersRegistryAsync,
+  loadPersistedRevokedSessionsSync,
+  savePersistedRevokedSessionsAsync,
+  loadPersistedRevokedBeforeSync,
+  savePersistedRevokedBeforeAsync,
+  loadPersistedDeletedAccountsSync,
+  savePersistedDeletedAccountsAsync,
+  SEED_DEFAULT_PASSWORD_HASH,
+  isDemoSeedLoginEnabled,
+  SYSTEM_ACCOUNT_DIRECTORY,
+  getSystemAccountAliases,
+  ALLOWED_SYSTEM_ROLES,
+  AUTHORIZED_SUPER_ADMIN_UIDS,
+  DELETE_AUTHORITY_ROLES,
+} from './authStores.ts';
+
+export {
+  type RegisteredCustomUserRecord,
+  SEED_DEFAULT_PASSWORD_HASH,
+  AUTHORIZED_SUPER_ADMIN_UIDS,
+  DELETE_AUTHORITY_ROLES,
+};
+
+// Server-only HMAC secret for signing session tokens (read from env or ephemeral CSPRNG; never written to disk)
+const SERVER_SESSION_SECRET = resolveServerSessionSecret();
+
+export function signPerformanceMediaQuery(tenantId: string, fileName: string, ttlSeconds = 900): string {
+  return createSignedMediaQuery(SERVER_SESSION_SECRET, tenantId, fileName, ttlSeconds);
+}
+
+export function verifyPerformanceMediaSignature(
+  tenantId: string,
+  fileName: string,
+  exp: unknown,
+  sig: unknown
+): boolean {
+  return verifySignedMediaQuery(SERVER_SESSION_SECRET, tenantId, fileName, exp, sig);
+}
+
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+export interface ServerSessionRecord {
+  sessionId: string;
+  uid: string;
+  name: string;
+  role: string;
+  roles: string[];
+  institution_id: string;
+  is_super_admin: boolean;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+// Server-side authoritative session store & disk-persisted revocation/user maps
+const serverSessionMap = new Map<string, ServerSessionRecord>();
+const MAX_ACTIVE_SESSIONS = 10000;
+const revokedSessionIds = loadPersistedRevokedSessionsSync();
+const userRevokedBeforeMap = loadPersistedRevokedBeforeSync();
+const serverCustomPasswordMap = loadPersistedCustomPasswordsSync();
+const serverCustomUserRegistry = loadPersistedCustomUsersRegistrySync();
+const deletedAccountIdentifiers = loadPersistedDeletedAccountsSync();
+
+/**
+ * Immediately revokes all active server sessions belonging to a specific user ID or username
+ * (triggered when a user's password is changed/reset or when a custom user is removed).
+ * Also persists a revocation timestamp so tokens issued before this moment are rejected even after restarts.
+ */
+export function revokeUserSessions(uidOrUsername: string, institutionId?: string): void {
+  const cleanTarget = String(uidOrUsername || '').trim();
+  if (!cleanTarget) return;
+  const lowerTarget = cleanTarget.toLowerCase();
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : null;
+  const now = Date.now();
+
+  if (scopedInst) {
+    userRevokedBeforeMap.set(`${scopedInst}::${lowerTarget}`, now);
+  } else {
+    userRevokedBeforeMap.set(lowerTarget, now);
+  }
+  void savePersistedRevokedBeforeAsync(userRevokedBeforeMap);
+
+  let revokedAny = false;
+  for (const [sid, sess] of serverSessionMap.entries()) {
+    const uidMatches = sess.uid === cleanTarget || sess.uid.toLowerCase() === lowerTarget;
+    const instMatches = !scopedInst || resolveInstitutionStringId(sess.institution_id) === scopedInst;
+    if (uidMatches && instMatches) {
+      serverSessionMap.delete(sid);
+      revokedSessionIds.set(sid, sess.expiresAt || now + SESSION_TTL_MS);
+      revokedAny = true;
+    }
+  }
+  if (revokedAny) {
+    void savePersistedRevokedSessionsAsync(revokedSessionIds);
+  }
+}
+
+export function isAccountDeletedInTenant(identifier?: string | null, institutionId?: string): boolean {
+  const clean = String(identifier || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (isProtectedRootAccountId(clean)) return false;
+  if (institutionId) {
+    const scopedInst = resolveInstitutionStringId(institutionId);
+    if (deletedAccountIdentifiers.has(`${scopedInst}::${clean}`)) return true;
+  }
+  return deletedAccountIdentifiers.has(clean);
+}
+
+function findCustomUserInTenant(
+  identifier: string,
+  institutionId?: string
+): RegisteredCustomUserRecord | undefined {
+  const clean = String(identifier || '').trim();
+  if (!clean) return undefined;
+  const lower = clean.toLowerCase();
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : null;
+
+  if (scopedInst) {
+    const direct =
+      serverCustomUserRegistry.get(`${scopedInst}::${clean}`) ||
+      serverCustomUserRegistry.get(`${scopedInst}::${lower}`);
+    if (direct && resolveInstitutionStringId(direct.institution_id) === scopedInst) {
+      return direct;
+    }
+  }
+
+  return Array.from(serverCustomUserRegistry.values()).find((u) => {
+    if (scopedInst && resolveInstitutionStringId(u.institution_id) !== scopedInst) {
+      return false;
+    }
+    return (
+      u.id === clean ||
+      u.id.toLowerCase() === lower ||
+      u.username?.toLowerCase() === lower ||
+      u.email?.toLowerCase() === lower ||
+      u.mobile === clean
+    );
+  });
+}
+
+export function clearServerUserPasswordHash(uidOrUsername: string, institutionId?: string): void {
+  const cleanKey = String(uidOrUsername || '').trim();
+  if (!cleanKey) return;
+  const lowerKey = cleanKey.toLowerCase();
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : null;
+  let removed = false;
+  for (const existingKey of Array.from(serverCustomPasswordMap.keys())) {
+    const existingLower = existingKey.toLowerCase();
+    if (scopedInst) {
+      if (existingLower === `${scopedInst.toLowerCase()}::${lowerKey}`) {
+        serverCustomPasswordMap.delete(existingKey);
+        removed = true;
+      }
+    } else if (existingKey === cleanKey || existingLower === lowerKey) {
+      serverCustomPasswordMap.delete(existingKey);
+      removed = true;
+    }
+  }
+  if (removed) {
+    void savePersistedCustomPasswordsAsync(serverCustomPasswordMap);
+  }
+}
+
+export function revokeAccountAccess(
+  identifiers: Array<string | undefined | null>,
+  institutionId?: string
+): void {
+  const uniqueIds = Array.from(
+    new Set(
+      identifiers
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : undefined;
+  for (const id of uniqueIds) {
+    revokeUserSessions(id, scopedInst);
+    clearServerUserPasswordHash(id, scopedInst);
+  }
+}
+
+export function blockAccountLoginIdentifiers(
+  identifiers: Array<string | undefined | null>,
+  institutionId?: string
+): void {
+  const uniqueIds = Array.from(
+    new Set(
+      identifiers
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : undefined;
+  revokeAccountAccess(uniqueIds, scopedInst);
+  let changed = false;
+  for (const ident of uniqueIds) {
+    const lower = ident.toLowerCase();
+    if (!AUTHORIZED_SUPER_ADMIN_UIDS.has(ident) && !AUTHORIZED_SUPER_ADMIN_UIDS.has(lower)) {
+      const storageKey = scopedInst ? `${scopedInst}::${lower}` : lower;
+      if (!deletedAccountIdentifiers.has(storageKey)) {
+        deletedAccountIdentifiers.add(storageKey);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    void savePersistedDeletedAccountsAsync(deletedAccountIdentifiers);
+  }
+}
+
+export function restoreAccountAccess(
+  identifiers: Array<string | undefined | null>,
+  institutionId?: string
+): void {
+  const uniqueIds = Array.from(
+    new Set(
+      identifiers
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : undefined;
+  let changed = false;
+  for (const lower of uniqueIds) {
+    if (scopedInst) {
+      if (deletedAccountIdentifiers.delete(`${scopedInst}::${lower}`)) {
+        changed = true;
+      }
+    } else if (deletedAccountIdentifiers.delete(lower)) {
+      changed = true;
+    }
+  }
+  if (changed) {
+    void savePersistedDeletedAccountsAsync(deletedAccountIdentifiers);
+  }
+}
+
+export function setServerUserPasswordHash(
+  uid: string,
+  passOrHash: string,
+  institutionId?: string,
+  extraAliases: Array<string | undefined | null> = []
+): void {
+  const cleanUid = String(uid || '').trim();
+  const cleanPass = String(passOrHash || '').trim();
+  if (!cleanUid || !cleanPass) return;
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : null;
+  const rawWithoutPrefix = cleanPass.replace(/^sha256\$/, '');
+  const digest = isScryptHash(cleanPass)
+    ? cleanPass
+    : /^[a-f0-9]{64}$/i.test(rawWithoutPrefix)
+    ? rawWithoutPrefix.toLowerCase()
+    : hashPasswordScrypt(cleanPass);
+
+  const isRootTarget = isProtectedRootAccountId(cleanUid);
+  const sysEntry = SYSTEM_ACCOUNT_DIRECTORY[cleanUid] || SYSTEM_ACCOUNT_DIRECTORY[cleanUid.toLowerCase()];
+  const effectiveInst = scopedInst || (sysEntry ? resolveInstitutionStringId(sysEntry.institution_id) : null);
+
+  const linkedAliases = new Set<string>([cleanUid]);
+  if (isRootTarget) {
+    for (const rootAlias of AUTHORIZED_SUPER_ADMIN_UIDS) {
+      linkedAliases.add(rootAlias);
+    }
+  }
+  if (sysEntry) {
+    linkedAliases.add(sysEntry.canonicalId);
+    for (const sysAlias of getSystemAccountAliases(cleanUid)) {
+      linkedAliases.add(sysAlias);
+    }
+  }
+
+  const customMatch = findCustomUserInTenant(cleanUid, effectiveInst || undefined);
+  const matchInst = effectiveInst || (customMatch ? resolveInstitutionStringId(customMatch.institution_id) : null);
+  if (customMatch) {
+    if (customMatch.id) linkedAliases.add(customMatch.id);
+    if (customMatch.username) linkedAliases.add(customMatch.username);
+    if (customMatch.email) linkedAliases.add(customMatch.email);
+    if (customMatch.mobile) linkedAliases.add(customMatch.mobile);
+  }
+  for (const extra of extraAliases) {
+    const cleanExtra = String(extra || '').trim();
+    if (cleanExtra && (!isProtectedRootAccountId(cleanExtra) || isRootTarget)) {
+      linkedAliases.add(cleanExtra);
+    }
+  }
+
+  for (const alias of linkedAliases) {
+    const lowerAlias = alias.toLowerCase();
+    if (isRootTarget && isProtectedRootAccountId(alias)) {
+      serverCustomPasswordMap.set(alias, digest);
+      serverCustomPasswordMap.set(lowerAlias, digest);
+      revokeUserSessions(alias);
+    } else if (matchInst) {
+      serverCustomPasswordMap.set(`${matchInst}::${alias}`, digest);
+      serverCustomPasswordMap.set(`${matchInst}::${lowerAlias}`, digest);
+      revokeUserSessions(alias, matchInst);
+    } else {
+      serverCustomPasswordMap.set(alias, digest);
+      serverCustomPasswordMap.set(lowerAlias, digest);
+      revokeUserSessions(alias);
+    }
+  }
+
+  void savePersistedCustomPasswordsAsync(serverCustomPasswordMap);
+}
+
+export function registerServerCustomUser(record: {
+  id: string;
+  username?: string;
+  email?: string;
+  mobile?: string;
+  role: string;
+  roles?: string[];
+  institution_id: string;
+}): void {
+  const cleanId = String(record.id || '').trim();
+  const cleanRole = String(record.role || '').trim();
+  if (!cleanId || !cleanRole || !ALLOWED_SYSTEM_ROLES.has(cleanRole)) return;
+  const cleanInst = resolveInstitutionStringId(record.institution_id || 'inst-001');
+  const cleanRoles = Array.isArray(record.roles) && record.roles.length > 0
+    ? record.roles.map(r => String(r).trim()).filter(r => ALLOWED_SYSTEM_ROLES.has(r))
+    : [cleanRole];
+
+  const entry: RegisteredCustomUserRecord = {
+    id: cleanId,
+    username: record.username ? String(record.username).trim() : undefined,
+    email: record.email ? String(record.email).trim() : undefined,
+    mobile: record.mobile ? String(record.mobile).trim() : undefined,
+    role: cleanRole,
+    roles: cleanRoles.length > 0 ? cleanRoles : [cleanRole],
+    institution_id: cleanInst,
+  };
+
+  serverCustomUserRegistry.set(`${cleanInst}::${cleanId}`, entry);
+  if (entry.username) {
+    serverCustomUserRegistry.set(`${cleanInst}::${entry.username.toLowerCase()}`, entry);
+  }
+  // If this account was previously soft-deleted in this tenant, restore its login eligibility
+  let restoredDeleted = false;
+  [entry.id, entry.username, entry.email, entry.mobile].forEach((ident) => {
+    const clean = String(ident || '').trim().toLowerCase();
+    if (clean && deletedAccountIdentifiers.delete(`${cleanInst}::${clean}`)) {
+      restoredDeleted = true;
+    }
+  });
+  if (restoredDeleted) {
+    void savePersistedDeletedAccountsAsync(deletedAccountIdentifiers);
+  }
+  void savePersistedCustomUsersRegistryAsync(serverCustomUserRegistry);
+}
+
+export function removeServerCustomUser(
+  uidOrUsername: string,
+  extraIdentifiers: Array<string | undefined | null> = [],
+  institutionId?: string
+): void {
+  const cleanKey = String(uidOrUsername || '').trim();
+  if (!cleanKey) return;
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : undefined;
+  const existing = findCustomUserInTenant(cleanKey, scopedInst);
+  const effectiveInst = scopedInst || (existing ? resolveInstitutionStringId(existing.institution_id) : undefined);
+
+  const allIdentifiers = [
+    cleanKey,
+    existing?.id,
+    existing?.username,
+    existing?.email,
+    existing?.mobile,
+    ...extraIdentifiers,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  if (effectiveInst) {
+    serverCustomUserRegistry.delete(`${effectiveInst}::${cleanKey}`);
+    serverCustomUserRegistry.delete(`${effectiveInst}::${cleanKey.toLowerCase()}`);
+    if (existing?.username) {
+      serverCustomUserRegistry.delete(`${effectiveInst}::${existing.username}`);
+      serverCustomUserRegistry.delete(`${effectiveInst}::${existing.username.toLowerCase()}`);
+    }
+    if (existing?.id) {
+      serverCustomUserRegistry.delete(`${effectiveInst}::${existing.id}`);
+    }
+  } else {
+    serverCustomUserRegistry.delete(cleanKey);
+    if (existing?.username) serverCustomUserRegistry.delete(existing.username);
+    if (existing?.id) serverCustomUserRegistry.delete(existing.id);
+  }
+
+  blockAccountLoginIdentifiers(allIdentifiers, effectiveInst);
+  void savePersistedCustomUsersRegistryAsync(serverCustomUserRegistry);
+}
+
+export function isProtectedRootAccountId(identifier?: string | null): boolean {
+  const clean = String(identifier || '').trim();
+  if (!clean) return false;
+  return AUTHORIZED_SUPER_ADMIN_UIDS.has(clean) || AUTHORIZED_SUPER_ADMIN_UIDS.has(clean.toLowerCase());
+}
+
+export function hasDeleteAuthoritySession(user?: AuthRequest['user']): boolean {
+  if (!user) return false;
+  const role = String(user.role || '').trim();
+  const roles: string[] =
+    Array.isArray((user as any).roles) && (user as any).roles.length > 0
+      ? (user as any).roles.map((r: any) => String(r).trim())
+      : role
+      ? [role]
+      : [];
+  if (user.is_super_admin || role === 'super_admin' || roles.includes('super_admin')) {
+    return true;
+  }
+  return roles.some((r) => DELETE_AUTHORITY_ROLES.includes(r));
+}
+
+/**
+ * Strips login_disabled mutations from profile PUT payloads when caller does NOT hold
+ * strict 3-role deletion authority (super_admin, institution_admin, principal),
+ * preventing non-authorized staff from revoking or re-enabling portal login access.
+ */
+export function sanitizeRestrictedProfileUpdateBody(req: AuthRequest, rawBody: any): any {
+  if (!rawBody || typeof rawBody !== 'object' || hasDeleteAuthoritySession(req.user)) {
+    return rawBody;
+  }
+  const copy = { ...rawBody };
+  delete copy.login_disabled;
+  if (copy.metaPayload && typeof copy.metaPayload === 'object') {
+    const metaCopy = { ...copy.metaPayload };
+    delete metaCopy.login_disabled;
+    copy.metaPayload = metaCopy;
+  }
+  return copy;
+}
+
+export const INSTITUTION_ADMIN_ROLES = [
+  'super_admin',
+  'institution_admin',
+  'principal',
+  'vice_principal',
+  'madrasa_admin',
+  'nurani_admin',
+  'hifz_admin',
+  'school_admin',
+  'cadet_admin',
+  'coaching_admin',
+  'branch_admin',
+];
+
+export const STAFF_MANAGEMENT_ROLES = [
+  ...INSTITUTION_ADMIN_ROLES,
+  'office_staff',
+  'admission_officer',
+];
+
+export const ACADEMIC_WRITE_ROLES = [
+  ...INSTITUTION_ADMIN_ROLES,
+  'teacher',
+  'exam_controller',
+  'office_staff',
+  'admission_officer',
+  'librarian',
+  'hostel_super',
+];
+
+export const FINANCE_WRITE_ROLES = [
+  ...INSTITUTION_ADMIN_ROLES,
+  'accountant',
+  'office_staff',
+];
+
+export const CMS_WRITE_ROLES = [
+  ...INSTITUTION_ADMIN_ROLES,
+  'office_staff',
+];
+
+/**
+ * Resolves a verified Firebase DecodedIdToken against authoritative server accounts
+ * so unverified Firebase users never receive automatic 'institution_admin' or 'super_admin' roles.
+ */
+export function resolveFirebaseUserAuthority(
+  decoded: DecodedIdToken,
+  fallbackTenantId: string = 'inst-001'
+): { role: string; roles: string[]; institution_id: string; is_super_admin: boolean } | null {
+  const uid = String(decoded.uid || '').trim();
+  const email = String(decoded.email || '').trim().toLowerCase();
+  const isEmailVerified = Boolean(decoded.email_verified);
+
+  // 1. Explicit Firebase custom claim set via Admin SDK
+  const claimRole = String((decoded as any).role || '').trim();
+  if (claimRole && ALLOWED_SYSTEM_ROLES.has(claimRole)) {
+    const isSuper = claimRole === 'super_admin' || Boolean((decoded as any).is_super_admin);
+    const claimInst = resolveInstitutionStringId((decoded as any).institution_id || fallbackTenantId);
+    return {
+      role: claimRole,
+      roles: [claimRole],
+      institution_id: claimInst,
+      is_super_admin: isSuper,
+    };
+  }
+
+  // 2. Authorized Super Admin UID or Verified Email
+  if (AUTHORIZED_SUPER_ADMIN_UIDS.has(uid) || (isEmailVerified && email && AUTHORIZED_SUPER_ADMIN_UIDS.has(email))) {
+    return {
+      role: 'super_admin',
+      roles: ['super_admin'],
+      institution_id: resolveInstitutionStringId(fallbackTenantId),
+      is_super_admin: true,
+    };
+  }
+
+  // Block soft-deleted or login-revoked accounts in this tenant from re-authenticating via Firebase ID token
+  const cleanFallbackInst = resolveInstitutionStringId(fallbackTenantId);
+  if (
+    isAccountDeletedInTenant(uid, cleanFallbackInst) ||
+    (email && isAccountDeletedInTenant(email, cleanFallbackInst))
+  ) {
+    return null;
+  }
+
+  // 3. System Account Directory match (email matching requires email_verified === true)
+  const sysMatch =
+    SYSTEM_ACCOUNT_DIRECTORY[uid] ||
+    SYSTEM_ACCOUNT_DIRECTORY[uid.toLowerCase()] ||
+    (isEmailVerified && email ? SYSTEM_ACCOUNT_DIRECTORY[email] : undefined);
+  if (sysMatch) {
+    if (isAccountDeletedInTenant(sysMatch.canonicalId, sysMatch.institution_id)) {
+      return null;
+    }
+    return {
+      role: sysMatch.role,
+      roles: [sysMatch.role],
+      institution_id: sysMatch.institution_id,
+      is_super_admin: sysMatch.role === 'super_admin',
+    };
+  }
+
+  // 4. Registered Custom User match (tenant-scoped first, email matching requires email_verified === true)
+  const customMatch =
+    findCustomUserInTenant(uid, cleanFallbackInst) ||
+    (isEmailVerified && email ? findCustomUserInTenant(email, cleanFallbackInst) : undefined) ||
+    (isEmailVerified && email ? findCustomUserInTenant(email) : undefined);
+  if (customMatch) {
+    if (
+      isAccountDeletedInTenant(customMatch.id, customMatch.institution_id) ||
+      (customMatch.email && isAccountDeletedInTenant(customMatch.email, customMatch.institution_id))
+    ) {
+      return null;
+    }
+    return {
+      role: customMatch.role,
+      roles: customMatch.roles,
+      institution_id: customMatch.institution_id,
+      is_super_admin: customMatch.role === 'super_admin',
+    };
+  }
+
+  return null;
+}
+
+// Periodic cleanup of expired sessions and expired revoked session IDs
+setInterval(() => {
+  const now = Date.now();
+  for (const [sid, record] of serverSessionMap.entries()) {
+    if (record.expiresAt <= now) {
+      serverSessionMap.delete(sid);
+    }
+  }
+  let revokedChanged = false;
+  for (const [sid, exp] of revokedSessionIds.entries()) {
+    if (exp <= now) {
+      revokedSessionIds.delete(sid);
+      revokedChanged = true;
+    }
+  }
+  if (revokedChanged) {
+    void savePersistedRevokedSessionsAsync(revokedSessionIds);
+  }
+}, 15 * 60 * 1000).unref?.();
+
+/**
+ * Validates that a session request has a legitimate UID in an authoritative server store,
+ * valid system role(s), verified credentials/authProof, and does not attempt unauthorized
+ * super_admin, cross-role, or cross-tenant privilege escalation.
+ */
+export function validateSessionEligibility(params: {
+  uid?: string;
+  role?: string;
+  roles?: string[];
+  institution_id?: string;
+  knownRecordRole?: string | null;
+  knownSecrets?: string[];
+  knownAliases?: string[];
+  password?: string;
+  passwordHash?: string;
+  authProof?: string;
+  existingSessionToken?: string;
+}): { valid: boolean; status?: number; error?: string; cleanRole: string; cleanRoles: string[] } {
+  const cleanUid = String(params.uid || '').trim();
+  const cleanRole = String(params.role || '').trim();
+  const cleanInst = resolveInstitutionStringId(params.institution_id || 'inst-001');
+  if (!cleanUid || !cleanRole) {
+    return { valid: false, status: 400, error: 'uid and role are required', cleanRole: '', cleanRoles: [] };
+  }
+
+  if (!ALLOWED_SYSTEM_ROLES.has(cleanRole)) {
+    return { valid: false, status: 400, error: `Invalid system role: ${cleanRole}`, cleanRole: '', cleanRoles: [] };
+  }
+
+  const rawRoles = Array.isArray(params.roles) && params.roles.length > 0 ? params.roles.map(r => String(r).trim()) : [cleanRole];
+  const cleanRoles = rawRoles.filter(r => ALLOWED_SYSTEM_ROLES.has(r));
+  if (cleanRoles.length === 0) {
+    return { valid: false, status: 400, error: 'No valid roles specified', cleanRole: '', cleanRoles: [] };
+  }
+
+  const requestsSuperAdmin = cleanRole === 'super_admin' || cleanRoles.includes('super_admin');
+  if (requestsSuperAdmin && !AUTHORIZED_SUPER_ADMIN_UIDS.has(cleanUid)) {
+    return {
+      valid: false,
+      status: 403,
+      error: 'Forbidden: Unauthorized super_admin role claim rejected by server',
+      cleanRole: '',
+      cleanRoles: [],
+    };
+  }
+
+  const sysEntry = SYSTEM_ACCOUNT_DIRECTORY[cleanUid] || SYSTEM_ACCOUNT_DIRECTORY[cleanUid.toLowerCase()];
+  const customUserEntry = findCustomUserInTenant(cleanUid, cleanInst);
+  const allLinkedAccountAliases = new Set<string>([cleanUid]);
+  if (sysEntry) {
+    allLinkedAccountAliases.add(sysEntry.canonicalId);
+    getSystemAccountAliases(cleanUid).forEach((a) => allLinkedAccountAliases.add(a));
+  }
+  if (customUserEntry) {
+    if (customUserEntry.id) allLinkedAccountAliases.add(customUserEntry.id);
+    if (customUserEntry.username) allLinkedAccountAliases.add(customUserEntry.username);
+    if (customUserEntry.email) allLinkedAccountAliases.add(customUserEntry.email);
+    if (customUserEntry.mobile) allLinkedAccountAliases.add(customUserEntry.mobile);
+  }
+  if (Array.isArray(params.knownAliases)) {
+    params.knownAliases.forEach((a) => {
+      const cleanAlias = String(a || '').trim();
+      if (cleanAlias) allLinkedAccountAliases.add(cleanAlias);
+    });
+  }
+
+  const isDeletedAccount = Array.from(allLinkedAccountAliases).some((alias) =>
+    isAccountDeletedInTenant(alias, cleanInst)
+  );
+  if (isDeletedAccount && !isProtectedRootAccountId(cleanUid)) {
+    return {
+      valid: false,
+      status: 403,
+      error: 'Forbidden: এই অ্যাকাউন্টটি ডিলিট বা বাতিল করা হয়েছে।',
+      cleanRole: '',
+      cleanRoles: [],
+    };
+  }
+  const authoritativeRole = params.knownRecordRole || sysEntry?.role || customUserEntry?.role || null;
+  const authoritativeInst = sysEntry?.institution_id || customUserEntry?.institution_id || null;
+
+  // Reject unverified/unknown UIDs that do not exist in any authoritative server directory or tenant DB
+  if (!authoritativeRole) {
+    return {
+      valid: false,
+      status: 401,
+      error: 'Unauthorized: Account does not exist in authoritative server directory',
+      cleanRole: '',
+      cleanRoles: [],
+    };
+  }
+
+  // Enforce tenant boundary for non-super-admin system/custom accounts
+  if (
+    authoritativeInst &&
+    authoritativeRole !== 'super_admin' &&
+    resolveInstitutionStringId(authoritativeInst) !== cleanInst
+  ) {
+    return {
+      valid: false,
+      status: 403,
+      error: 'Forbidden: Account does not belong to the requested institution',
+      cleanRole: '',
+      cleanRoles: [],
+    };
+  }
+
+  // Validate EVERY role in requested cleanRoles[] against authoritative server permissions (prevents roles[] privilege escalation)
+  const rolesToValidate = Array.from(new Set([cleanRole, ...cleanRoles]));
+  const isAuthoritativeAdmin =
+    authoritativeRole === 'super_admin' ||
+    INSTITUTION_ADMIN_ROLES.includes(authoritativeRole);
+
+  for (const r of rolesToValidate) {
+    if (r === 'super_admin' && !AUTHORIZED_SUPER_ADMIN_UIDS.has(cleanUid)) {
+      return {
+        valid: false,
+        status: 403,
+        error: 'Forbidden: Unauthorized super_admin role claim rejected by server',
+        cleanRole: '',
+        cleanRoles: [],
+      };
+    }
+
+    if (
+      (authoritativeRole === 'student' || authoritativeRole === 'guardian') &&
+      r !== 'student' &&
+      r !== 'guardian'
+    ) {
+      return {
+        valid: false,
+        status: 403,
+        error: 'Forbidden: Student/Guardian account cannot claim administrative or staff roles',
+        cleanRole: '',
+        cleanRoles: [],
+      };
+    }
+
+    if (
+      authoritativeRole === 'teacher' &&
+      (r === 'super_admin' || INSTITUTION_ADMIN_ROLES.includes(r) || r === 'accountant')
+    ) {
+      return {
+        valid: false,
+        status: 403,
+        error: 'Forbidden: Teacher account cannot claim administrative or finance roles',
+        cleanRole: '',
+        cleanRoles: [],
+      };
+    }
+
+    if (
+      (authoritativeRole === 'office_staff' ||
+        authoritativeRole === 'accountant' ||
+        authoritativeRole === 'admission_officer' ||
+        authoritativeRole === 'exam_controller' ||
+        authoritativeRole === 'librarian' ||
+        authoritativeRole === 'hostel_super') &&
+      (r === 'super_admin' || INSTITUTION_ADMIN_ROLES.includes(r))
+    ) {
+      return {
+        valid: false,
+        status: 403,
+        error: 'Forbidden: Staff account cannot claim institutional admin or principal roles',
+        cleanRole: '',
+        cleanRoles: [],
+      };
+    }
+
+    if (!isAuthoritativeAdmin && authoritativeRole !== 'student' && authoritativeRole !== 'guardian') {
+      const allowedRolesForAccount = new Set<string>([
+        authoritativeRole,
+        ...(customUserEntry?.roles || []),
+        ...(customUserEntry?.role ? [customUserEntry.role] : []),
+      ]);
+      if (!allowedRolesForAccount.has(r)) {
+        return {
+          valid: false,
+          status: 403,
+          error: `Forbidden: Account (${authoritativeRole}) cannot claim unassigned role (${r})`,
+          cleanRole: '',
+          cleanRoles: [],
+        };
+      }
+    }
+
+    if (customUserEntry && !customUserEntry.roles.includes(r) && customUserEntry.role !== r) {
+      return {
+        valid: false,
+        status: 403,
+        error: 'Forbidden: Custom user cannot claim unassigned role',
+        cleanRole: '',
+        cleanRoles: [],
+      };
+    }
+  }
+
+  // Derive final authoritative roles strictly from validated server-permitted roles
+  const authoritativeRoles = customUserEntry
+    ? Array.from(new Set(rolesToValidate.filter((r) => customUserEntry.roles.includes(r) || customUserEntry.role === r)))
+    : authoritativeRole === 'super_admin'
+    ? rolesToValidate
+    : isAuthoritativeAdmin
+    ? Array.from(new Set(rolesToValidate.filter((r) => r !== 'super_admin')))
+    : authoritativeRole === 'student' || authoritativeRole === 'guardian'
+    ? [cleanRole]
+    : [authoritativeRole];
+
+  // Verify credentials or existing valid session token for the same user, role, and tenant
+  const existingSession = verifyServerSessionToken(params.existingSessionToken);
+  if (
+    existingSession &&
+    existingSession.uid === cleanUid &&
+    existingSession.role === cleanRole &&
+    (existingSession.institution_id === cleanInst || existingSession.is_super_admin)
+  ) {
+    return { valid: true, cleanRole, cleanRoles: authoritativeRoles };
+  }
+
+  const inputPass = String(params.password || '').trim();
+
+  if (!inputPass) {
+    return {
+      valid: false,
+      status: 401,
+      error: 'Unauthorized: Valid password or active signed session required',
+      cleanRole: '',
+      cleanRoles: [],
+    };
+  }
+
+  const candidateSecrets = new Set<string>();
+  const scopedUidKey = `${cleanInst}::${cleanUid}`;
+  const isRootAdmin = isProtectedRootAccountId(cleanUid);
+  const passwordLookupAliases = new Set<string>(allLinkedAccountAliases);
+  if (isRootAdmin) {
+    for (const rootAlias of AUTHORIZED_SUPER_ADMIN_UIDS) {
+      passwordLookupAliases.add(rootAlias);
+    }
+  }
+
+  let customSyncedHash: string | undefined;
+  for (const alias of passwordLookupAliases) {
+    const lowerAlias = alias.toLowerCase();
+    const hit =
+      serverCustomPasswordMap.get(`${cleanInst}::${alias}`) ||
+      serverCustomPasswordMap.get(`${cleanInst}::${lowerAlias}`) ||
+      (isRootAdmin ? serverCustomPasswordMap.get(alias) || serverCustomPasswordMap.get(lowerAlias) : undefined);
+    if (hit) {
+      customSyncedHash = hit;
+      break;
+    }
+  }
+  if (!customSyncedHash) {
+    // Legacy backward-compatible bare-key check ONLY for the primary UID if not yet migrated
+    customSyncedHash = serverCustomPasswordMap.get(cleanUid) || serverCustomPasswordMap.get(cleanUid.toLowerCase());
+  }
+
+  const envAdminPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
+
+  if (isRootAdmin && envAdminPasscode) {
+    // Environment-configured ADMIN_PASSCODE always takes precedence for root admin accounts
+    candidateSecrets.add(envAdminPasscode);
+  } else if (customSyncedHash) {
+    // If the user explicitly changed/reset their password on the server, enforce that hash
+    candidateSecrets.add(customSyncedHash);
+  } else if (isDemoSeedLoginEnabled()) {
+    if (sysEntry?.defaultSecrets) {
+      sysEntry.defaultSecrets.forEach((s) => candidateSecrets.add(s));
+    }
+    if (customUserEntry) {
+      candidateSecrets.add(SEED_DEFAULT_PASSWORD_HASH);
+      if (customUserEntry.mobile) candidateSecrets.add(customUserEntry.mobile);
+    }
+    if (Array.isArray(params.knownSecrets)) {
+      params.knownSecrets.filter(Boolean).forEach((s) => candidateSecrets.add(String(s).trim()));
+    }
+  } else if (Array.isArray(params.knownSecrets)) {
+    // In strict production mode, only accept explicitly set scrypt/custom passwords (no generic 123456 fallback)
+    params.knownSecrets
+      .filter((s) => s && s !== SEED_DEFAULT_PASSWORD_HASH && isScryptHash(String(s)))
+      .forEach((s) => candidateSecrets.add(String(s).trim()));
+  }
+
+  if (candidateSecrets.size === 0) {
+    return {
+      valid: false,
+      status: 401,
+      error: 'Unauthorized: No valid credentials configured for this account',
+      cleanRole: '',
+      cleanRoles: [],
+    };
+  }
+
+  let matched = false;
+  let matchedSecret = '';
+  const isPhoneStyleInput = /^[\d+\-\s()]+$/.test(inputPass);
+  for (const rawSecret of candidateSecrets) {
+    const secret = String(rawSecret || '').trim();
+    if (verifyServerPassword(inputPass, secret)) {
+      matched = true;
+      matchedSecret = secret;
+      break;
+    }
+    if (isDemoSeedLoginEnabled() && isPhoneStyleInput && !isScryptHash(secret) && !/^[a-f0-9]{64}$/i.test(secret.replace(/^sha256\$/, ''))) {
+      const numIn = inputPass.replace(/\D/g, '');
+      const numSec = secret.replace(/\D/g, '');
+      if (numIn.length >= 6 && numIn === numSec) {
+        matched = true;
+        matchedSecret = secret;
+        break;
+      }
+    }
+  }
+
+  if (!matched) {
+    return {
+      valid: false,
+      status: 401,
+      error: 'Unauthorized: Invalid credentials for account',
+      cleanRole: '',
+      cleanRoles: [],
+    };
+  }
+
+  // Transparently upgrade legacy SHA-256 stored custom password to salted scrypt on successful login
+  if (customSyncedHash && !isScryptHash(matchedSecret)) {
+    const upgraded = hashPasswordScrypt(inputPass);
+    const upgradeKey = isRootAdmin ? cleanUid : scopedUidKey;
+    serverCustomPasswordMap.set(upgradeKey, upgraded);
+    void savePersistedCustomPasswordsAsync(serverCustomPasswordMap);
+  }
+
+  return { valid: true, cleanRole, cleanRoles: authoritativeRoles };
+}
+
+/**
+ * Issues a cryptographically signed HMAC-SHA256 session token and stores it in the server session map.
+ * Token format: cdh_sess.v1.<base64url(payload)>.<hmac_sha256_hex>
+ */
+export function issueServerSession(params: {
+  uid: string;
+  name?: string;
+  role: string;
+  roles?: string[];
+  institution_id?: string;
+}): { token: string; session: ServerSessionRecord } {
+  const now = Date.now();
+  const cleanUid = String(params.uid || 'user').trim();
+  const cleanRole = String(params.role || 'student').trim();
+  const cleanRoles = Array.isArray(params.roles) && params.roles.length > 0 ? params.roles : [cleanRole];
+  const isSuper = cleanRole === 'super_admin' || cleanRoles.includes('super_admin');
+  const cleanInstId = resolveInstitutionStringId(params.institution_id || 'inst-001');
+
+  const sessionId = `sess-${cleanUid}-${now}-${crypto.randomBytes(6).toString('hex')}`;
+  const session: ServerSessionRecord = {
+    sessionId,
+    uid: cleanUid,
+    name: String(params.name || cleanUid),
+    role: cleanRole,
+    roles: cleanRoles,
+    institution_id: cleanInstId,
+    is_super_admin: isSuper,
+    issuedAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+  };
+
+  if (serverSessionMap.size >= MAX_ACTIVE_SESSIONS) {
+    const oldestKey = serverSessionMap.keys().next().value;
+    if (oldestKey) serverSessionMap.delete(oldestKey);
+  }
+  serverSessionMap.set(sessionId, session);
+
+  const payloadJson = JSON.stringify(session);
+  const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', SERVER_SESSION_SECRET)
+    .update(`cdh_sess.v1.${payloadB64}`)
+    .digest('hex');
+
+  const token = `cdh_sess.v1.${payloadB64}.${signature}`;
+  return { token, session };
+}
+
+/**
+ * Verifies an HMAC-SHA256 signed session token against the server secret and session store.
+ * Returns null if the token is missing, malformed, tampered with, expired, or revoked.
+ */
+export function verifyServerSessionToken(rawToken?: string | null): ServerSessionRecord | null {
+  if (!rawToken || typeof rawToken !== 'string') return null;
+  const trimmed = rawToken.trim();
+  if (!trimmed.startsWith('cdh_sess.v1.')) return null;
+
+  const parts = trimmed.split('.');
+  if (parts.length !== 4) return null;
+
+  const [, version, payloadB64, providedSig] = parts;
+  if (version !== 'v1' || !payloadB64 || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SERVER_SESSION_SECRET)
+    .update(`cdh_sess.v1.${payloadB64}`)
+    .digest('hex');
+
+  // Constant-time signature verification to prevent timing attacks
+  const providedBuf = Buffer.from(providedSig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (
+    providedBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(providedBuf, expectedBuf)
+  ) {
+    return null;
+  }
+
+  try {
+    const decodedJson = Buffer.from(payloadB64, 'base64url').toString('utf8');
+    const parsed: ServerSessionRecord = JSON.parse(decodedJson);
+    if (!parsed || !parsed.sessionId || !parsed.uid || !parsed.role) {
+      return null;
+    }
+
+    if (isAccountDeletedInTenant(parsed.uid, parsed.institution_id)) {
+      serverSessionMap.delete(parsed.sessionId);
+      return null;
+    }
+
+    const revokedExp = revokedSessionIds.get(parsed.sessionId);
+    if (revokedExp !== undefined) {
+      if (revokedExp <= Date.now()) {
+        revokedSessionIds.delete(parsed.sessionId);
+      }
+      return null;
+    }
+
+    // Check persistent user-level revocation timestamps (survives server restarts)
+    const lowerUid = parsed.uid.toLowerCase();
+    const parsedInst = resolveInstitutionStringId(parsed.institution_id || 'inst-001');
+    const globalRevokedBefore = userRevokedBeforeMap.get(lowerUid);
+    const tenantRevokedBefore = userRevokedBeforeMap.get(`${parsedInst}::${lowerUid}`);
+    const effectiveRevokedBefore = Math.max(globalRevokedBefore || 0, tenantRevokedBefore || 0);
+    if (effectiveRevokedBefore > 0 && typeof parsed.issuedAt === 'number' && parsed.issuedAt <= effectiveRevokedBefore) {
+      serverSessionMap.delete(parsed.sessionId);
+      return null;
+    }
+
+    if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= Date.now()) {
+      serverSessionMap.delete(parsed.sessionId);
+      return null;
+    }
+
+    // Re-hydrate serverSessionMap if the server process restarted during active token lifetime
+    if (!serverSessionMap.has(parsed.sessionId)) {
+      if (serverSessionMap.size >= MAX_ACTIVE_SESSIONS) {
+        const oldestKey = serverSessionMap.keys().next().value;
+        if (oldestKey) serverSessionMap.delete(oldestKey);
+      }
+      serverSessionMap.set(parsed.sessionId, parsed);
+    }
+
+    return serverSessionMap.get(parsed.sessionId) || parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Revokes an active session token on logout and persists the revocation to disk.
+ */
+export function revokeServerSession(rawToken?: string | null): boolean {
+  const verified = verifyServerSessionToken(rawToken);
+  if (!verified) return false;
+  serverSessionMap.delete(verified.sessionId);
+  revokedSessionIds.set(verified.sessionId, verified.expiresAt || Date.now() + SESSION_TTL_MS);
+  void savePersistedRevokedSessionsAsync(revokedSessionIds);
+  return true;
+}
+
+export interface AuthRequest extends Request {
+  user?: (DecodedIdToken & {
+    role?: string;
+    roles?: string[];
+    institution_id?: string;
+    is_super_admin?: boolean;
+  }) | {
+    uid: string;
+    name?: string;
+    role?: string;
+    roles?: string[];
+    institution_id?: string;
+    is_super_admin?: boolean;
+    sessionId?: string;
+  };
+}
+
+/**
+ * Verifies whether an authenticated admin caller is permitted to modify or delete
+ * a target user account or password hash (blocks cross-tenant and super-admin hijacking).
+ */
+export function canManageTargetAccount(
+  caller: { uid?: string; role?: string; roles?: string[]; is_super_admin?: boolean; institution_id?: string } | undefined,
+  targetIdentifier: string,
+  authorizedTenantId: string
+): { allowed: boolean; error?: string } {
+  const cleanTarget = String(targetIdentifier || '').trim();
+  if (!cleanTarget) {
+    return { allowed: false, error: 'Target account identifier is required' };
+  }
+  const isSuperCaller = Boolean(
+    caller?.is_super_admin ||
+      caller?.role === 'super_admin' ||
+      (Array.isArray(caller?.roles) && caller.roles.includes('super_admin'))
+  );
+  if (isSuperCaller) {
+    return { allowed: true };
+  }
+
+  const lowerTarget = cleanTarget.toLowerCase();
+  const callerInst = resolveInstitutionStringId(caller?.institution_id || authorizedTenantId || 'inst-001');
+
+  // Block non-super-admins from modifying any super_admin account or alias
+  if (AUTHORIZED_SUPER_ADMIN_UIDS.has(cleanTarget) || AUTHORIZED_SUPER_ADMIN_UIDS.has(lowerTarget)) {
+    return {
+      allowed: false,
+      error: 'Forbidden: Only super_admin can modify a super_admin account',
+    };
+  }
+
+  const sysMatch = SYSTEM_ACCOUNT_DIRECTORY[cleanTarget] || SYSTEM_ACCOUNT_DIRECTORY[lowerTarget];
+  if (sysMatch) {
+    if (sysMatch.role === 'super_admin') {
+      return {
+        allowed: false,
+        error: 'Forbidden: Only super_admin can modify a super_admin account',
+      };
+    }
+    if (resolveInstitutionStringId(sysMatch.institution_id) !== callerInst) {
+      return {
+        allowed: false,
+        error: 'Forbidden: Cannot modify a system account belonging to another institution',
+      };
+    }
+  }
+
+  const customMatch = findCustomUserInTenant(cleanTarget, callerInst) || findCustomUserInTenant(cleanTarget);
+  if (customMatch) {
+    if (customMatch.role === 'super_admin' || customMatch.roles?.includes('super_admin')) {
+      return {
+        allowed: false,
+        error: 'Forbidden: Only super_admin can modify a super_admin user',
+      };
+    }
+    if (resolveInstitutionStringId(customMatch.institution_id) !== callerInst) {
+      return {
+        allowed: false,
+        error: 'Forbidden: Cannot modify or delete a user belonging to another institution',
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
+export const requireAuth = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.split('Bearer ')[1];
+    try {
+      const decodedToken = await adminAuth.verifyIdToken(token);
+      const authority = resolveFirebaseUserAuthority(decodedToken, extractTenantId(req));
+      req.user = authority
+        ? {
+            ...decodedToken,
+            role: authority.role,
+            roles: authority.roles,
+            institution_id: authority.institution_id,
+            is_super_admin: authority.is_super_admin,
+          }
+        : decodedToken;
+      return next();
+    } catch (error) {
+      console.error('Error verifying Firebase ID token:', error);
+      return res.status(401).json({ error: 'Unauthorized: Invalid token' });
+    }
+  }
+
+  const headerSessionToken = req.headers['x-session-token'] as string | undefined;
+  const cookieSessionToken = extractSessionCookie(req);
+  const sessionToken = headerSessionToken || cookieSessionToken;
+  const verifiedSession = verifyServerSessionToken(sessionToken);
+  if (verifiedSession) {
+    if (!headerSessionToken && cookieSessionToken && !isSafeCookieMutationRequest(req)) {
+      return res.status(403).json({ error: 'Forbidden: Cross-site cookie mutation blocked' });
+    }
+    req.user = {
+      uid: verifiedSession.uid,
+      name: verifiedSession.name,
+      role: verifiedSession.role,
+      roles: verifiedSession.roles,
+      institution_id: verifiedSession.institution_id,
+      is_super_admin: verifiedSession.is_super_admin,
+      sessionId: verifiedSession.sessionId,
+    };
+    return next();
+  }
+
+  return res.status(401).json({ error: 'Unauthorized: Missing or invalid token' });
+};
+
+/**
+ * Multi-tenant read/write guard middleware:
+ * 1. Verifies either a Firebase Bearer ID token OR an HMAC-SHA256 signed server session token (header or HttpOnly cookie).
+ * 2. Never trusts raw client headers (x-user-role, x-user-tenant, x-is-superadmin) without cryptographic verification.
+ * 3. Enforces strict tenant isolation across header, query, AND body tenant identifiers so non-super-admin users
+ *    cannot bypass tenant guards by sending a valid header tenant while injecting a different body institution_id.
+ */
+export const verifyTenantGuard = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  const targetTenantId = extractTenantId(req);
+  const authHeader = req.headers.authorization;
+  const headerSessionToken = req.headers['x-session-token'] as string | undefined;
+  const cookieSessionToken = extractSessionCookie(req);
+  const sessionToken = headerSessionToken || cookieSessionToken;
+
+  // 1. Check HMAC-signed server session token first (carries verified role & institution_id)
+  const verifiedSession = verifyServerSessionToken(sessionToken);
+  if (verifiedSession) {
+    if (!headerSessionToken && cookieSessionToken && !isSafeCookieMutationRequest(req)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Cross-site cookie mutation blocked',
+      });
+    }
+    req.user = {
+      uid: verifiedSession.uid,
+      name: verifiedSession.name,
+      role: verifiedSession.role,
+      roles: verifiedSession.roles,
+      institution_id: verifiedSession.institution_id,
+      is_super_admin: verifiedSession.is_super_admin,
+      sessionId: verifiedSession.sessionId,
+    };
+  } else if (authHeader && authHeader.startsWith('Bearer ')) {
+    // 2. Fallback to Firebase Admin ID Token verification with strict role lookup
+    const token = authHeader.split('Bearer ')[1];
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      const authority = resolveFirebaseUserAuthority(decoded, targetTenantId);
+      if (!authority) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Firebase user does not have an assigned institutional role',
+        });
+      }
+      req.user = {
+        ...decoded,
+        role: authority.role,
+        roles: authority.roles,
+        institution_id: authority.institution_id,
+        is_super_admin: authority.is_super_admin,
+      };
+    } catch {
+      return res.status(401).json({
+        success: false,
+        error: 'Unauthorized: Invalid Bearer token',
+      });
+    }
+  } else {
+    return res.status(401).json({
+      success: false,
+      error: 'Unauthorized: Valid HMAC-signed session token or Bearer token required',
+    });
+  }
+
+  if (!validateTenantAccess(req.user, targetTenantId)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Cross-tenant access or modification blocked',
+    });
+  }
+
+  // Also validate explicit query or body tenant identifiers to block header-vs-body tenant spoofing
+  const isSuper = Boolean(
+    req.user?.is_super_admin ||
+      req.user?.role === 'super_admin' ||
+      (Array.isArray((req.user as any)?.roles) && (req.user as any).roles.includes('super_admin'))
+  );
+  if (!isSuper && req.user?.institution_id) {
+    const queryInst = req.query?.institution_id || req.query?.institutionId || req.query?.tenant_id;
+    if (queryInst && !validateTenantAccess(req.user, String(queryInst))) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Cross-tenant query parameter blocked',
+      });
+    }
+
+    const pinnedInstId = resolveInstitutionStringId(req.user.institution_id);
+    if (Array.isArray(req.body)) {
+      for (const item of req.body) {
+        if (item && typeof item === 'object') {
+          const itemInst = item.institution_id || item.institutionId || item.institution;
+          if (itemInst && !validateTenantAccess(req.user, String(itemInst))) {
+            return res.status(403).json({
+              success: false,
+              error: 'Forbidden: Cross-tenant array item institution_id modification blocked',
+            });
+          }
+          item.institution_id = pinnedInstId;
+          if (item.institutionId !== undefined) {
+            item.institutionId = pinnedInstId;
+          }
+        }
+      }
+    } else if (req.body && typeof req.body === 'object') {
+      const bodyInst = req.body.institution_id || req.body.institutionId || req.body.institution;
+      if (bodyInst && !validateTenantAccess(req.user, String(bodyInst))) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Cross-tenant body institution_id modification blocked',
+        });
+      }
+      // Pin body institution_id to the user's verified institution_id
+      req.body.institution_id = pinnedInstId;
+      if (req.body.institutionId !== undefined) {
+        req.body.institutionId = pinnedInstId;
+      }
+    }
+  }
+
+  next();
+};
+
+/**
+ * Role-Based Access Control (RBAC) middleware for sensitive write routes.
+ * Always allows verified super_admin, or users holding at least one of the allowedRoles.
+ */
+export const requireRoles = (allowedRoles: string[]) => {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    const user = req.user;
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Unauthorized: Missing authenticated session',
+      });
+    }
+
+    if (
+      user.is_super_admin ||
+      user.role === 'super_admin' ||
+      (Array.isArray((user as any).roles) && (user as any).roles.includes('super_admin'))
+    ) {
+      return next();
+    }
+
+    const userRoles: string[] = Array.isArray((user as any).roles) && (user as any).roles.length > 0
+      ? (user as any).roles
+      : (user.role ? [user.role] : []);
+
+    const hasAllowedRole = userRoles.some(r => allowedRoles.includes(r));
+    if (!hasAllowedRole) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Insufficient role permissions for this operation',
+      });
+    }
+
+    next();
+  };
+};

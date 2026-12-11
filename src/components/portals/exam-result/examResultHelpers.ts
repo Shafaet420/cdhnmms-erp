@@ -1,0 +1,349 @@
+import {
+  calculateCanonicalSubjectGrade,
+  calculateCanonicalOverallGrade,
+  compareMeritCandidates,
+  doesMarkMatchStudent,
+  escapeSafeCsvCell,
+  formatBengaliOrdinal,
+  resolveFullMarks,
+  resolveObtainedMarks,
+  resolvePassMarks,
+} from '../../../utils/examGradingEngine';
+
+export type ExamResultTab =
+  | 'exams'
+  | 'marks_entry'
+  | 'tabulation'
+  | 'seating_plan'
+  | 'promotion'
+  | 'ai_remarks'
+  | 'question_generator';
+
+export interface MarkEntryRowState {
+  written: number;
+  viva: number;
+  writtenText?: string;
+  vivaText?: string;
+  is_absent?: boolean;
+  hasSavedRecord?: boolean;
+}
+
+export interface SubjectBreakdownItem {
+  subject_id: string;
+  subject_name: string;
+  full_marks: number;
+  obtained_marks: string | number;
+  is_absent: boolean;
+  is_unpublished: boolean;
+  grade: string;
+  letter: string;
+  gpa: number;
+}
+
+export interface TabulationRowItem {
+  student: any;
+  subjectBreakdown: SubjectBreakdownItem[];
+  enteredCount: number;
+  totalObtained: number;
+  totalFull: number;
+  failCount: number;
+  absentCount: number;
+  gpa: number;
+  grade: string;
+  letter: string;
+  isPassed: boolean;
+  meritPosition: number;
+  meritPositionBn: string;
+}
+
+// Standard Bangladesh NCTB & Madrasah Grading Scale via canonical engine
+export function calculateGradeAndPoint(
+  total: number,
+  isAbsent: boolean = false,
+  fullMarks: number = 100,
+  isMadrasa: boolean = false,
+  passMarks?: number
+) {
+  return calculateCanonicalSubjectGrade({
+    obtained: total,
+    fullMarks,
+    passMarks,
+    isAbsent,
+    isMadrasa,
+  });
+}
+
+// Calculate Overall Grade based on Average GPA and absent count via canonical engine
+export function getOverallGradeFromGpa(
+  avgGpa: number,
+  failCount: number,
+  absentSubjectCount: number = 0,
+  totalSubjects: number = 1,
+  isMadrasa: boolean = false
+) {
+  return calculateCanonicalOverallGrade({
+    avgGpa,
+    failCount,
+    absentSubjectCount,
+    totalSubjects,
+    isMadrasa,
+  });
+}
+
+// Bengali ordinal numeral formatter (merit list)
+export function formatMeritPositionBn(pos: number): string {
+  return formatBengaliOrdinal(pos, 'with_en');
+}
+
+// Bengali ordinal numeral formatter (marksheet)
+export function formatMarksheetPositionBn(n?: number): string {
+  return formatBengaliOrdinal(n, 'short');
+}
+
+export function computeTabulationData(params: {
+  classStudents: any[];
+  examMarks: any[];
+  selectedExamId: string;
+  classSubjects: any[];
+  marksState: Record<string, MarkEntryRowState>;
+  dirtyMarksMap: Record<string, boolean>;
+  selectedSubjectId: string;
+  isMadrasa: boolean;
+}): TabulationRowItem[] {
+  const {
+    classStudents,
+    examMarks,
+    selectedExamId,
+    classSubjects,
+    marksState,
+    dirtyMarksMap,
+    selectedSubjectId,
+    isMadrasa,
+  } = params;
+
+  const list = classStudents.map((std) => {
+    const stdMarks = examMarks.filter(
+      (m) => m.exam_id === selectedExamId && doesMarkMatchStudent(m, std)
+    );
+
+    let totalObtained = 0;
+    let totalFull = 0;
+    let failCount = 0;
+    let totalGpaPoints = 0;
+    let absentCount = 0;
+    let enteredCount = 0;
+
+    const subjectBreakdown: SubjectBreakdownItem[] = classSubjects.map((sub) => {
+      const found = stdMarks.find((m) => m.subject_id === sub.id);
+      const isDirtyLive = selectedSubjectId === sub.id && Boolean(dirtyMarksMap[std.id]);
+      const rawActiveInput = isDirtyLive ? marksState[std.id] : undefined;
+      const activeInputHasValue = Boolean(
+        rawActiveInput &&
+          (rawActiveInput.is_absent ||
+            (rawActiveInput.writtenText !== undefined ? rawActiveInput.writtenText !== '' : true) ||
+            (rawActiveInput.vivaText !== undefined ? rawActiveInput.vivaText !== '' : true))
+      );
+      const activeInput = activeInputHasValue ? rawActiveInput : undefined;
+      const full = resolveFullMarks(sub, found, 100);
+      const passMarks = resolvePassMarks(full, sub.pass_marks, found?.pass_marks);
+
+      if (!found && !activeInput) {
+        return {
+          subject_id: sub.id,
+          subject_name: sub.name_bn || sub.name_en || 'বিষয়',
+          full_marks: full,
+          obtained_marks: 'অপ্রকাশিত' as string | number,
+          is_absent: false,
+          is_unpublished: true,
+          grade: '-',
+          letter: '-',
+          gpa: 0,
+        };
+      }
+
+      let ob = 0;
+      let isSubAbsent = false;
+      if (activeInput) {
+        isSubAbsent = Boolean(activeInput.is_absent);
+        ob = isSubAbsent ? 0 : (Number(activeInput.written) || 0) + (Number(activeInput.viva) || 0);
+      } else if (found) {
+        isSubAbsent = Boolean(found.is_absent);
+        ob = resolveObtainedMarks(found);
+      }
+
+      enteredCount += 1;
+      totalObtained += ob;
+      totalFull += full;
+
+      const subEval = calculateGradeAndPoint(ob, isSubAbsent, full, isMadrasa, passMarks);
+      if (isSubAbsent) {
+        absentCount++;
+        failCount++;
+      } else if (subEval.gpa === 0) {
+        failCount++;
+      } else {
+        totalGpaPoints += subEval.gpa;
+      }
+
+      return {
+        subject_id: sub.id,
+        subject_name: sub.name_bn || sub.name_en || 'বিষয়',
+        full_marks: full,
+        obtained_marks: (isSubAbsent ? 'অনুপস্থিত' : ob) as string | number,
+        is_absent: isSubAbsent,
+        is_unpublished: false,
+        grade: subEval.grade,
+        letter: subEval.letter,
+        gpa: subEval.gpa,
+      };
+    });
+
+    const avgGpa =
+      enteredCount > 0 ? (failCount > 0 ? 0.0 : Number((totalGpaPoints / enteredCount).toFixed(2))) : 0;
+
+    const overallEval =
+      enteredCount === 0
+        ? { grade: 'অপ্রকাশিত', letter: 'অপ্রকাশিত', color: 'text-slate-400' }
+        : getOverallGradeFromGpa(avgGpa, failCount, absentCount, enteredCount, isMadrasa);
+    const isPassed = enteredCount > 0 && failCount === 0 && avgGpa >= 1.0;
+
+    return {
+      student: std,
+      subjectBreakdown,
+      enteredCount,
+      totalObtained,
+      totalFull,
+      failCount,
+      absentCount,
+      gpa: avgGpa,
+      grade: overallEval.grade,
+      letter: overallEval.letter,
+      isPassed,
+    };
+  });
+
+  // Sort identically to resultSummaries via canonical tie-breaker
+  list.sort((a, b) =>
+    compareMeritCandidates(
+      {
+        isPassed: a.isPassed,
+        hasMarks: a.enteredCount > 0,
+        gpa: a.gpa,
+        totalObtained: a.totalObtained,
+        rollNo: a.student?.roll_no,
+      },
+      {
+        isPassed: b.isPassed,
+        hasMarks: b.enteredCount > 0,
+        gpa: b.gpa,
+        totalObtained: b.totalObtained,
+        rollNo: b.student?.roll_no,
+      }
+    )
+  );
+
+  let passedRank = 0;
+  return list.map((item) => {
+    if (item.isPassed) passedRank += 1;
+    const rank = item.isPassed ? passedRank : 0;
+    return {
+      ...item,
+      meritPosition: rank,
+      meritPositionBn: rank > 0 ? formatMeritPositionBn(rank) : '-',
+    };
+  });
+}
+
+export function exportTabulationCSV(params: {
+  tabulationData: TabulationRowItem[];
+  classSubjects: any[];
+  selectedExam?: any;
+  selectedClass?: any;
+  showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
+}) {
+  const { tabulationData, classSubjects, selectedExam, selectedClass, showToast } = params;
+  if (!tabulationData || tabulationData.length === 0) {
+    showToast('এক্সপোর্ট করার জন্য কোনো ট্যাবুলেশন ডাটা পাওয়া যায়নি।', 'warning');
+    return;
+  }
+  const csvEsc = escapeSafeCsvCell;
+  const headerCells = [
+    'মেধাক্রম',
+    'রোল',
+    'নাম',
+    'আইডি',
+    ...classSubjects.map((sub) => sub.name_bn || sub.name_en || 'বিষয়'),
+    'সর্বমোট প্রাপ্ত নম্বর',
+    'মোট পূর্ণমান',
+    'গড় জিপিএ',
+    'লেটার গ্রেড',
+    'ফলাফল',
+  ];
+  const headers = headerCells.map(csvEsc).join(',') + '\n';
+
+  const rows = tabulationData
+    .map((item) => {
+      const cells: unknown[] = [
+        item.meritPosition > 0 ? item.meritPosition : '-',
+        item.student.roll_no,
+        item.student.name_bn,
+        item.student.student_id,
+        ...item.subjectBreakdown.map((s) => s.obtained_marks),
+        item.enteredCount === 0 ? 'অপ্রকাশিত' : item.totalObtained,
+        item.totalFull,
+        item.enteredCount === 0 ? '-' : item.gpa.toFixed(2),
+        item.grade,
+        item.enteredCount === 0 ? 'অপ্রকাশিত' : item.isPassed ? 'উত্তীর্ণ (Passed)' : 'অনুত্তীর্ণ (Failed)',
+      ];
+      return cells.map(csvEsc).join(',');
+    })
+    .join('\n');
+
+  const blob = new Blob(['\uFEFF' + headers + rows], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `tabulation_${selectedClass?.name_bn || 'class'}_${selectedExam?.title_bn || 'exam'}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('ট্যাবুলেশন শিট CSV এক্সপোর্ট সম্পন্ন হয়েছে।', 'success');
+}
+
+export function exportTabulationPDF(params: {
+  tabulationData: TabulationRowItem[];
+  selectedExam?: any;
+  selectedClass?: any;
+  showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
+}) {
+  const { tabulationData, selectedExam, selectedClass, showToast } = params;
+  if (!tabulationData || tabulationData.length === 0) {
+    showToast('PDF তৈরির জন্য কোনো ট্যাবুলেশন ডাটা পাওয়া যায়নি।', 'warning');
+    return;
+  }
+  import('jspdf')
+    .then(({ default: jsPDF }) =>
+      import('jspdf-autotable').then(({ default: autoTable }) => {
+        const doc = new jsPDF('landscape');
+        doc.text(`Tabulation Sheet - ${selectedClass?.name || 'Class'} (${selectedExam?.title || 'Exam'})`, 14, 15);
+        autoTable(doc, {
+          head: [['Rank', 'Roll', 'Name', 'Total Marks', 'GPA', 'Grade', 'Status']],
+          body: tabulationData.map((item) => [
+            item.meritPosition > 0 ? item.meritPosition : '-',
+            item.student.roll_no,
+            item.student.name_en || item.student.name_bn,
+            item.enteredCount === 0 ? 'Unpublished' : `${item.totalObtained} / ${item.totalFull}`,
+            item.enteredCount === 0 ? '-' : item.gpa.toFixed(2),
+            item.enteredCount === 0 ? '-' : item.grade.split(' ')[0],
+            item.enteredCount === 0 ? 'Pending' : item.isPassed ? 'Passed' : 'Failed',
+          ]),
+          startY: 20,
+        });
+        doc.save(`tabulation_${selectedClass?.name || 'class'}.pdf`);
+        showToast('ট্যাবুলেশন শিট PDF এক্সপোর্ট সম্পন্ন হয়েছে।', 'success');
+      })
+    )
+    .catch((err) => {
+      console.error('Tabulation PDF export failed:', err);
+      showToast('ট্যাবুলেশন PDF তৈরি করতে সমস্যা হয়েছে।', 'error');
+    });
+}

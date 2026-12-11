@@ -1,0 +1,453 @@
+import React, { useEffect, useState } from 'react';
+import { Eye, EyeOff, Send, UserPlus, X } from 'lucide-react';
+import { UserRole } from '../../../types';
+import { ROLE_METAS, generateRandomPassword } from './rbacMetadata';
+
+interface CreateManualUserModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  institution: any;
+  activeInstitutionId?: string;
+  isSuperAdmin: boolean;
+  isMadrasa: boolean;
+  teachers: any[];
+  staffList: any[];
+  students: any[];
+  classes: any[];
+  subjects: any[];
+  customUsers: any[];
+  addTeacher: (payload: any) => void;
+  addStaff: (payload: any) => void;
+  addStudent: (payload: any) => void;
+  addCustomUser: (payload: any) => void;
+  resetUserPassword: (userId: string, pass: string) => void;
+  sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
+  showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
+}
+
+export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
+  isOpen,
+  onClose,
+  institution,
+  activeInstitutionId,
+  isSuperAdmin,
+  isMadrasa,
+  teachers,
+  staffList,
+  students,
+  classes,
+  subjects,
+  customUsers,
+  addTeacher,
+  addStaff,
+  addStudent,
+  addCustomUser,
+  resetUserPassword,
+  sendSMSNotification,
+  showToast,
+}) => {
+  const [createType, setCreateType] = useState<'teacher' | 'staff' | 'student' | 'system'>('teacher');
+  const [createNameBn, setCreateNameBn] = useState<string>('');
+  const [createNameEn, setCreateNameEn] = useState<string>('');
+  const [createUsername, setCreateUsername] = useState<string>('');
+  const [createMobile, setCreateMobile] = useState<string>('');
+  const [createEmail, setCreateEmail] = useState<string>('');
+  const [createDesignation, setCreateDesignation] = useState<string>('');
+  const [createPrimaryRole, setCreatePrimaryRole] = useState<UserRole>('teacher');
+  const [createRoles, setCreateRoles] = useState<UserRole[]>(['teacher']);
+  const [createPassword, setCreatePassword] = useState<string>('123456');
+  const [showCreatePassword, setShowCreatePassword] = useState<boolean>(false);
+  const [createStatus, setCreateStatus] = useState<string>('active');
+  const [createPermissions, setCreatePermissions] = useState<string[]>([]);
+  const [sendSMSOnCreate, setSendSMSOnCreate] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (isOpen) {
+      const instPrefix = (institution.code || 'INST').toUpperCase();
+      setCreateType('teacher');
+      setCreateNameBn('');
+      setCreateNameEn('');
+      setCreateUsername(`${instPrefix}-TCH-${String(teachers.length + 1).padStart(3, '0')}`);
+      setCreateMobile('017');
+      setCreateEmail('');
+      setCreateDesignation('সহকারী শিক্ষক');
+      setCreatePrimaryRole('teacher');
+      setCreateRoles(['teacher']);
+      setCreatePassword('123456');
+      setShowCreatePassword(false);
+      setCreateStatus('active');
+      setCreatePermissions(ROLE_METAS.teacher.defaultPermissions);
+      setSendSMSOnCreate(true);
+    }
+  }, [isOpen, institution.code, teachers.length]);
+
+  if (!isOpen) return null;
+
+  const handleTypeChange = (type: 'teacher' | 'staff' | 'student' | 'system') => {
+    setCreateType(type);
+    const instPrefix = (institution.code || 'INST').toUpperCase();
+    if (type === 'teacher') {
+      setCreateUsername(`${instPrefix}-TCH-${String(teachers.length + 1).padStart(3, '0')}`);
+      setCreateDesignation('সহকারী শিক্ষক');
+      setCreatePrimaryRole('teacher');
+      setCreateRoles(['teacher']);
+      setCreatePermissions(ROLE_METAS.teacher.defaultPermissions);
+    } else if (type === 'staff') {
+      setCreateUsername(`${instPrefix}-EMP-${String(staffList.length + 1).padStart(3, '0')}`);
+      setCreateDesignation('অফিস সহকারী');
+      setCreatePrimaryRole('office_staff');
+      setCreateRoles(['office_staff']);
+      setCreatePermissions(ROLE_METAS.office_staff.defaultPermissions);
+    } else if (type === 'student') {
+      setCreateUsername(
+        `${instPrefix}-STD-${institution.current_session || new Date().getFullYear()}-${String(students.length + 1).padStart(3, '0')}`
+      );
+      setCreateDesignation(classes[0]?.name_bn ? `${classes[0].name_bn} শিক্ষার্থী` : 'নিয়মিত শিক্ষার্থী');
+      setCreatePrimaryRole('student');
+      setCreateRoles(['student']);
+      setCreatePermissions(ROLE_METAS.student.defaultPermissions);
+    } else {
+      setCreateUsername(`USR-${new Date().getFullYear()}-${String((customUsers?.length || 0) + 1).padStart(3, '0')}`);
+      const defaultSysRole = isSuperAdmin ? 'super_admin' : 'institution_admin';
+      setCreateDesignation(isSuperAdmin ? 'সিস্টেম সুপার অ্যাডমিন' : 'প্রতিষ্ঠান অ্যাডমিন');
+      setCreatePrimaryRole(defaultSysRole);
+      setCreateRoles([defaultSysRole]);
+      setCreatePermissions(ROLE_METAS[defaultSysRole]?.defaultPermissions || ROLE_METAS.institution_admin.defaultPermissions);
+    }
+  };
+
+  const handleSubmitManualUser = () => {
+    if (!createNameBn.trim()) {
+      showToast('অনুগ্রহ করে ব্যবহারকারীর নাম প্রদান করুন।', 'error');
+      return;
+    }
+    if (!createMobile.trim() || createMobile.length < 11) {
+      showToast('অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।', 'error');
+      return;
+    }
+
+    const username = createUsername.trim() || `USR-${Date.now().toString().slice(-4)}`;
+    const normalizedUsername = username.toLowerCase();
+    const isDuplicateUser =
+      teachers.some((t) => (t.teacher_id || '').toLowerCase() === normalizedUsername) ||
+      staffList.some((s) => (s.employee_id || s.id || '').toLowerCase() === normalizedUsername) ||
+      students.some((st) => (st.student_id || '').toLowerCase() === normalizedUsername) ||
+      (customUsers || []).some((cu) => (cu.username || '').toLowerCase() === normalizedUsername);
+
+    if (isDuplicateUser) {
+      showToast(`ইউজার আইডি '${username}' ইতিমধ্যে ব্যবহৃত হয়েছে। অনুগ্রহ করে ভিন্ন ইউজার আইডি দিন।`, 'error');
+      return;
+    }
+
+    const pass = createPassword.trim() || (createMobile ? createMobile.trim() : '123456');
+
+    if (createType === 'teacher') {
+      addTeacher({
+        teacher_id: username,
+        name_bn: createNameBn,
+        name_en: createNameEn || createNameBn,
+        mobile: createMobile,
+        email: createEmail,
+        designation: createDesignation || 'শিক্ষক',
+        role: createPrimaryRole,
+        roles: createRoles,
+        permissions: createPermissions,
+        status: createStatus as any,
+        qualification: isMadrasa ? 'দাওরায়ে হাদিস / স্নাতক' : 'স্নাতক / স্নাতকোত্তর',
+        joining_date: new Date().toISOString().split('T')[0],
+        assigned_classes: [classes[0]?.id || 'cls-01'],
+        assigned_subjects: [subjects?.[0]?.name_bn || (isMadrasa ? 'সহীহ কুরআন ও তাজবীদ' : 'বাংলা ও ইংরেজি')],
+      });
+    } else if (createType === 'staff') {
+      addStaff({
+        employee_id: username,
+        name_bn: createNameBn,
+        name_en: createNameEn || createNameBn,
+        mobile: createMobile,
+        email: createEmail,
+        designation: createDesignation || 'অফিস সহকারী',
+        role: createPrimaryRole,
+        roles: createRoles,
+        permissions: createPermissions,
+        status: createStatus as any,
+        department: 'সাধারণ প্রশাসন',
+        salary_amount: 15000,
+        joining_date: new Date().toISOString().split('T')[0],
+      });
+    } else if (createType === 'student') {
+      addStudent({
+        student_id: username,
+        name_bn: createNameBn,
+        name_en: createNameEn || createNameBn,
+        mobile: createMobile,
+        email: createEmail,
+        role: createPrimaryRole,
+        roles: createRoles,
+        permissions: createPermissions,
+        status: createStatus as any,
+        admission_no: `ADM-${Date.now().toString().slice(-4)}`,
+        roll_no: String(students.length + 1).padStart(2, '0'),
+        class_id: classes[0]?.id || 'cls-01',
+        session_id: institution.current_session || String(new Date().getFullYear()),
+      });
+    } else {
+      addCustomUser({
+        username,
+        name: createNameBn,
+        email: createEmail,
+        mobile: createMobile,
+        role: createPrimaryRole,
+        roles: createRoles,
+        permissions: createPermissions,
+        status: createStatus as any,
+        institution_id: isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id,
+      });
+    }
+
+    resetUserPassword(username, pass);
+
+    if (sendSMSOnCreate && createMobile) {
+      sendSMSNotification(
+        createMobile,
+        createNameBn,
+        'Credentials',
+        `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। ইউজার আইডি: ${username}, পাসওয়ার্ড: ${pass}`
+      );
+    }
+
+    showToast(`নতুন ব্যবহারকারী '${createNameBn}' সফলভাবে তৈরি হয়েছে। লগইন পাসওয়ার্ড: ${pass}`, 'success');
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95">
+        {/* Header */}
+        <div className="p-5 border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-indigo-800 to-indigo-900 text-white flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <UserPlus className="w-6 h-6 text-indigo-200" />
+            <div>
+              <h3 className="font-bold text-base">ম্যানুয়াল নতুন ইউজার একাউন্ট তৈরি</h3>
+              <p className="text-indigo-200 text-xs">প্রয়োজনীয় তথ্য, রোল ও পাসওয়ার্ড দিয়ে ইউজার রেজিস্ট্রেশন</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1 rounded-full text-white/80 hover:bg-white/10">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Form */}
+        <div className="p-6 overflow-y-auto space-y-4 text-xs text-slate-800 dark:text-slate-200 flex-1">
+          {/* User Category Selector */}
+          <div>
+            <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              ১. ব্যবহারকারীর ধরন / ক্যাটাগরি (User Type)
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                { id: 'teacher', label: 'শিক্ষক', icon: '📚' },
+                { id: 'staff', label: 'কর্মকর্তা / স্টাফ', icon: '🗂️' },
+                { id: 'student', label: 'শিক্ষার্থী', icon: '🎓' },
+                { id: 'system', label: 'সিস্টেম অ্যাডমিন', icon: '👑' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleTypeChange(t.id as any)}
+                  className={`p-2.5 rounded-xl border text-center transition-all ${
+                    createType === t.id
+                      ? 'bg-indigo-50 border-indigo-600 text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200 font-bold shadow-xs'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-base mb-0.5">{t.icon}</div>
+                  <div>{t.label}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Name Fields */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">পূর্ণ নাম (বাংলা) *</label>
+              <input
+                type="text"
+                value={createNameBn}
+                onChange={(e) => setCreateNameBn(e.target.value)}
+                placeholder="যেমন: মাওলানা হাফিজুর রহমান"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-medium outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">নাম (ইংরেজি - ঐচ্ছিক)</label>
+              <input
+                type="text"
+                value={createNameEn}
+                onChange={(e) => setCreateNameEn(e.target.value)}
+                placeholder="e.g. Maulana Hafizur Rahman"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          {/* Username ID & Mobile */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                লগইন ইউজার আইডি / ইউজারনেম *
+              </label>
+              <input
+                type="text"
+                value={createUsername}
+                onChange={(e) => setCreateUsername(e.target.value)}
+                placeholder="e.g. CDH-TCH-005"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono font-bold text-indigo-700 dark:text-indigo-400 outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">মোবাইল নম্বর (লগইন ও এসএমএস) *</label>
+              <input
+                type="text"
+                value={createMobile}
+                onChange={(e) => setCreateMobile(e.target.value)}
+                placeholder="01712345678"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          {/* Designation & Email */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">পদবি / পদমর্যাদা</label>
+              <input
+                type="text"
+                value={createDesignation}
+                onChange={(e) => setCreateDesignation(e.target.value)}
+                placeholder="যেমন: সিনিয়র শিক্ষক"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">ইমেইল (ঐচ্ছিক)</label>
+              <input
+                type="email"
+                value={createEmail}
+                onChange={(e) => setCreateEmail(e.target.value)}
+                placeholder={`user@${(institution.code || 'inst').toLowerCase()}.edu.bd`}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          {/* Password Setting */}
+          <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="font-bold text-slate-700 dark:text-slate-300">লগইন পাসওয়ার্ড নির্ধারণ</label>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatePassword(generateRandomPassword(8));
+                  setShowCreatePassword(true);
+                }}
+                className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+              >
+                র‍্যান্ডম পাসওয়ার্ড তৈরি
+              </button>
+            </div>
+            <div className="relative">
+              <input
+                type={showCreatePassword ? 'text' : 'password'}
+                value={createPassword}
+                onChange={(e) => setCreatePassword(e.target.value)}
+                placeholder="পাসওয়ার্ড লিখুন..."
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCreatePassword(!showCreatePassword)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+              >
+                {showCreatePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Roles Assignment */}
+          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <label className="block font-bold text-slate-700 dark:text-slate-300">
+              রোল নির্ধারণ (Primary & Secondary Roles)
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {Object.values(ROLE_METAS)
+                .filter((meta) => isSuperAdmin || meta.role !== 'super_admin')
+                .map((meta) => {
+                  const isChecked = createRoles.includes(meta.role);
+                  return (
+                    <label
+                      key={meta.role}
+                      className={`p-2 rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
+                        isChecked
+                          ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 font-bold text-indigo-900 dark:text-indigo-200'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setCreateRoles([...createRoles, meta.role]);
+                          } else if (createRoles.length > 1) {
+                            setCreateRoles(createRoles.filter((r) => r !== meta.role));
+                          }
+                        }}
+                        className="rounded text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="truncate">
+                        {meta.icon} {meta.labelBn}
+                      </span>
+                    </label>
+                  );
+                })}
+            </div>
+          </div>
+
+          {/* SMS Notification Checkbox */}
+          <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sendSMSOnCreate}
+              onChange={(e) => setSendSMSOnCreate(e.target.checked)}
+              className="rounded text-emerald-600 focus:ring-emerald-500"
+            />
+            <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
+              <Send className="w-3.5 h-3.5 text-emerald-600" />
+              <span>তৈরি শেষে ইউজারের মোবাইলে আইডি ও পাসওয়ার্ড এসএমএস করুন</span>
+            </div>
+          </label>
+        </div>
+
+        {/* Footer */}
+        <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            বাতিল
+          </button>
+          <button
+            type="button"
+            onClick={handleSubmitManualUser}
+            className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-md flex items-center gap-1.5"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>ইউজার একাউন্ট তৈরি করুন</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

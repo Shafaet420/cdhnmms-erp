@@ -1,0 +1,200 @@
+import { generateDocumentSerial, toBengaliDigits } from '../../../services/documentEngine';
+import { Institution, IssuedDocument } from '../../../types';
+import { DocTypeOption } from './documentOptions';
+
+export function buildTeacherDocumentPayload(params: {
+  selectedDocOption: DocTypeOption;
+  selectedTeacherId: string;
+  teachers: any[];
+  staffList: any[];
+  payrollRecords: any[];
+  institution: Institution;
+  customMemoNo: string;
+  userSignature: string;
+  controllerSignature: string;
+  viewingArchivedDoc: IssuedDocument | null;
+}) {
+  const {
+    selectedDocOption,
+    selectedTeacherId,
+    teachers,
+    staffList,
+    payrollRecords,
+    institution,
+    customMemoNo,
+    userSignature,
+    controllerSignature,
+    viewingArchivedDoc,
+  } = params;
+
+  const today = new Date();
+  const todayFormattedBn = `${toBengaliDigits(today.getDate())}/${toBengaliDigits(today.getMonth() + 1)}/${toBengaliDigits(today.getFullYear())}`;
+
+  const teacher = teachers.find((t) => t.id === selectedTeacherId);
+  const staff = staffList.find((s) => s.id === selectedTeacherId);
+  const person = teacher || staff || teachers[0] || staffList[0];
+
+  const personIds = [
+    person?.id,
+    (person as any)?.teacher_id,
+    (person as any)?.employee_id,
+  ].filter(Boolean);
+
+  const matchingPayroll = (payrollRecords || [])
+    .filter(
+      (p) =>
+        personIds.includes(p.person_id) ||
+        (person?.name_bn && p.person_name === person.name_bn)
+    )
+    .slice()
+    .sort((a, b) => {
+      const tA = new Date(a.payment_date || (a as any).created_at || a.month || 0).getTime() || 0;
+      const tB = new Date(b.payment_date || (b as any).created_at || b.month || 0).getTime() || 0;
+      return tB - tA;
+    })[0];
+
+  const rawBaseSalary = Number((person as any)?.salary_amount ?? (person as any)?.salary ?? 0) || 0;
+  const basicSalary = matchingPayroll ? Number(matchingPayroll.basic_salary ?? 0) : rawBaseSalary;
+  const housingAllowance = matchingPayroll
+    ? Number(matchingPayroll.housing_allowance ?? 0)
+    : rawBaseSalary > 0
+    ? Math.round(rawBaseSalary * 0.1)
+    : 0;
+  const medicalAllowance = matchingPayroll
+    ? Number(matchingPayroll.medical_allowance ?? 0)
+    : rawBaseSalary > 0
+    ? 1000
+    : 0;
+  const specialBonus = matchingPayroll ? Number(matchingPayroll.special_bonus ?? 0) : 0;
+  const providentFund = matchingPayroll
+    ? Number(matchingPayroll.provident_fund ?? 0)
+    : rawBaseSalary > 0
+    ? Math.min(1000, Math.round(rawBaseSalary * 0.1))
+    : 0;
+  const attendanceDeduction = matchingPayroll ? Number(matchingPayroll.attendance_deduction ?? 0) : 0;
+  const advanceDeduction = matchingPayroll ? Number(matchingPayroll.advance_deduction ?? 0) : 0;
+  const grossSalary = basicSalary + housingAllowance + medicalAllowance + specialBonus;
+  const netSalary = matchingPayroll
+    ? Number(matchingPayroll.net_salary ?? Math.max(0, grossSalary - providentFund - attendanceDeduction - advanceDeduction))
+    : Math.max(0, grossSalary - providentFund - attendanceDeduction - advanceDeduction);
+
+  const currentMonthBn = new Date().toLocaleDateString('bn-BD', { month: 'long', year: 'numeric' });
+  const payrollMonth = matchingPayroll?.month || currentMonthBn;
+  const payrollPaymentMethod = matchingPayroll?.payment_method || 'ব্যাংক ট্রান্সফার / ক্যাশ';
+
+  const serial =
+    customMemoNo ||
+    (selectedDocOption.id === 'salary-payslip' && matchingPayroll?.payslip_no) ||
+    generateDocumentSerial(
+      selectedDocOption.name_en,
+      (person as any)?.teacher_id || (person as any)?.employee_id || 'TCH'
+    );
+  const qrToken = `VERIFY-TCH-${person?.id || '01'}-${institution.eiin || institution.code || 'INST'}`;
+
+  const baseTeacherData = {
+    institution_name: institution.name_bn,
+    institution_name_bn: institution.name_bn,
+    institution_name_en: institution.name_en,
+    institution_address: institution.address_bn || institution.address,
+    institution_phone: institution.phone,
+    institution_email: institution.email,
+    institution_eiin: institution.eiin || institution.eiin_or_reg_no || institution.code || 'N/A',
+    institution_logo: institution.logo_url,
+
+    name_bn: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
+    name_en: person?.name_en || 'Principal / Head Teacher',
+    person_name: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
+    person_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    teacher_name_bn: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
+    teacher_name_en: person?.name_en || 'Principal / Head Teacher',
+    teacher_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    designation: person?.designation || 'সিনিয়র শিক্ষক ও বিভাগীয় প্রধান',
+    department: person?.department || 'একাডেমিক বিভাগ',
+    joining_date: (person as any)?.joining_date ? toBengaliDigits((person as any).joining_date) : '-',
+    salary_amount: `${toBengaliDigits(netSalary || basicSalary)}/-`,
+    basic_salary: basicSalary,
+    housing_allowance: housingAllowance,
+    medical_allowance: medicalAllowance,
+    special_bonus: specialBonus,
+    provident_fund: providentFund,
+    attendance_deduction: attendanceDeduction,
+    advance_deduction: advanceDeduction,
+    gross_salary: grossSalary,
+    total_salary: grossSalary,
+    net_salary: netSalary,
+    payslip_no: matchingPayroll?.payslip_no || serial,
+    payment_method: payrollPaymentMethod,
+    experience_years: `${toBengaliDigits(
+      (person as any)?.experience_years ??
+        ((person as any)?.joining_date
+          ? Math.max(1, new Date().getFullYear() - new Date((person as any).joining_date).getFullYear())
+          : 1)
+    )} বছর`,
+    mobile: person?.mobile || institution.phone || '',
+    blood_group: (person as any)?.blood_group || '-',
+    photo_url: (person as any)?.photo_url || '',
+
+    recipient_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    recipient_name: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
+    student_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    student_name_bn: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
+    class_name: person?.department || 'অনুষদ',
+    roll_no: '',
+    session: institution.current_session || toBengaliDigits(new Date().getFullYear()),
+    father_name: (person as any)?.father_name || '',
+    mother_name: (person as any)?.mother_name || '',
+    guardian_mobile: person?.mobile || institution.phone || '',
+    exam_name: '',
+    final_gpa: '',
+    final_grade: '',
+    position: '',
+    invoice_number: '',
+    paid_amount: '',
+    month: payrollMonth,
+
+    meta_payload: {
+      basic_salary: basicSalary,
+      housing_allowance: housingAllowance,
+      medical_allowance: medicalAllowance,
+      special_bonus: specialBonus,
+      provident_fund: providentFund,
+      attendance_deduction: attendanceDeduction,
+      advance_deduction: advanceDeduction,
+      gross_salary: grossSalary,
+      total_salary: grossSalary,
+      net_salary: netSalary,
+      month: payrollMonth,
+      payment_method: payrollPaymentMethod,
+      voucher_no: matchingPayroll?.voucher_no || matchingPayroll?.payslip_no || serial,
+      designation: person?.designation || 'সিনিয়র শিক্ষক',
+      department: person?.department || 'একাডেমিক বিভাগ',
+      joining_date: (person as any)?.joining_date ? toBengaliDigits((person as any).joining_date) : '-',
+      father_name: (person as any)?.father_name || '',
+      mother_name: (person as any)?.mother_name || '',
+    },
+
+    serial_no: serial,
+    qr_token: qrToken,
+    issue_date: todayFormattedBn,
+    user_signature: userSignature,
+    controller_signature: controllerSignature,
+  };
+
+  if (viewingArchivedDoc) {
+    return {
+      ...baseTeacherData,
+      ...(viewingArchivedDoc.meta_payload || {}),
+      meta_payload: {
+        ...baseTeacherData.meta_payload,
+        ...(viewingArchivedDoc.meta_payload || {}),
+      },
+      serial_no: customMemoNo || viewingArchivedDoc.serial_no || baseTeacherData.serial_no,
+      issue_date: viewingArchivedDoc.issue_date || baseTeacherData.issue_date,
+      qr_token: viewingArchivedDoc.qr_token || baseTeacherData.qr_token,
+      user_signature: userSignature,
+      controller_signature: controllerSignature,
+    };
+  }
+
+  return baseTeacherData;
+}

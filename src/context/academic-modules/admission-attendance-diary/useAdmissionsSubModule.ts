@@ -1,0 +1,538 @@
+import React, { useState, useEffect } from 'react';
+import {
+  AdmissionApplication,
+  Student,
+  Guardian,
+  AcademicClass,
+  Institution,
+  WorkflowState,
+  OfflineSyncQueueItem,
+} from '../../../types';
+import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
+import { initialAdmissions } from '../../../mock/initialData';
+import { normalizeBdMobile, normalizeDigitsOnly } from '../../../utils/numberValidation';
+import {
+  sanitizeAdmissionsForStorage,
+  buildApprovedStudentAndGuardian,
+  buildAdmissionIdCard,
+} from './admissionHelpers';
+
+interface UseAdmissionsSubModuleParams {
+  currentInstId: string;
+  institution: Institution;
+  isMadrasa: boolean;
+  isOnline?: boolean;
+  students: Student[];
+  setStudents: React.Dispatch<React.SetStateAction<Student[]>>;
+  guardians: Guardian[];
+  setGuardians: React.Dispatch<React.SetStateAction<Guardian[]>>;
+  classes: AcademicClass[];
+  checkTenantAccess: (targetInstId?: string, actionName?: string) => boolean;
+  showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
+  sendSMSNotification: (mobile: string, recipientName: string, category: any, msg: string) => void;
+  addPortalNotification: (notif: any) => void;
+  resetUserPassword: (userId: string, newPass: string) => void;
+  issueDocument: (doc: any) => void;
+  collectFeePayment: (invoice: any) => any;
+  setOfflineSyncQueue: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
+}
+
+export function useAdmissionsSubModule({
+  currentInstId,
+  institution,
+  isMadrasa,
+  isOnline,
+  students,
+  setStudents,
+  guardians,
+  setGuardians,
+  classes,
+  checkTenantAccess,
+  showToast,
+  addAuditLog,
+  sendSMSNotification,
+  addPortalNotification,
+  resetUserPassword,
+  issueDocument,
+  collectFeePayment,
+  setOfflineSyncQueue,
+}: UseAdmissionsSubModuleParams) {
+  const [admissions, setAdmissions] = useState<AdmissionApplication[]>(() => {
+    const saved = safeStorage.getJSON<AdmissionApplication[]>('cdhnms_admissions', []);
+    if (Array.isArray(saved) && saved.length > 0) {
+      const sanitized = saved.map((a) =>
+        a.class_id === 'cls-cdt-6' ? { ...a, class_id: 'cls-cdt-01' } : a
+      );
+      const savedInsts = new Set(sanitized.map((a) => a.institution_id || 'inst-001'));
+      const missing = initialAdmissions.filter(
+        (a) => !savedInsts.has(a.institution_id || 'inst-001')
+      );
+      return [...sanitized, ...missing];
+    }
+    return initialAdmissions;
+  });
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_admissions', JSON.stringify(sanitizeAdmissionsForStorage(admissions)));
+  }, [admissions]);
+
+  const submitAdmission = async (
+    data: Omit<AdmissionApplication, 'id' | 'application_no' | 'submitted_at' | 'workflow_status'>
+  ): Promise<AdmissionApplication | null> => {
+    const targetInst = data.institution_id || currentInstId || 'inst-001';
+    const tenantAdms = admissions.filter((a) => (a.institution_id || 'inst-001') === targetInst);
+    const maxAdmSeq = tenantAdms.reduce((max, a) => {
+      const match = String(a.application_no || '').match(/(\d+)$/);
+      const num = match ? parseInt(match[1], 10) : 0;
+      return num > max ? num : max;
+    }, tenantAdms.length + 100);
+    const nextNum = maxAdmSeq + 1;
+    const year = new Date().getFullYear();
+    const instPrefix = institution?.code?.split('-')[0] || 'ADM';
+    const application_no = `${instPrefix}-ADM-${year}-${nextNum}`;
+    const normalizedMobile = normalizeBdMobile(data.guardian_mobile) || String(data.guardian_mobile || '').trim();
+    const normalizedBrn = data.birth_reg_no ? normalizeDigitsOnly(data.birth_reg_no) : '';
+    const normalizedFatherNid = data.father_nid ? normalizeDigitsOnly(data.father_nid) : '';
+    const normalizedMotherNid = data.mother_nid ? normalizeDigitsOnly(data.mother_nid) : '';
+
+    const newApp: AdmissionApplication = {
+      ...data,
+      guardian_mobile: normalizedMobile,
+      birth_reg_no: normalizedBrn,
+      father_nid: normalizedFatherNid,
+      mother_nid: normalizedMotherNid,
+      session_id: data.session_id || institution?.current_session || String(year),
+      id: `adm-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+      institution_id: targetInst,
+      application_no,
+      workflow_status: 'Submitted',
+      submitted_at: new Date().toISOString(),
+    };
+
+    const online = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    let savedApp: AdmissionApplication = newApp;
+    let syncedToServer = false;
+
+    if (online) {
+      try {
+        const res = await fetchWithAuthRetry(
+          '/api/admissions',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(newApp),
+          },
+          newApp.institution_id || currentInstId
+        );
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.data) {
+            savedApp = {
+              ...newApp,
+              id: String(json.data.id || json.data.metaPayload?.id || newApp.id),
+              application_no:
+                json.data.application_no ||
+                json.data.applicationNo ||
+                json.data.metaPayload?.application_no ||
+                newApp.application_no,
+            };
+          }
+          syncedToServer = true;
+        } else if (res.status >= 400 && res.status < 500) {
+          const errJson = await res.json().catch(() => null);
+          showToast(
+            errJson?.error || 'আবেদন দাখিল করা যায়নি। অনুগ্রহ করে তথ্য যাচাই করুন।',
+            'error'
+          );
+          return null;
+        }
+      } catch (err) {
+        console.warn('Server admission submission failed, queueing offline fallback:', err);
+      }
+    }
+
+    if (!syncedToServer) {
+      setOfflineSyncQueue((prev) => [
+        {
+          id: `q-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+          entity_type: 'admission',
+          action: 'CREATE',
+          summary_bn: `ভর্তি আবেদন: ${savedApp.applicant_name_bn} (${savedApp.application_no})`,
+          payload: savedApp,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+        ...prev,
+      ]);
+    }
+
+    setAdmissions((prev) => [savedApp, ...prev]);
+
+    addAuditLog(
+      'CREATE',
+      'ADMISSION',
+      savedApp.application_no,
+      `ভর্তি আবেদন দাখিল হয়েছে: ${savedApp.applicant_name_bn}`
+    );
+
+    sendSMSNotification(
+      savedApp.guardian_mobile,
+      savedApp.applicant_name_bn,
+      'Admission',
+      `মুহতারাম অভিভাবক, আপনার সন্তান ${savedApp.applicant_name_bn} এর ভর্তি আবেদন (নং ${savedApp.application_no}) সফলভাবে গৃহীত হয়েছে। ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}।`
+    );
+    showToast(
+      syncedToServer
+        ? `ভর্তি আবেদন সার্ভারে সফলভাবে দাখিল হয়েছে (আবেদন নং: ${savedApp.application_no})`
+        : `অফলাইন মোডে ভর্তি আবেদন সংরক্ষিত হয়েছে (আবেদন নং: ${savedApp.application_no})। ইন্টারনেট পেলে সিঙ্ক হবে।`,
+      syncedToServer ? 'success' : 'info'
+    );
+    return savedApp;
+  };
+
+  const updateAdmissionWorkflow = async (
+    id: string,
+    status: WorkflowState,
+    reviewNotes?: string,
+    options?: {
+      uploaded_documents?: { name: string; url: string }[];
+      official_admission_fee?: number;
+      admission_payment_status?: 'Paid' | 'Unpaid';
+    }
+  ): Promise<AdmissionApplication | undefined> => {
+    const target = admissions.find((a) => a.id === id);
+    if (!target) return undefined;
+    if (!checkTenantAccess(target.institution_id, 'ভর্তি অনুমোদন')) return undefined;
+    if (status === 'Approved' && target.workflow_status === 'Approved') {
+      showToast('এই ভর্তি আবেদনটি ইতিমধ্যে অনুমোদিত হয়েছে।', 'info');
+      return target;
+    }
+
+    const online = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const mergedDocs = options?.uploaded_documents ?? target.uploaded_documents ?? [];
+    const resolvedAppInst = target.institution_id || currentInstId || institution.id || 'inst-001';
+    const classObj = classes.find((c) => c.id === target.class_id);
+
+    const rawAdmissionFee =
+      options?.official_admission_fee ??
+      target.official_admission_fee ??
+      classObj?.admission_fee ??
+      target.application_fee ??
+      1500;
+    const parsedFee = Number(rawAdmissionFee);
+    const resolvedAdmissionFee = Number.isFinite(parsedFee) ? Math.max(0, parsedFee) : 1500;
+    const resolvedPaymentStatus: 'Paid' | 'Unpaid' =
+      options?.admission_payment_status ??
+      (target.payment_status === 'Paid' ? 'Paid' : 'Unpaid');
+
+    const approvedByLabel =
+      status === 'Approved'
+        ? isMadrasa
+          ? 'মুহতামিম / অধ্যক্ষ'
+          : 'অধ্যক্ষ / প্রধান শিক্ষক'
+        : target.approved_by;
+    const verifiedByLabel = status === 'Verified' ? 'ভর্তি কর্মকর্তা' : target.verified_by;
+
+    let admissionInvoiceNo = target.admission_invoice_no;
+    let newlyCreatedStudent: Student | null = null;
+    let newlyCreatedGuardian: Guardian | null = null;
+    let guardianUsername = '';
+    let newGuardianId = '';
+    let nextStdNumForId = 1;
+
+    if (status === 'Approved' && target.workflow_status !== 'Approved') {
+      const built = buildApprovedStudentAndGuardian({
+        app: target,
+        resolvedAppInst,
+        institution,
+        students,
+        guardians,
+        classObj,
+      });
+      newlyCreatedGuardian = built.newlyCreatedGuardian;
+      newGuardianId = built.newGuardianId;
+      guardianUsername = built.guardianUsername;
+      nextStdNumForId = built.nextStdNumForId;
+      let finalStd = built.newStd;
+      let atomicApprovedOnServer = false;
+
+      if (online) {
+        try {
+          const isPaidOnApproval = resolvedPaymentStatus === 'Paid' || resolvedAdmissionFee === 0;
+          const approveRes = await fetchWithAuthRetry(
+            `/api/admissions/${encodeURIComponent(id)}/approve`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                class_id: target.class_id,
+                section_id: finalStd.section_id || 'ক',
+                review_notes: reviewNotes ?? target.review_notes,
+                uploaded_documents: mergedDocs,
+                admission_fee_amount: resolvedAdmissionFee,
+                paid_amount: isPaidOnApproval ? resolvedAdmissionFee : 0,
+              }),
+            },
+            resolvedAppInst
+          );
+          if (approveRes.ok) {
+            const approveJson = await approveRes.json();
+            const srvStd = approveJson?.data?.student;
+            const srvAdm = approveJson?.data?.admission;
+            const srvInv = approveJson?.data?.invoice;
+            if (srvStd) {
+              finalStd = {
+                ...finalStd,
+                id: String(srvStd.id || srvStd.metaPayload?.id || finalStd.id),
+                student_id: srvStd.student_id || srvStd.studentId || finalStd.student_id,
+                roll_no: srvStd.roll_no || srvStd.metaPayload?.roll_no || finalStd.roll_no,
+                qr_token: srvStd.qr_token || srvStd.metaPayload?.qr_token || finalStd.qr_token,
+              };
+            }
+            if (srvInv?.invoice_no || srvAdm?.admission_invoice_no) {
+              admissionInvoiceNo = srvInv?.invoice_no || srvAdm?.admission_invoice_no;
+            }
+            atomicApprovedOnServer = true;
+          } else if (approveRes.status >= 400 && approveRes.status < 500) {
+            const errJson = await approveRes.json().catch(() => null);
+            showToast(errJson?.error || 'ভর্তি চূড়ান্ত অনুমোদন সম্পন্ন করা যায়নি।', 'error');
+            return undefined;
+          }
+        } catch (err) {
+          console.warn('Atomic server admission approval fallback to offline queue:', err);
+        }
+      }
+
+      if (!atomicApprovedOnServer) {
+        setOfflineSyncQueue((prev) => [
+          {
+            id: `q-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+            entity_type: 'student',
+            action: 'CREATE',
+            summary_bn: `ভর্তি অনুমোদিত শিক্ষার্থী: ${finalStd.name_bn} (${finalStd.student_id})`,
+            payload: { ...finalStd, _auto_roll: true },
+            created_at: new Date().toISOString(),
+            synced: false,
+            retry_count: 0,
+          },
+          ...prev,
+        ]);
+      }
+
+      newlyCreatedStudent = finalStd;
+
+      // Sync Finance state & auto-documents locally (invoice_no is idempotent on server)
+      const app = target;
+      const year = new Date().getFullYear();
+      const activeSession = app.session_id || institution.current_session || String(year);
+
+      if (newlyCreatedGuardian) {
+        setGuardians((g) => [newlyCreatedGuardian!, ...g]);
+        addAuditLog(
+          'CREATE',
+          'USER_MANAGEMENT',
+          newGuardianId,
+          `স্বয়ংক্রিয় অভিভাবক ইউজার একাউন্ট সক্রিয় করা হয়েছে (ইউজারনেম: ${guardianUsername}, পাসওয়ার্ড গোপন)।`
+        );
+      }
+
+      setStudents((s) => {
+        const deduped = s.filter((st) => st.id !== finalStd.id && st.student_id !== finalStd.student_id);
+        const next = [finalStd, ...deduped];
+        safeStorage.setItem(
+          'cdhnms_students',
+          JSON.stringify(
+            next.map((st) =>
+              st.photo_url && st.photo_url.startsWith('data:') && st.photo_url.length > 200000
+                ? { ...st, photo_url: '' }
+                : st
+            )
+          )
+        );
+        return next;
+      });
+
+      try {
+        const isPaidOnApproval = resolvedPaymentStatus === 'Paid' || resolvedAdmissionFee === 0;
+        const createdInvoice = collectFeePayment({
+          id: `inv-adm-${finalStd.student_id}`,
+          institution_id: resolvedAppInst,
+          invoice_no: admissionInvoiceNo || `ADM-INV-${finalStd.student_id}`,
+          student_id: finalStd.student_id,
+          student_name: finalStd.name_bn,
+          class_id: finalStd.class_id,
+          total_amount: resolvedAdmissionFee,
+          paid_amount: isPaidOnApproval ? resolvedAdmissionFee : 0,
+          due_amount: isPaidOnApproval ? 0 : resolvedAdmissionFee,
+          status: isPaidOnApproval ? 'Paid' : 'Unpaid',
+          month: `ভর্তি ফি ${activeSession}`,
+          year: Number(activeSession) || year,
+          payment_method: isPaidOnApproval ? 'অনলাইন / ক্যাশ' : 'বকেয়া (ফি লেজার)',
+          payment_date: new Date().toISOString().split('T')[0],
+          collected_by: isPaidOnApproval ? 'ভর্তি শাখা' : 'বকেয়া লেজার (ভর্তি শাখা)',
+          items: [{ head_id: 'ft-adm', head_name: 'ভর্তি ফি', amount: resolvedAdmissionFee }],
+          qr_token: `QR-REC-ADM-${finalStd.student_id}-VERIFIED`,
+          _skipServerSync: atomicApprovedOnServer,
+        });
+        admissionInvoiceNo = createdInvoice?.invoice_no || admissionInvoiceNo || `ADM-INV-${finalStd.student_id}`;
+      } catch (err) {
+        console.warn('Finance collectFeePayment during admission failed:', err);
+      }
+
+      // Redacted audit log — NEVER store plaintext password in audit trails
+      addAuditLog(
+        'CREATE',
+        'USER_MANAGEMENT',
+        finalStd.id,
+        `স্বয়ংক্রিয় শিক্ষার্থী পোর্টাল একাউন্ট সক্রিয়: ${finalStd.student_id} (ডিফল্ট পাসওয়ার্ড নিরাপদভাবে হ্যাশকৃত ও গোপন)`
+      );
+
+      const newIdCard = buildAdmissionIdCard({
+        finalStd,
+        app,
+        resolvedAppInst,
+        institution,
+        classes,
+        classObj,
+        nextStdNumForId,
+      });
+      issueDocument(newIdCard as any);
+
+      // Sync client-side credential store only when offline (server already hashed it atomically when online)
+      const defaultPassword = (app.guardian_mobile || finalStd.mobile || '123456').trim();
+      if (!atomicApprovedOnServer) {
+        resetUserPassword(finalStd.student_id, defaultPassword);
+        resetUserPassword(finalStd.id, defaultPassword);
+        if (newlyCreatedGuardian) {
+          resetUserPassword(guardianUsername, defaultPassword);
+          resetUserPassword(newGuardianId, defaultPassword);
+        }
+      }
+
+      sendSMSNotification(
+        app.guardian_mobile,
+        app.applicant_name_bn,
+        'Admission',
+        `মুবারকবাদ! ${app.applicant_name_bn}-এর ভর্তি নিশ্চিত হয়েছে। লগইন ইউজার আইডি: ${finalStd.student_id}। অভিভাবকের নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করে প্রথমবারেই পাসওয়ার্ড পরিবর্তন করুন। ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}।`
+      );
+
+      addPortalNotification({
+        target_portal: 'admin',
+        title: 'ভর্তি নিশ্চিতকরণ ও নিরাপদ অ্যাকাউন্ট সক্রিয়',
+        message: `শিক্ষার্থী ${app.applicant_name_bn} (আইডি: ${finalStd.student_id}, রোল: ${finalStd.roll_no})-এর ভর্তি অ্যাটমিকভাবে নিশ্চিত হয়েছে। অভিভাবকের নিবন্ধিত মোবাইলে কনফার্মেশন পাঠানো হয়েছে।`,
+        type: 'system',
+      });
+
+      const updatedApp: AdmissionApplication = {
+        ...target,
+        workflow_status: 'Approved',
+        review_notes: reviewNotes ?? target.review_notes,
+        uploaded_documents: mergedDocs,
+        official_admission_fee: resolvedAdmissionFee,
+        payment_status: resolvedPaymentStatus,
+        admission_invoice_no: admissionInvoiceNo,
+        approved_by: approvedByLabel,
+        verified_by: verifiedByLabel,
+      };
+
+      setAdmissions((prev) => prev.map((a) => (a.id === id ? updatedApp : a)));
+
+      addAuditLog(
+        'APPROVE',
+        'ADMISSION_WORKFLOW',
+        target.application_no,
+        `ভর্তি চূড়ান্ত অনুমোদন সম্পন্ন: ${target.applicant_name_bn} → আইডি ${finalStd.student_id}, রোল ${finalStd.roll_no}`
+      );
+
+      showToast(`ভর্তি চূড়ান্তভাবে অনুমোদিত হয়েছে (আইডি: ${finalStd.student_id}, রোল: ${finalStd.roll_no})`, 'success');
+      return updatedApp;
+    }
+
+    const updatedAdmPayload = {
+      id,
+      institution_id: resolvedAppInst,
+      status,
+      workflow_status: status,
+      review_notes: reviewNotes ?? target.review_notes,
+      uploaded_documents: mergedDocs,
+      official_admission_fee: options?.official_admission_fee ?? target.official_admission_fee,
+      payment_status: target.payment_status,
+      admission_invoice_no: admissionInvoiceNo,
+      approved_by: approvedByLabel,
+      verified_by: verifiedByLabel,
+    };
+
+    let admSynced = false;
+    if (online) {
+      try {
+        const res = await fetchWithAuthRetry(
+          `/api/admissions/${encodeURIComponent(id)}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(updatedAdmPayload),
+          },
+          resolvedAppInst
+        );
+        if (res.ok) {
+          admSynced = true;
+        } else if (res.status >= 400 && res.status < 500) {
+          const errJson = await res.json().catch(() => null);
+          showToast(errJson?.error || 'ভর্তি স্ট্যাটাস পরিবর্তন অনুমোদিত হয়নি।', 'error');
+          return undefined;
+        }
+      } catch (err) {
+        console.warn('API sync fallback on updateAdmissionWorkflow:', err);
+      }
+    }
+
+    if (!admSynced) {
+      setOfflineSyncQueue((prev) => [
+        {
+          id: `q-adm-upd-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          entity_type: 'admission',
+          action: 'UPDATE',
+          summary_bn: `ভর্তি স্ট্যাটাস (${status}): ${target.applicant_name_bn} (${target.application_no})`,
+          payload: updatedAdmPayload,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+        ...prev,
+      ]);
+    }
+
+    const updatedApp: AdmissionApplication = {
+      ...target,
+      workflow_status: status,
+      review_notes: reviewNotes ?? target.review_notes,
+      uploaded_documents: mergedDocs,
+      official_admission_fee: options?.official_admission_fee ?? target.official_admission_fee,
+      payment_status: target.payment_status,
+      admission_invoice_no: admissionInvoiceNo,
+      approved_by: approvedByLabel,
+      verified_by: verifiedByLabel,
+    };
+
+    setAdmissions((prev) => prev.map((app) => (app.id === id ? updatedApp : app)));
+
+    addAuditLog(
+      status === 'Rejected' ? 'REJECT' : 'UPDATE',
+      'ADMISSION_WORKFLOW',
+      target.application_no,
+      `ভর্তি আবেদনের অবস্থা পরিবর্তন: ${target.workflow_status} → ${status}`
+    );
+
+    showToast(`আবেদনের স্ট্যাটাস পরিবর্তিত হয়েছে: ${status}`, 'info');
+    return updatedApp;
+  };
+
+  return {
+    admissions,
+    setAdmissions,
+    submitAdmission,
+    updateAdmissionWorkflow,
+  };
+}

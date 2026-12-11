@@ -1,0 +1,1317 @@
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { safeStorage, fetchSettingsBundle, fetchWithAuthRetry, invalidateSettingsBundleCache } from '../../utils/safeStorage';
+import {
+  Institution,
+  UserRole,
+  IssuedDocument,
+  AuditLog,
+  WebsiteConfig,
+  OfflineSyncQueueItem,
+  RecycleBinItem,
+  InstitutionSecuritySettings,
+  DatabaseSnapshot,
+} from '../../types';
+import {
+  initialStudents,
+  initialTeachers,
+  initialStaff,
+  initialClasses,
+  initialDepartments,
+  initialSubjects,
+  initialRoutines,
+  initialAdmissions,
+  initialExams,
+  initialMarks,
+  initialSeatingPlans,
+  initialNotices,
+  initialTransactions,
+  initialInvoices,
+  initialFeeStructures,
+  initialPayrollRecords,
+  initialIssuedDocuments,
+  initialAuditLogs,
+  initialWebsiteConfig,
+  initialRecycleBin,
+  initialGuardians,
+  initialDailyDiaries,
+  initialStudentPerformances,
+  initialSecuritySettings,
+} from '../../mock/initialData';
+import {
+  getDeviceFingerprint,
+  getSimulatedClientIP,
+  calculateAuditLogHashChain,
+  verifyAuditLogChain,
+  createDatabaseSnapshotPackage,
+  verifySnapshotPackage,
+  DEFAULT_INSTITUTION_HMAC_SALT,
+} from '../../utils/securityCrypto';
+import { AddAuditLogFn } from './types';
+import { hasDeleteAuthority } from '../../utils/deletePermissions';
+
+interface UseAuditRecoveryModuleParams {
+  activeInstitutionId: string;
+  institution: Institution;
+  setInstitution: React.Dispatch<React.SetStateAction<Institution>>;
+  currentUserDetails: any;
+  currentUserRole: UserRole;
+  currentUserRoles?: UserRole[];
+  isSuperAdminUser: boolean;
+  securitySettings: InstitutionSecuritySettings;
+  setSecuritySettings: React.Dispatch<React.SetStateAction<InstitutionSecuritySettings>>;
+  showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  onRestoreWebsiteConfig?: (targetInstId: string, config: WebsiteConfig) => void;
+}
+
+export const useAuditRecoveryModule = ({
+  activeInstitutionId,
+  institution,
+  setInstitution,
+  currentUserDetails,
+  currentUserRole,
+  currentUserRoles,
+  isSuperAdminUser,
+  securitySettings,
+  setSecuritySettings,
+  showToast,
+  onRestoreWebsiteConfig,
+}: UseAuditRecoveryModuleParams) => {
+  // Offline and PWA states
+  const [isOnlineState, setIsOnlineState] = useState<boolean>(() => {
+    return typeof navigator !== 'undefined' ? navigator.onLine : true;
+  });
+  const [isSimulatedOffline, setIsSimulatedOffline] = useState<boolean>(false);
+  const isSimulatedOfflineRef = useRef<boolean>(false);
+  isSimulatedOfflineRef.current = isSimulatedOffline;
+  const isOnline = isOnlineState && !isSimulatedOffline;
+
+  const [offlineSyncQueue, setOfflineSyncQueue] = useState<OfflineSyncQueueItem[]>(() => {
+    return safeStorage.getJSON('cdhnms_offline_queue', []);
+  });
+  const offlineSyncQueueRef = useRef<OfflineSyncQueueItem[]>(offlineSyncQueue);
+  offlineSyncQueueRef.current = offlineSyncQueue;
+  const isSyncingRef = useRef<boolean>(false);
+
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>(() => {
+    return safeStorage.getItem('cdhnms_last_synced') || new Date().toLocaleTimeString('bn-BD');
+  });
+
+  const [deferredPWAInstallPrompt, setDeferredPWAInstallPrompt] = useState<any>(null);
+  const [isPWAInstallable, setIsPWAInstallable] = useState<boolean>(false);
+  const [, setIsPWAInstalled] = useState<boolean>(false);
+
+  const [allIssuedDocuments, setAllIssuedDocuments] = useState<IssuedDocument[]>(() => {
+    return safeStorage.getJSON('cdhnms_docs', initialIssuedDocuments);
+  });
+
+  const issuedDocuments: IssuedDocument[] = useMemo(() => {
+    const currentId = activeInstitutionId || institution.id || 'inst-001';
+    return allIssuedDocuments.filter((d) => (d.institution_id || 'inst-001') === currentId);
+  }, [allIssuedDocuments, activeInstitutionId, institution.id]);
+
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
+    return safeStorage.getJSON('cdhnms_audit', initialAuditLogs);
+  });
+  const auditLogsRef = useRef<AuditLog[]>(auditLogs);
+  auditLogsRef.current = auditLogs;
+
+  const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>(() => {
+    return safeStorage.getJSON('cdhnms_recycle_bin', initialRecycleBin);
+  });
+
+  const [databaseSnapshots, setDatabaseSnapshots] = useState<DatabaseSnapshot[]>(() => {
+    return safeStorage.getJSON('cdhnms_db_snapshots', []);
+  });
+
+  useEffect(() => {
+    safeStorage.setJSON('cdhnms_recycle_bin', recycleBin);
+  }, [recycleBin]);
+
+  useEffect(() => {
+    safeStorage.setJSON('cdhnms_db_snapshots', databaseSnapshots);
+  }, [databaseSnapshots]);
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_docs', JSON.stringify(allIssuedDocuments));
+  }, [allIssuedDocuments]);
+
+  useEffect(() => {
+    const logsToPersist = auditLogs.slice(0, 25);
+    safeStorage.setItem('cdhnms_audit', JSON.stringify(logsToPersist));
+  }, [auditLogs]);
+
+  // Hydrate security settings and cloud snapshots from server bundle on tenant switch / load
+  useEffect(() => {
+    const instId = activeInstitutionId || institution.id || 'inst-001';
+    let isMounted = true;
+
+    setSecuritySettings((prev) => {
+      if (prev.institution_id === instId) return prev;
+      const savedTenantSec = safeStorage.getJSON<InstitutionSecuritySettings | null>(
+        `cdhnms_security_settings_${instId}`,
+        null
+      );
+      return savedTenantSec
+        ? { ...initialSecuritySettings, ...savedTenantSec, institution_id: instId }
+        : { ...initialSecuritySettings, institution_id: instId };
+    });
+
+    const isAuthenticatedUser = Boolean(currentUserDetails?.id || isSuperAdminUser);
+    fetchSettingsBundle(instId, isAuthenticatedUser)
+      .then((json) => {
+        if (!isMounted || !json?.success || !json?.data) return;
+        const bundle = json.data;
+        const isStaffBundle = json.isAuthorizedStaff === true;
+
+        if (bundle.securitySettings && typeof bundle.securitySettings === 'object') {
+          setSecuritySettings((prev) => {
+            const savedTenantSec = safeStorage.getJSON<Partial<InstitutionSecuritySettings>>(
+              `cdhnms_security_settings_${instId}`,
+              {}
+            );
+            const sameTenantPrev = prev.institution_id === instId ? prev : undefined;
+            // If bundle is public/unauthenticated, do NOT overwrite richer saved/local staff security settings
+            const merged = isStaffBundle
+              ? {
+                  ...initialSecuritySettings,
+                  ...savedTenantSec,
+                  ...(sameTenantPrev || {}),
+                  ...bundle.securitySettings,
+                  hmac_secret_salt:
+                    bundle.securitySettings.hmac_secret_salt ||
+                    sameTenantPrev?.hmac_secret_salt ||
+                    savedTenantSec.hmac_secret_salt ||
+                    initialSecuritySettings.hmac_secret_salt,
+                  institution_id: instId,
+                }
+              : {
+                  ...initialSecuritySettings,
+                  ...bundle.securitySettings,
+                  ...savedTenantSec,
+                  ...(sameTenantPrev || {}),
+                  hmac_secret_salt:
+                    sameTenantPrev?.hmac_secret_salt ||
+                    savedTenantSec.hmac_secret_salt ||
+                    initialSecuritySettings.hmac_secret_salt,
+                  institution_id: instId,
+                };
+            if (isStaffBundle) {
+              safeStorage.setJSON(`cdhnms_security_settings_${instId}`, merged);
+              safeStorage.setJSON('cdhnms_security_settings', merged);
+            }
+            return merged;
+          });
+        }
+
+        if (Array.isArray(bundle.snapshots) && bundle.snapshots.length > 0) {
+          setDatabaseSnapshots((prev) => {
+            const others = prev.filter((s) => (s.institution_id || 'inst-001') !== instId);
+            const serverIds = new Set(bundle.snapshots.map((s: any) => s.id));
+            const localOnly = prev.filter(
+              (s) => (s.institution_id || 'inst-001') === instId && !serverIds.has(s.id)
+            );
+            return [...bundle.snapshots, ...localOnly, ...others].slice(0, 20);
+          });
+        }
+
+        if (Array.isArray(bundle.issuedDocuments)) {
+          setAllIssuedDocuments((prev) => {
+            const others = prev.filter((d) => (d.institution_id || 'inst-001') !== instId);
+            return [...bundle.issuedDocuments, ...others];
+          });
+        }
+
+        if (Array.isArray(bundle.serverAuditLogs) && bundle.serverAuditLogs.length > 0) {
+          setAuditLogs((prev) => {
+            const incomingIds = new Set(bundle.serverAuditLogs.map((l: any) => String(l.id)));
+            const normalizedServer: AuditLog[] = bundle.serverAuditLogs.map((l: any) => ({
+              id: String(l.id),
+              timestamp: String(l.timestamp || new Date().toISOString()),
+              user_name: String(l.user_name || 'System'),
+              user_role: (l.user_role || 'institution_admin') as UserRole,
+              action_type: (l.action_type || 'UPDATE') as AuditLog['action_type'],
+              module: String(l.module || 'SYSTEM'),
+              target_id: String(l.target_id || ''),
+              ip_address: String(l.ip_address || 'server'),
+              details: String(l.details || ''),
+              severity: l.severity || 'info',
+              prev_hash: l.prev_hash,
+              hash_chain: l.hash_chain,
+              checksum: l.hash_chain ? `sha256:${l.hash_chain}` : undefined,
+              tamper_verified: l.tamper_verified !== false,
+              previous_state: l.previous_state,
+              new_state: l.new_state,
+              compliance_tag: l.compliance_tag,
+              institution_id: l.institution_id || instId,
+            }));
+            const remaining = prev.filter((item) => !incomingIds.has(String(item.id)));
+            return [...normalizedServer, ...remaining].slice(0, 200);
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activeInstitutionId, institution.id, currentUserRole, currentUserDetails?.id, isSuperAdminUser, setSecuritySettings]);
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_offline_queue', JSON.stringify(offlineSyncQueue));
+  }, [offlineSyncQueue]);
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_last_synced', lastSyncedAt);
+  }, [lastSyncedAt]);
+
+  const addAuditLog: AddAuditLogFn = useCallback(
+    (action_type, module, target_id, details, extra) => {
+      const now = new Date();
+      const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+      const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+
+      const fp = getDeviceFingerprint();
+      const ip = (extra as any)?.ip_address || getSimulatedClientIP();
+
+      const targetLogInstId = (extra as any)?.institution_id || currentInstId;
+      const latestTenantLog = auditLogsRef.current.find((l) => (l.institution_id || 'inst-001') === targetLogInstId);
+      const prevHash =
+        latestTenantLog?.hash_chain ||
+        `GENESIS_BLOCK_${institution.code || 'ERP'}_${institution.current_session || new Date().getFullYear()}`;
+      const logId = `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+
+      let complianceTag = extra?.compliance_tag;
+      let severity = extra?.severity || 'info';
+
+      if (action_type === 'DELETE') {
+        severity = 'high';
+        complianceTag = complianceTag || 'SENSITIVE_RECORD_DELETION';
+      } else if (module.includes('RESULT') || module.includes('EXAM') || details.includes('নম্বর') || details.includes('গ্রেড')) {
+        severity = 'critical';
+        complianceTag = complianceTag || 'EXAM_GRADE_ALTERATION';
+      } else if (module.includes('FEE') || details.includes('মওকুফ') || details.includes('ছাড়') || details.includes('ওয়েভার')) {
+        severity = 'high';
+        complianceTag = complianceTag || 'FINANCIAL_FEE_WAIVER';
+      }
+
+      const newLogBase = {
+        id: logId,
+        timestamp: formattedDate,
+        user_name: currentUserDetails?.name || 'System Administrator',
+        user_role: currentUserRole,
+        institution_id: targetLogInstId,
+        action_type: action_type as any,
+        module,
+        target_id,
+        details,
+        ip_address: ip,
+        severity,
+        compliance_tag: complianceTag,
+        browser_device: `${fp.browser} on ${fp.os} (${fp.screen})`,
+        device_fingerprint: {
+          browser: fp.browser,
+          os: fp.os,
+          screen: fp.screen,
+          device_id: fp.device_id,
+          user_agent: fp.user_agent,
+          platform: fp.platform,
+        },
+        prev_hash: prevHash,
+        is_sensitive: severity === 'high' || severity === 'critical' || action_type === 'DELETE',
+        tamper_verified: true,
+        ...extra,
+      };
+
+      const hashChain = calculateAuditLogHashChain(newLogBase, prevHash);
+      const finalLog: AuditLog = {
+        ...newLogBase,
+        checksum: `sha256:${hashChain}`,
+        hash_chain: hashChain,
+      };
+
+      setAuditLogs((prev) => [finalLog, ...prev].slice(0, 200));
+      return finalLog;
+    },
+    [activeInstitutionId, institution.id, institution.code, institution.current_session, currentUserDetails?.name, currentUserRole]
+  );
+
+  const verifyAuditIntegrity = useCallback(() => {
+    const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+    const tenantScopedLogs = auditLogs.filter((l) => (l.institution_id || 'inst-001') === currentInstId);
+    return verifyAuditLogChain(tenantScopedLogs);
+  }, [auditLogs, activeInstitutionId, institution.id]);
+
+  const clearAuditLogs = () => {
+    if (
+      !isSuperAdminUser &&
+      !hasDeleteAuthority({
+        currentUserDetails,
+        currentUserRole,
+        currentUserRoles,
+        activeInstitutionId,
+      })
+    ) {
+      showToast('অডিট লগ মুছে ফেলার অনুমতি শুধু সুপার এডমিন, প্রতিষ্ঠান এডমিন ও প্রধান শিক্ষকের রয়েছে।', 'error');
+      return;
+    }
+    const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+    setAuditLogs((prev) =>
+      prev.filter((l) => (l.institution_id || 'inst-001') !== currentInstId)
+    );
+  };
+
+  const syncOfflineQueue = useCallback(
+    async (forceOnline = false): Promise<{ syncedCount: number; failedCount: number }> => {
+      const effectiveOnline = !isSimulatedOfflineRef.current && (forceOnline || isOnline);
+      if (!effectiveOnline) {
+        showToast('ইন্টারনেট সংযোগ নেই। সিঙ্ক করা যাচ্ছে না।', 'error');
+        return { syncedCount: 0, failedCount: 0 };
+      }
+
+      if (isSyncingRef.current) {
+        return { syncedCount: 0, failedCount: 0 };
+      }
+
+      const pendingQueue = offlineSyncQueueRef.current.filter((q) => !q.synced);
+      if (pendingQueue.length === 0) {
+        return { syncedCount: 0, failedCount: 0 };
+      }
+
+      isSyncingRef.current = true;
+      const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+      const succeededIds = new Set<string>();
+      const failedIds = new Set<string>();
+
+      try {
+        for (const item of pendingQueue) {
+          try {
+            const payload: any = (item as any).payload || (item as any).data || item;
+            const itemInstId = String(
+              payload?.institution_id ||
+                (Array.isArray(payload) ? payload[0]?.institution_id : undefined) ||
+                (item as any).institution_id ||
+                currentInstId
+            );
+            const actionType = String(
+              (item as any).action_type || (item as any).entity_type || (item as any).type || ''
+            ).toUpperCase();
+            const verb = String((item as any).action || 'CREATE').toUpperCase();
+            const entityId = String(payload?.id || payload?.invoice_no || payload?.voucher_no || '').trim();
+            let res: Response | null = null;
+
+            const postJson = (url: string, bodyObj: any, method = 'POST') =>
+              fetchWithAuthRetry(
+                url,
+                {
+                  method,
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(bodyObj),
+                },
+                itemInstId
+              );
+
+            if (actionType.includes('ATTENDANCE')) {
+              const attPayload =
+                Array.isArray(payload) || (payload && typeof payload === 'object' && Array.isArray(payload.records))
+                  ? payload
+                  : [payload];
+              res = await postJson('/api/attendance/bulk', attPayload);
+            } else if (actionType.includes('FEE') || actionType.includes('INVOICE')) {
+              if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/finance/invoices/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/finance/invoices', payload);
+              }
+            } else if (actionType.includes('TRANSACTION') || actionType.includes('VOUCHER')) {
+              res = await postJson('/api/finance/transactions', payload);
+            } else if (actionType.includes('STUDENT')) {
+              if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/students/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/students', payload);
+              }
+            } else if (actionType.includes('TEACHER')) {
+              if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/teachers/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/teachers', payload);
+              }
+            } else if (actionType.includes('STAFF')) {
+              if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/staff/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/staff', payload);
+              }
+            } else if (actionType.includes('ADMISSION')) {
+              if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/admissions/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/admissions', payload);
+              }
+            } else if (actionType.includes('EXAM_MARK') || actionType.includes('MARK')) {
+              res = await postJson('/api/exams/marks/bulk', Array.isArray(payload) ? payload : [payload]);
+            } else if (actionType.includes('EXAM')) {
+              res = await postJson('/api/exams', payload);
+            } else if (actionType.includes('NOTICE')) {
+              res = await postJson('/api/cms/notices', payload);
+            } else if (actionType.includes('DIARY')) {
+              const diaryItems = Array.isArray(payload) ? payload : [payload];
+              let allOk = true;
+              for (const diaryEntry of diaryItems) {
+                if (!diaryEntry) continue;
+                const dRes = await postJson('/api/settings/diary', {
+                  ...diaryEntry,
+                  institution_id: diaryEntry.institution_id || itemInstId,
+                }, 'POST');
+                if (!dRes || !dRes.ok) allOk = false;
+                res = dRes;
+              }
+              if (!allOk) {
+                failedIds.add(item.id);
+                continue;
+              }
+            } else {
+              // Unknown entity type: keep pending instead of silently dropping data
+              failedIds.add(item.id);
+              continue;
+            }
+
+            if (res && res.ok) {
+              succeededIds.add(item.id);
+            } else {
+              failedIds.add(item.id);
+            }
+          } catch (e) {
+            failedIds.add(item.id);
+            console.warn('Offline queue item sync notice:', e);
+          }
+        }
+
+        const now = new Date().toISOString();
+        if (succeededIds.size > 0 || failedIds.size > 0) {
+          if (succeededIds.size > 0) {
+            setLastSyncedAt(new Date().toLocaleTimeString('bn-BD'));
+            invalidateSettingsBundleCache(currentInstId);
+          }
+          setOfflineSyncQueue((prev) =>
+            prev.map((q) => {
+              if (succeededIds.has(q.id)) {
+                return { ...q, synced: true, synced_at: now };
+              }
+              if (failedIds.has(q.id)) {
+                return { ...q, retry_count: (q.retry_count || 0) + 1 };
+              }
+              return q;
+            })
+          );
+        }
+
+        if (succeededIds.size > 0 && failedIds.size === 0) {
+          showToast('অফলাইন কিউয়ের সকল তথ্য সফলভাবে সার্ভারে সংরক্ষিত হয়েছে।', 'success');
+        } else if (succeededIds.size > 0 && failedIds.size > 0) {
+          showToast(
+            `${succeededIds.size}টি রেকর্ড সিঙ্ক হয়েছে, ${failedIds.size}টি রেকর্ড পরবর্তীতে পুনরায় চেষ্টা করা হবে।`,
+            'warning'
+          );
+        } else {
+          showToast('সার্ভারের সাথে সিঙ্ক সম্পন্ন হয়নি। পরবর্তীতে স্বয়ংক্রিয়ভাবে চেষ্টা করা হবে।', 'warning');
+        }
+
+        return { syncedCount: succeededIds.size, failedCount: failedIds.size };
+      } finally {
+        isSyncingRef.current = false;
+      }
+    },
+    [isOnline, activeInstitutionId, institution.id, showToast]
+  );
+
+  // Network and PWA Event Listeners
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const handleOnline = () => {
+        setIsOnlineState(true);
+        const hasPending = offlineSyncQueueRef.current.some((q) => !q.synced);
+        if (hasPending && !isSimulatedOfflineRef.current) {
+          showToast('ইন্টারনেট সংযোগ ফিরে এসেছে। অফলাইন ডেটা সিঙ্ক হচ্ছে...', 'info');
+          void syncOfflineQueue(true);
+        }
+      };
+
+      const handleOffline = () => {
+        setIsOnlineState(false);
+        showToast('ইন্টারনেট সংযোগ বিচ্ছিন্ন! অফলাইন মোড চালু হয়েছে।', 'warning');
+      };
+
+      const handleBeforeInstallPrompt = (e: any) => {
+        e.preventDefault();
+        setDeferredPWAInstallPrompt(e);
+        setIsPWAInstallable(true);
+      };
+
+      const handleAppInstalled = () => {
+        setIsPWAInstallable(false);
+        setIsPWAInstalled(true);
+        setDeferredPWAInstallPrompt(null);
+        showToast('অ্যাপ সফলভাবে ইনস্টল হয়েছে!', 'success');
+      };
+
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('offline', handleOffline);
+      window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.addEventListener('appinstalled', handleAppInstalled);
+
+      return () => {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+        window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+        window.removeEventListener('appinstalled', handleAppInstalled);
+      };
+    }
+  }, [syncOfflineQueue, showToast]);
+
+  const toggleSimulatedOffline = () => {
+    setIsSimulatedOffline((prev) => {
+      const next = !prev;
+      showToast(next ? 'কৃত্রিম অফলাইন মোড চালু হয়েছে।' : 'কৃত্রিম অফলাইন মোড বন্ধ হয়েছে।', 'info');
+      return next;
+    });
+  };
+
+  const clearOfflineQueue = () => {
+    if (isSuperAdminUser) {
+      setOfflineSyncQueue([]);
+      return;
+    }
+    const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+    setOfflineSyncQueue((prev) =>
+      prev.filter((item: any) => {
+        const itemInstId =
+          item?.payload?.institution_id ||
+          (Array.isArray(item?.payload) ? item.payload[0]?.institution_id : undefined) ||
+          item?.institution_id ||
+          'inst-001';
+        return itemInstId !== currentInstId;
+      })
+    );
+  };
+
+  const promptPWAInstall = async (): Promise<boolean> => {
+    if (!deferredPWAInstallPrompt) return false;
+    try {
+      deferredPWAInstallPrompt.prompt();
+      const { outcome } = await deferredPWAInstallPrompt.userChoice;
+      if (outcome === 'accepted') {
+        setDeferredPWAInstallPrompt(null);
+        setIsPWAInstallable(false);
+        return true;
+      }
+    } catch (err) {
+      console.error(err);
+    }
+    return false;
+  };
+
+  // Recycle Bin / Soft Delete Handlers
+  const moveToRecycleBin = useCallback(
+    (item: {
+      item_type: 'student' | 'teacher' | 'staff' | 'transaction' | 'invoice' | 'notice' | 'exam' | string;
+      item_id: string;
+      item_name: string;
+      item_subtext?: string;
+      item_data: any;
+      institution_id?: string;
+      reason?: string;
+    }) => {
+      const currentInstId = item.institution_id || activeInstitutionId || institution.id || 'inst-001';
+      const now = new Date();
+      const retentionDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+      const binItem: RecycleBinItem = {
+        id: `bin-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        item_type: item.item_type,
+        item_id: item.item_id,
+        item_name: item.item_name,
+        item_subtext: item.item_subtext,
+        item_data: item.item_data,
+        institution_id: currentInstId,
+        deleted_at: now.toISOString(),
+        deleted_by_name: currentUserDetails?.name || 'Administrator',
+        deleted_by_role: currentUserRole,
+        retention_until: retentionDate.toISOString(),
+        days_left: 30,
+        reason: item.reason || 'সফট-ডিলিট সুরক্ষা (৩০ দিন সংরক্ষিত থাকবে)',
+      };
+
+      setRecycleBin((prev) => [binItem, ...prev]);
+      addAuditLog(
+        'DELETE',
+        'RECYCLE_BIN',
+        item.item_id,
+        `রেকর্ড "${item.item_name}" (${item.item_type}) সফট-ডিলিট করে রিসাইকেল বিনে সংরক্ষণ করা হয়েছে। ৩০ দিনের মধ্যে পুনরুদ্ধার করা যাবে।`,
+        { severity: 'medium', compliance_tag: 'SOFT_DELETE_PROTECTION' }
+      );
+      showToast(`"${item.item_name}" রিসাইকেল বিনে সরানো হয়েছে (৩০ দিন সংরক্ষিত থাকবে)।`, 'warning');
+    },
+    [activeInstitutionId, institution.id, currentUserDetails?.name, currentUserRole, addAuditLog]
+  );
+
+  const restoreFromRecycleBin = useCallback(
+    (binId: string): boolean => {
+      const canRestore = hasDeleteAuthority({
+        currentUserDetails,
+        currentUserRole,
+        currentUserRoles,
+        activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
+      });
+      if (!canRestore) {
+        showToast('শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন এবং প্রধান শিক্ষক রিসাইকেল বিন থেকে পুনরুদ্ধার করতে পারেন।', 'error');
+        return false;
+      }
+
+      const target = recycleBin.find((b) => b.id === binId);
+      if (!target) return false;
+
+      const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+      if (!isSuperAdminUser && (target.institution_id || 'inst-001') !== currentInstId) {
+        showToast('অন্য প্রতিষ্ঠানের রেকর্ড পুনরুদ্ধার করার অনুমতি আপনার নেই।', 'error');
+        return false;
+      }
+
+      setRecycleBin((prev) => prev.filter((b) => b.id !== binId));
+
+      addAuditLog(
+        'RESTORE',
+        'RECYCLE_BIN',
+        target.item_id,
+        `রেকর্ড "${target.item_name}" (${target.item_type}) রিসাইকেল বিন থেকে সক্রিয় অবস্থায় সফলভাবে পুনরুদ্ধার করা হয়েছে।`,
+        { severity: 'low', compliance_tag: 'RECYCLE_BIN_RESTORATION' }
+      );
+
+      window.dispatchEvent(new CustomEvent('cdhnms_recycle_bin_restore', { detail: target }));
+
+      showToast(`"${target.item_name}" সফলভাবে পুনরুদ্ধার করা হয়েছে।`, 'success');
+      return true;
+    },
+    [
+      recycleBin,
+      addAuditLog,
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId,
+      institution.id,
+      isSuperAdminUser,
+      showToast,
+    ]
+  );
+
+  const permanentDeleteFromRecycleBin = useCallback(
+    (binId: string) => {
+      const canPurge = hasDeleteAuthority({
+        currentUserDetails,
+        currentUserRole,
+        currentUserRoles,
+        activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
+      });
+      if (!canPurge) {
+        showToast('শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন এবং প্রধান শিক্ষক স্থায়ীভাবে ডিলিট করতে পারেন।', 'error');
+        return;
+      }
+      const target = recycleBin.find((b) => b.id === binId);
+      if (!target) return;
+      const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+      if (!isSuperAdminUser && (target.institution_id || 'inst-001') !== currentInstId) {
+        showToast('অন্য প্রতিষ্ঠানের রেকর্ড স্থায়ীভাবে ডিলিট করার অনুমতি আপনার নেই।', 'error');
+        return;
+      }
+
+      setRecycleBin((prev) => prev.filter((b) => b.id !== binId));
+      addAuditLog(
+        'DELETE',
+        'RECYCLE_BIN_PERMANENT',
+        target.item_id,
+        `রিসাইকেল বিন থেকে "${target.item_name}" স্থায়ীভাবে ডাটাবেস থেকে মুছে ফেলা হয়েছে।`,
+        { severity: 'high', compliance_tag: 'PERMANENT_RECORD_EXPUNGED' }
+      );
+      showToast(`রেকর্ডটি স্থায়ীভাবে মুছে ফেলা হয়েছে।`, 'error');
+    },
+    [
+      recycleBin,
+      addAuditLog,
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId,
+      institution.id,
+      isSuperAdminUser,
+      showToast,
+    ]
+  );
+
+  const emptyRecycleBin = useCallback(() => {
+    const canPurge = hasDeleteAuthority({
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
+    });
+    if (!canPurge) {
+      showToast('শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন এবং প্রধান শিক্ষক রিসাইকেল বিন খালি করতে পারেন।', 'error');
+      return;
+    }
+    const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+    const tenantItems = recycleBin.filter(
+      (b) => (b.institution_id || 'inst-001') === currentInstId
+    );
+    setRecycleBin((prev) =>
+      prev.filter((b) => (b.institution_id || 'inst-001') !== currentInstId)
+    );
+    addAuditLog(
+      'DELETE',
+      'RECYCLE_BIN_EMPTY',
+      'ALL',
+      `রিসাইকেল বিনে থাকা মোট ${tenantItems.length} টি রেকর্ড স্থায়ীভাবে পরিষ্কার (Empty Recycle Bin) করা হয়েছে।`,
+      { severity: 'critical', compliance_tag: 'BULK_TRASH_PURGE' }
+    );
+    showToast(`রিসাইকেল বিন সম্পূর্ণ খালি করা হয়েছে।`, 'info');
+  }, [
+    activeInstitutionId,
+    institution.id,
+    recycleBin,
+    addAuditLog,
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles,
+    showToast,
+  ]);
+
+  // Disaster Recovery Snapshot & Encrypted Backup
+  const createDatabaseSnapshot = useCallback(
+    (notes?: string): DatabaseSnapshot => {
+      const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+      const matchSnapTenant = (itemInstId?: string) =>
+        (!itemInstId && currentInstId === 'inst-001') || itemInstId === currentInstId;
+      const filterSnapList = <T extends { institution_id?: string }>(list: T[]): T[] =>
+        Array.isArray(list) ? list.filter((item) => matchSnapTenant(item?.institution_id)) : [];
+
+      const liveStudents = filterSnapList(safeStorage.getJSON('cdhnms_students', initialStudents));
+      const liveTeachers = filterSnapList(safeStorage.getJSON('cdhnms_teachers', initialTeachers));
+      const liveStaff = filterSnapList(safeStorage.getJSON('cdhnms_staff', initialStaff));
+      const liveClasses = filterSnapList(safeStorage.getJSON('cdhnms_classes', initialClasses));
+      const liveDepartments = safeStorage.getJSON< any[] >('cdhnms_departments', initialDepartments).filter(
+        (d) => !d?.institution_id || d.institution_id === 'all' || d.institution_id === currentInstId
+      );
+      const liveSubjects = filterSnapList(safeStorage.getJSON('cdhnms_subjects', initialSubjects));
+      const liveRoutines = filterSnapList(safeStorage.getJSON('cdhnms_routines', initialRoutines));
+      const liveAdmissions = filterSnapList(safeStorage.getJSON('cdhnms_admissions', initialAdmissions));
+      const liveExams = filterSnapList(safeStorage.getJSON('cdhnms_exams', initialExams));
+      const liveExamMarks = filterSnapList(safeStorage.getJSON('cdhnms_exam_marks', initialMarks));
+      const liveSeatingPlans = filterSnapList(safeStorage.getJSON('cdhnms_seating_plans', initialSeatingPlans));
+      const liveNotices = filterSnapList(
+        safeStorage.getJSON('cdhnms_all_notices', safeStorage.getJSON('cdhnms_notices', initialNotices))
+      );
+      const liveNewsEvents = filterSnapList(safeStorage.getJSON('cdhnms_all_news_events', []));
+      const liveGalleryAlbums = filterSnapList(safeStorage.getJSON('cdhnms_all_gallery_albums', []));
+      const liveVideoGallery = filterSnapList(safeStorage.getJSON('cdhnms_all_video_gallery', []));
+      const liveDownloads = filterSnapList(safeStorage.getJSON('cdhnms_all_downloads', []));
+      const liveTransactions = filterSnapList(safeStorage.getJSON('cdhnms_transactions', initialTransactions));
+      const liveInvoices = filterSnapList(safeStorage.getJSON('cdhnms_invoices', initialInvoices));
+      const liveFeeStructures = filterSnapList(safeStorage.getJSON('cdhnms_fee_structures', initialFeeStructures));
+      const livePayrollRecords = filterSnapList(safeStorage.getJSON('cdhnms_payroll_records', initialPayrollRecords));
+      const liveGuardians = filterSnapList(safeStorage.getJSON('cdhnms_guardians', initialGuardians));
+      const liveAttendance = filterSnapList(safeStorage.getJSON('cdhnms_attendance', []));
+      const liveDailyDiaries = filterSnapList(safeStorage.getJSON('cdhnms_daily_diaries', initialDailyDiaries));
+      const liveStudentPerformances = filterSnapList(safeStorage.getJSON('cdhnms_student_performances', initialStudentPerformances));
+      const liveIssuedDocuments = filterSnapList(safeStorage.getJSON('cdhnms_docs', allIssuedDocuments));
+      const savedAllWebConfigs = safeStorage.getJSON<Record<string, WebsiteConfig>>('cdhnms_all_website_configs', {});
+      const liveWebsiteConfig =
+        savedAllWebConfigs[currentInstId] || safeStorage.getJSON('cdhnms_website_config', initialWebsiteConfig);
+
+      const livePaymentGateways = filterSnapList(safeStorage.getJSON('cdhnms_payment_gateways', []));
+      const savedSmsByInst = safeStorage.getJSON<Record<string, any[]>>('cdhnms_sms_gateways_by_inst', {});
+      const liveSmsGateways =
+        savedSmsByInst[currentInstId] || safeStorage.getJSON('cdhnms_sms_gateways', []);
+
+      const snapshotPkg = createDatabaseSnapshotPackage(
+        {
+          institution,
+          students: liveStudents,
+          teachers: liveTeachers,
+          staff: liveStaff,
+          classes: liveClasses,
+          departments: liveDepartments,
+          subjects: liveSubjects,
+          routines: liveRoutines,
+          admissions: liveAdmissions,
+          exams: liveExams,
+          examMarks: liveExamMarks,
+          seatingPlans: liveSeatingPlans,
+          notices: liveNotices,
+          newsEvents: liveNewsEvents,
+          galleryAlbums: liveGalleryAlbums,
+          videoGallery: liveVideoGallery,
+          downloads: liveDownloads,
+          transactions: liveTransactions,
+          invoices: liveInvoices,
+          feeStructures: liveFeeStructures,
+          payrollRecords: livePayrollRecords,
+          guardians: liveGuardians,
+          attendanceRecords: liveAttendance,
+          dailyDiaries: liveDailyDiaries,
+          studentPerformances: liveStudentPerformances,
+          issuedDocuments: liveIssuedDocuments,
+          auditLogs: filterSnapList(auditLogs),
+          recycleBin: filterSnapList(recycleBin),
+          websiteConfig: liveWebsiteConfig,
+          paymentGateways: livePaymentGateways,
+          smsGateways: liveSmsGateways,
+          securitySettings,
+        } as any,
+        currentUserDetails?.name || 'Super Admin',
+        securitySettings.hmac_secret_salt || DEFAULT_INSTITUTION_HMAC_SALT
+      );
+
+      const snapshotRecord: DatabaseSnapshot = {
+        id: `snap-${Date.now()}`,
+        created_at: snapshotPkg.created_at,
+        institution_id: currentInstId,
+        institution_name: institution.name_bn,
+        version: snapshotPkg.version,
+        record_counts: snapshotPkg.record_counts,
+        checksum: snapshotPkg.checksum,
+        encrypted: true,
+        created_by: snapshotPkg.created_by,
+        data_payload: snapshotPkg,
+      };
+
+      setDatabaseSnapshots((prev) => [snapshotRecord, ...prev.slice(0, 19)]);
+      setSecuritySettings((prev) => {
+        const nextSec = { ...prev, institution_id: currentInstId, last_snapshot_at: snapshotPkg.created_at };
+        safeStorage.setJSON(`cdhnms_security_settings_${currentInstId}`, nextSec);
+        safeStorage.setJSON('cdhnms_security_settings', nextSec);
+        return nextSec;
+      });
+
+      fetchWithAuthRetry(
+        '/api/system/snapshots',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(snapshotRecord),
+        },
+        currentInstId
+      ).catch((err) => console.warn('Cloud snapshot server sync fallback:', err));
+
+      addAuditLog(
+        'SNAPSHOT',
+        'DISASTER_RECOVERY',
+        snapshotRecord.id,
+        `স্বয়ংক্রিয় ক্লাউড স্ন্যাপশট ও এনক্রিপ্টেড ডাটাবেস ব্যাকআপ সম্পন্ন। মোট রেকর্ড: ${Object.values(snapshotPkg.record_counts).reduce((a, b) => a + b, 0)} টি। ${notes ? `(${notes})` : ''}`,
+        { severity: 'low', compliance_tag: 'AUTOMATED_DATABASE_SNAPSHOT' }
+      );
+
+      showToast('এনক্রিপ্টেড ডাটাবেস স্ন্যাপশট সফলভাবে সার্ভার ও লোকাল স্টোরেজে সংরক্ষিত হয়েছে।', 'success');
+      return snapshotRecord;
+    },
+    [
+      activeInstitutionId,
+      institution,
+      auditLogs,
+      recycleBin,
+      currentUserDetails?.name,
+      securitySettings,
+      addAuditLog,
+      setSecuritySettings,
+    ]
+  );
+
+  const downloadEncryptedBackup = useCallback(() => {
+    const snap = createDatabaseSnapshot('ব্যবহারকারী কর্তৃক অফসাইট ডাউনলোড');
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(snap.data_payload, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute('href', dataStr);
+    const codePrefix = (institution.code || 'ERP').split('-')[0];
+    downloadAnchor.setAttribute('download', `${codePrefix}-BACKUP-${institution.code || 'INST'}-${new Date().toISOString().split('T')[0]}.cdhnms-backup`);
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+
+    addAuditLog(
+      'EXPORT',
+      'DISASTER_RECOVERY',
+      snap.id,
+      `এনক্রিপ্টেড ডাটাবেস ব্যাকআপ প্যাকেজ অফসাইট স্টোরেজের জন্য সফলভাবে ডাউনলোড করা হয়েছে।`,
+      { severity: 'medium', compliance_tag: 'OFFSITE_BACKUP_DOWNLOAD' }
+    );
+    showToast('এনক্রিপ্টেড ব্যাকআপ ফাইল (.cdhnms-backup) ডাউনলোড সম্পন্ন!', 'success');
+  }, [createDatabaseSnapshot, institution.code, addAuditLog]);
+
+  const restoreFromSnapshotPackage = useCallback(
+    async (pkg: any): Promise<{ success: boolean; message: string }> => {
+      const verified = verifySnapshotPackage(pkg, securitySettings.hmac_secret_salt || DEFAULT_INSTITUTION_HMAC_SALT);
+      if (!verified.isValid) {
+        return { success: false, message: verified.message };
+      }
+
+      try {
+        const rawPayload = pkg.payload || {};
+        const targetInstId = rawPayload?.institution?.id || pkg.institution_id || activeInstitutionId || institution.id || 'inst-001';
+        const filterTenantOnly = (arr: any[]) =>
+          arr
+            .filter((item) => item && (!item.institution_id || item.institution_id === targetInstId || item.institution_id === 'all'))
+            .map((item) => ({
+              ...item,
+              institution_id: item.institution_id === 'all' ? 'all' : targetInstId,
+            }));
+
+        // Build an isolated tenant-only payload for the server so other institutions' localStorage rows are NEVER sent or re-tagged
+        const serverTenantPayload: Record<string, any> = {
+          ...(rawPayload.institution ? { institution: { ...rawPayload.institution, id: targetInstId } } : {}),
+          ...(rawPayload.websiteConfig ? { websiteConfig: { ...rawPayload.websiteConfig, institution_id: targetInstId } } : {}),
+          ...(rawPayload.securitySettings ? { securitySettings: { ...rawPayload.securitySettings, institution_id: targetInstId } } : {}),
+          ...(Array.isArray(rawPayload.smsGateways) ? { smsGateways: rawPayload.smsGateways } : {}),
+        };
+        const tenantArrayKeys = [
+          'students', 'teachers', 'staff', 'classes', 'departments', 'subjects', 'routines',
+          'admissions', 'exams', 'examMarks', 'seatingPlans', 'notices', 'newsEvents',
+          'galleryAlbums', 'videoGallery', 'downloads', 'transactions', 'invoices',
+          'feeStructures', 'payrollRecords', 'guardians', 'attendanceRecords', 'dailyDiaries',
+          'studentPerformances', 'issuedDocuments', 'paymentGateways',
+        ];
+        for (const key of tenantArrayKeys) {
+          if (Array.isArray(rawPayload[key])) {
+            serverTenantPayload[key] = filterTenantOnly(rawPayload[key]);
+          }
+        }
+
+        // Shallow clone for local multi-tenant localStorage hydration without mutating serverTenantPayload
+        const payload: Record<string, any> = { ...rawPayload };
+
+        if (payload.institution) {
+          setInstitution(payload.institution);
+          safeStorage.setJSON('cdhnms_institution', payload.institution);
+        }
+        if (payload.websiteConfig) {
+          if (onRestoreWebsiteConfig) {
+            onRestoreWebsiteConfig(targetInstId, payload.websiteConfig);
+          } else {
+            safeStorage.setJSON('cdhnms_website_config', payload.websiteConfig);
+          }
+        }
+        const mergeTenantStorageList = (storageKey: string, incomingList: any[], fallbackInit: any[] = []) => {
+          const existing = safeStorage.getJSON<any[]>(storageKey, fallbackInit);
+          const others = Array.isArray(existing)
+            ? existing.filter((item) => (item?.institution_id || 'inst-001') !== targetInstId)
+            : [];
+          const normalizedIncoming = filterTenantOnly(incomingList);
+          const merged = [...normalizedIncoming, ...others];
+          safeStorage.setJSON(storageKey, merged);
+          return merged;
+        };
+
+        if (Array.isArray(payload.students)) {
+          payload.students = mergeTenantStorageList('cdhnms_students', payload.students, initialStudents);
+        }
+        if (Array.isArray(payload.teachers)) {
+          payload.teachers = mergeTenantStorageList('cdhnms_teachers', payload.teachers, initialTeachers);
+        }
+        if (Array.isArray(payload.staff)) {
+          payload.staff = mergeTenantStorageList('cdhnms_staff', payload.staff, initialStaff);
+        }
+        if (Array.isArray(payload.classes)) {
+          payload.classes = mergeTenantStorageList('cdhnms_classes', payload.classes, initialClasses);
+        }
+        if (Array.isArray(payload.departments)) {
+          const existingDepts = safeStorage.getJSON<any[]>('cdhnms_departments', []);
+          const otherDepts = existingDepts.filter(
+            (d) => d && d.institution_id && d.institution_id !== 'all' && d.institution_id !== targetInstId
+          );
+          const restoredIds = new Set(payload.departments.map((d: any) => d?.id));
+          const mergedDepts = [
+            ...otherDepts.filter((d) => !restoredIds.has(d.id)),
+            ...payload.departments,
+          ];
+          safeStorage.setJSON('cdhnms_departments', mergedDepts);
+          payload.departments = mergedDepts;
+        }
+        if (Array.isArray(payload.subjects)) {
+          payload.subjects = mergeTenantStorageList('cdhnms_subjects', payload.subjects, initialSubjects);
+        }
+        if (Array.isArray(payload.routines)) {
+          payload.routines = mergeTenantStorageList('cdhnms_routines', payload.routines, initialRoutines);
+        }
+        if (Array.isArray(payload.admissions)) {
+          payload.admissions = mergeTenantStorageList('cdhnms_admissions', payload.admissions, initialAdmissions);
+        }
+        if (Array.isArray(payload.exams)) {
+          payload.exams = mergeTenantStorageList('cdhnms_exams', payload.exams, initialExams);
+        }
+        if (Array.isArray(payload.examMarks)) {
+          payload.examMarks = mergeTenantStorageList('cdhnms_exam_marks', payload.examMarks, initialMarks);
+        }
+        if (Array.isArray(payload.seatingPlans)) {
+          payload.seatingPlans = mergeTenantStorageList('cdhnms_seating_plans', payload.seatingPlans, initialSeatingPlans);
+        }
+        if (Array.isArray(payload.notices)) {
+          const mergedNotices = mergeTenantStorageList('cdhnms_all_notices', payload.notices, initialNotices);
+          safeStorage.setJSON('cdhnms_notices', mergedNotices.filter((n) => (n.institution_id || 'inst-001') === targetInstId));
+          payload.notices = mergedNotices;
+        }
+        if (Array.isArray(payload.newsEvents)) {
+          payload.newsEvents = mergeTenantStorageList('cdhnms_all_news_events', payload.newsEvents, []);
+        }
+        if (Array.isArray(payload.galleryAlbums)) {
+          payload.galleryAlbums = mergeTenantStorageList('cdhnms_all_gallery_albums', payload.galleryAlbums, []);
+        }
+        if (Array.isArray(payload.videoGallery)) {
+          payload.videoGallery = mergeTenantStorageList('cdhnms_all_video_gallery', payload.videoGallery, []);
+        }
+        if (Array.isArray(payload.downloads)) {
+          payload.downloads = mergeTenantStorageList('cdhnms_all_downloads', payload.downloads, []);
+        }
+        if (Array.isArray(payload.transactions)) {
+          payload.transactions = mergeTenantStorageList('cdhnms_transactions', payload.transactions, initialTransactions);
+        }
+        if (Array.isArray(payload.invoices)) {
+          payload.invoices = mergeTenantStorageList('cdhnms_invoices', payload.invoices, initialInvoices);
+        }
+        if (Array.isArray(payload.feeStructures)) {
+          payload.feeStructures = mergeTenantStorageList('cdhnms_fee_structures', payload.feeStructures, initialFeeStructures);
+        }
+        if (Array.isArray(payload.payrollRecords)) {
+          payload.payrollRecords = mergeTenantStorageList('cdhnms_payroll_records', payload.payrollRecords, initialPayrollRecords);
+        }
+        if (Array.isArray(payload.guardians)) {
+          payload.guardians = mergeTenantStorageList('cdhnms_guardians', payload.guardians, initialGuardians);
+        }
+        if (Array.isArray(payload.attendanceRecords)) {
+          payload.attendanceRecords = mergeTenantStorageList('cdhnms_attendance', payload.attendanceRecords, []);
+        }
+        if (Array.isArray(payload.dailyDiaries)) {
+          payload.dailyDiaries = mergeTenantStorageList('cdhnms_daily_diaries', payload.dailyDiaries, initialDailyDiaries);
+        }
+        if (Array.isArray(payload.studentPerformances)) {
+          payload.studentPerformances = mergeTenantStorageList('cdhnms_student_performances', payload.studentPerformances, initialStudentPerformances);
+        }
+        if (Array.isArray(payload.issuedDocuments)) {
+          const mergedDocs = mergeTenantStorageList('cdhnms_docs', payload.issuedDocuments, allIssuedDocuments);
+          setAllIssuedDocuments(mergedDocs);
+          payload.issuedDocuments = mergedDocs;
+        }
+        if (Array.isArray(payload.auditLogs)) {
+          const mergedLogs = mergeTenantStorageList('cdhnms_audit', payload.auditLogs, auditLogs);
+          setAuditLogs(mergedLogs);
+          payload.auditLogs = mergedLogs;
+        }
+        if (Array.isArray(payload.recycleBin)) {
+          const mergedBin = mergeTenantStorageList('cdhnms_recycle_bin', payload.recycleBin, recycleBin);
+          setRecycleBin(mergedBin);
+          payload.recycleBin = mergedBin;
+        }
+        if (Array.isArray(payload.paymentGateways)) {
+          payload.paymentGateways = mergeTenantStorageList('cdhnms_payment_gateways', payload.paymentGateways, []);
+        }
+        if (Array.isArray(payload.smsGateways)) {
+          const savedByInst = safeStorage.getJSON<Record<string, any[]>>('cdhnms_sms_gateways_by_inst', {});
+          savedByInst[targetInstId] = payload.smsGateways;
+          safeStorage.setJSON('cdhnms_sms_gateways_by_inst', savedByInst);
+          safeStorage.setJSON('cdhnms_sms_gateways', payload.smsGateways);
+        }
+        if (payload.securitySettings && typeof payload.securitySettings === 'object') {
+          setSecuritySettings((prev) => {
+            const base =
+              prev.institution_id === targetInstId
+                ? prev
+                : { ...initialSecuritySettings, institution_id: targetInstId };
+            const nextSec = { ...base, ...payload.securitySettings, institution_id: targetInstId };
+            safeStorage.setJSON(`cdhnms_security_settings_${targetInstId}`, nextSec);
+            safeStorage.setJSON('cdhnms_security_settings', nextSec);
+            return nextSec;
+          });
+        }
+
+        await fetchWithAuthRetry(
+          '/api/system/restore-snapshot',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ institution_id: targetInstId, payload: serverTenantPayload }),
+          },
+          targetInstId
+        ).catch((err) => {
+          console.warn('Snapshot server sync warning:', err);
+        });
+
+        addAuditLog(
+          'RESTORE',
+          'DISASTER_RECOVERY',
+          targetInstId,
+          `দুর্যোগ পুনরুদ্ধার সম্পন্ন: ব্যাকআপ স্ন্যাপশট (তারিখ: ${pkg.created_at}) থেকে ডাটাবেস ও সার্ভার সফলভাবে রিস্টোর করা হয়েছে।`,
+          { severity: 'critical', compliance_tag: 'DISASTER_RECOVERY_EXECUTION' }
+        );
+
+        window.dispatchEvent(new CustomEvent('cdhnms_database_restored', { detail: payload }));
+
+        showToast('ডাটাবেস দুর্যোগ পুনরুদ্ধার সফলভাবে সম্পন্ন হয়েছে!', 'success');
+        return { success: true, message: 'সফলভাবে পুনরুদ্ধার সম্পন্ন হয়েছে।' };
+      } catch (err: any) {
+        return { success: false, message: `পুনরুদ্ধার প্রক্রিয়া ব্যর্থ: ${err.message}` };
+      }
+    },
+    [securitySettings.hmac_secret_salt, activeInstitutionId, institution.id, addAuditLog, setInstitution, onRestoreWebsiteConfig]
+  );
+
+  // Issued Documents handlers
+  const syncIssuedDocsToServer = (docs: IssuedDocument[], targetInstId: string) => {
+    const tenantDocs = docs.filter((d) => (d.institution_id || 'inst-001') === targetInstId);
+    fetchWithAuthRetry(
+      '/api/settings/collections',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issuedDocuments: tenantDocs }),
+      },
+      targetInstId
+    ).catch((err) => console.warn('Issued documents sync fallback:', err));
+  };
+
+  const issueDocument = (doc: Partial<IssuedDocument> & { recipient_id: string; recipient_name: string; document_type: any }) => {
+    const currentId = doc.institution_id || activeInstitutionId || institution.id || 'inst-001';
+    const isPendingRequest = doc.status === 'Pending';
+    const newDoc: IssuedDocument = {
+      id: doc.id || `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      institution_id: currentId,
+      document_type: doc.document_type,
+      recipient_id: doc.recipient_id,
+      recipient_name: doc.recipient_name,
+      class_or_designation: doc.class_or_designation || '',
+      issue_date: doc.issue_date || new Date().toISOString().split('T')[0],
+      serial_no: doc.serial_no || `${isPendingRequest ? 'REQ' : 'DOC'}${Date.now().toString().substring(5)}`,
+      qr_token: doc.qr_token || `VERIFY-${doc.recipient_id}-${Date.now().toString(36).toUpperCase()}`,
+      status: doc.status || 'Valid',
+      digital_signature_present: isPendingRequest ? false : (doc.digital_signature_present ?? true),
+      meta_payload: doc.meta_payload || {},
+    };
+    setAllIssuedDocuments((prev) => {
+      const next = [
+        newDoc,
+        ...prev.filter((d) => {
+          if (d.id === newDoc.id) return false;
+          if (
+            !isPendingRequest &&
+            d.status === 'Pending' &&
+            (d.institution_id || 'inst-001') === currentId &&
+            d.recipient_id === newDoc.recipient_id &&
+            d.document_type === newDoc.document_type
+          ) {
+            return false;
+          }
+          return true;
+        }),
+      ];
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
+      if (isPendingRequest) {
+        fetchWithAuthRetry(
+          '/api/settings/document-request',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(newDoc),
+          },
+          currentId
+        ).catch((err) => console.warn('Document request sync fallback:', err));
+      } else {
+        syncIssuedDocsToServer(next, currentId);
+      }
+      return next;
+    });
+    return newDoc;
+  };
+
+  const deleteDocument = (id: string) => {
+    const currentId = activeInstitutionId || institution.id || 'inst-001';
+    setAllIssuedDocuments((prev) => {
+      const target = prev.find((d) => d.id === id);
+      const next = prev.filter((d) => d.id !== id);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
+      syncIssuedDocsToServer(next, target?.institution_id || currentId);
+      return next;
+    });
+  };
+
+  const revokeDocument = (id: string, reason?: string) => {
+    const currentId = activeInstitutionId || institution.id || 'inst-001';
+    setAllIssuedDocuments((prev) => {
+      const target = prev.find((d) => d.id === id);
+      const next = prev.map((d) => {
+        if (d.id === id) {
+          return {
+            ...d,
+            status: 'Revoked' as const,
+            meta_payload: {
+              ...(d.meta_payload || {}),
+              revocation_reason: reason || 'অফিসিয়াল প্রত্যাহার ও বাতিল',
+              revoked_at: new Date().toISOString(),
+            },
+          };
+        }
+        return d;
+      });
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
+      syncIssuedDocsToServer(next, target?.institution_id || currentId);
+      return next;
+    });
+  };
+
+  const myCurrentInstId = activeInstitutionId || institution.id || 'inst-001';
+
+  const accessibleAuditLogs = useMemo(() => {
+    return auditLogs.filter(
+      (log: any) =>
+        (!log.institution_id && myCurrentInstId === 'inst-001') ||
+        log.institution_id === myCurrentInstId
+    );
+  }, [auditLogs, myCurrentInstId]);
+
+  const accessibleRecycleBin = useMemo(() => {
+    return recycleBin.filter(
+      (item: any) =>
+        (!item.institution_id && myCurrentInstId === 'inst-001') ||
+        item.institution_id === myCurrentInstId
+    );
+  }, [recycleBin, myCurrentInstId]);
+
+  return {
+    auditLogs: accessibleAuditLogs,
+    rawAuditLogs: auditLogs,
+    setAuditLogs,
+    addAuditLog,
+    clearAuditLogs,
+    verifyAuditIntegrity,
+    recycleBin: accessibleRecycleBin,
+    moveToRecycleBin,
+    restoreFromRecycleBin,
+    permanentDeleteFromRecycleBin,
+    emptyRecycleBin,
+    databaseSnapshots,
+    createDatabaseSnapshot,
+    downloadEncryptedBackup,
+    restoreFromSnapshotPackage,
+    allIssuedDocuments,
+    setAllIssuedDocuments,
+    issuedDocuments,
+    issueDocument,
+    deleteDocument,
+    revokeDocument,
+    isOnline,
+    isSimulatedOffline,
+    toggleSimulatedOffline,
+    offlineSyncQueue,
+    setOfflineSyncQueue,
+    syncOfflineQueue,
+    clearOfflineQueue,
+    lastSyncedAt,
+    isPWAInstallable,
+    promptPWAInstall,
+  };
+};

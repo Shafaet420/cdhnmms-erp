@@ -1,0 +1,276 @@
+import fs from 'fs';
+import path from 'path';
+import { hashPassword } from '../utils/securityCrypto.ts';
+
+const CUSTOM_PASSWORDS_FILE_PATH = path.resolve(process.cwd(), 'data', 'custom_user_passwords.json');
+const CUSTOM_USERS_REGISTRY_FILE_PATH = path.resolve(process.cwd(), 'data', 'custom_users_registry.json');
+const REVOKED_SESSIONS_FILE_PATH = path.resolve(process.cwd(), 'data', 'revoked_sessions.json');
+const REVOKED_BEFORE_FILE_PATH = path.resolve(process.cwd(), 'data', 'revoked_before.json');
+const DELETED_ACCOUNTS_FILE_PATH = path.resolve(process.cwd(), 'data', 'deleted_accounts.json');
+
+export interface RegisteredCustomUserRecord {
+  id: string;
+  username?: string;
+  email?: string;
+  mobile?: string;
+  role: string;
+  roles: string[];
+  institution_id: string;
+}
+
+const fileWriteQueues = new Map<string, Promise<void>>();
+
+export async function atomicWriteJsonFile(filePath: string, data: any): Promise<void> {
+  const serializedPayload = JSON.stringify(data, null, 2);
+  const previousTask = fileWriteQueues.get(filePath) || Promise.resolve();
+  const nextTask = previousTask
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const dir = path.dirname(filePath);
+        await fs.promises.mkdir(dir, { recursive: true });
+        const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+        await fs.promises.writeFile(tmpPath, serializedPayload, 'utf-8');
+        await fs.promises.rename(tmpPath, filePath);
+      } catch (err) {
+        console.error(`Error writing ${path.basename(filePath)}:`, err);
+      }
+    });
+  fileWriteQueues.set(filePath, nextTask);
+  await nextTask;
+}
+
+export function loadPersistedCustomPasswordsSync(): Map<string, string> {
+  const map = new Map<string, string>();
+  try {
+    if (fs.existsSync(CUSTOM_PASSWORDS_FILE_PATH)) {
+      const raw = fs.readFileSync(CUSTOM_PASSWORDS_FILE_PATH, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v.trim()) {
+            map.set(k, v.trim());
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Error loading custom_user_passwords.json:', err);
+  }
+  return map;
+}
+
+export async function savePersistedCustomPasswordsAsync(map: Map<string, string>): Promise<void> {
+  const obj: Record<string, string> = {};
+  for (const [k, v] of map.entries()) {
+    obj[k] = v;
+  }
+  await atomicWriteJsonFile(CUSTOM_PASSWORDS_FILE_PATH, obj);
+}
+
+export function loadPersistedCustomUsersRegistrySync(): Map<string, RegisteredCustomUserRecord> {
+  const map = new Map<string, RegisteredCustomUserRecord>();
+  try {
+    if (fs.existsSync(CUSTOM_USERS_REGISTRY_FILE_PATH)) {
+      const raw = fs.readFileSync(CUSTOM_USERS_REGISTRY_FILE_PATH, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v === 'object' && (v as any).role) {
+            const rec = v as RegisteredCustomUserRecord;
+            const instPrefix = rec.institution_id ? String(rec.institution_id).trim() : 'inst-001';
+            const scopedKey = k.includes('::') ? k : `${instPrefix}::${k}`;
+            map.set(scopedKey, rec);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Error loading custom_users_registry.json:', err);
+  }
+  return map;
+}
+
+export async function savePersistedCustomUsersRegistryAsync(
+  map: Map<string, RegisteredCustomUserRecord>
+): Promise<void> {
+  const obj: Record<string, RegisteredCustomUserRecord> = {};
+  for (const [k, v] of map.entries()) {
+    obj[k] = v;
+  }
+  await atomicWriteJsonFile(CUSTOM_USERS_REGISTRY_FILE_PATH, obj);
+}
+
+export function loadPersistedRevokedSessionsSync(): Map<string, number> {
+  const map = new Map<string, number>();
+  const now = Date.now();
+  try {
+    if (fs.existsSync(REVOKED_SESSIONS_FILE_PATH)) {
+      const raw = fs.readFileSync(REVOKED_SESSIONS_FILE_PATH, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        for (const [sid, exp] of Object.entries(parsed)) {
+          if (typeof exp === 'number' && exp > now) {
+            map.set(sid, exp);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Error loading revoked_sessions.json:', err);
+  }
+  return map;
+}
+
+export async function savePersistedRevokedSessionsAsync(map: Map<string, number>): Promise<void> {
+  const now = Date.now();
+  const obj: Record<string, number> = {};
+  for (const [sid, exp] of map.entries()) {
+    if (exp > now) {
+      obj[sid] = exp;
+    }
+  }
+  await atomicWriteJsonFile(REVOKED_SESSIONS_FILE_PATH, obj);
+}
+
+export function loadPersistedRevokedBeforeSync(): Map<string, number> {
+  const map = new Map<string, number>();
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  try {
+    if (fs.existsSync(REVOKED_BEFORE_FILE_PATH)) {
+      const raw = fs.readFileSync(REVOKED_BEFORE_FILE_PATH, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        for (const [key, ts] of Object.entries(parsed)) {
+          if (typeof ts === 'number' && ts > cutoff) {
+            map.set(key, ts);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Error loading revoked_before.json:', err);
+  }
+  return map;
+}
+
+export async function savePersistedRevokedBeforeAsync(map: Map<string, number>): Promise<void> {
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const obj: Record<string, number> = {};
+  for (const [key, ts] of map.entries()) {
+    if (ts > cutoff) {
+      obj[key] = ts;
+    }
+  }
+  await atomicWriteJsonFile(REVOKED_BEFORE_FILE_PATH, obj);
+}
+
+export function loadPersistedDeletedAccountsSync(): Set<string> {
+  const set = new Set<string>();
+  try {
+    if (fs.existsSync(DELETED_ACCOUNTS_FILE_PATH)) {
+      const raw = fs.readFileSync(DELETED_ACCOUNTS_FILE_PATH, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const clean = String(item || '').trim().toLowerCase();
+          if (clean) set.add(clean);
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Error loading deleted_accounts.json:', err);
+  }
+  return set;
+}
+
+export async function savePersistedDeletedAccountsAsync(set: Set<string>): Promise<void> {
+  await atomicWriteJsonFile(DELETED_ACCOUNTS_FILE_PATH, Array.from(set.values()));
+}
+
+export const SEED_DEFAULT_PASSWORD_HASH = hashPassword('123456');
+export const SEED_ADMIN_ALT_HASH = hashPassword('admin');
+
+export function isDemoSeedLoginEnabled(): boolean {
+  const raw = String(process.env.ALLOW_DEMO_SEED_LOGIN || '').trim().toLowerCase();
+  if (raw === 'false' || raw === '0') return false;
+  if (raw === 'true' || raw === '1') return true;
+  return process.env.NODE_ENV !== 'production';
+}
+
+export const SYSTEM_ACCOUNT_DIRECTORY: Record<
+  string,
+  { canonicalId: string; role: string; institution_id: string; defaultSecrets: string[] }
+> = {
+  'admin': { canonicalId: 'usr-admin-01', role: 'super_admin', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, SEED_ADMIN_ALT_HASH, hashPassword('01700000000')] },
+  'usr-admin-01': { canonicalId: 'usr-admin-01', role: 'super_admin', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, SEED_ADMIN_ALT_HASH, hashPassword('01700000000')] },
+  'admin@cdhnms.edu.bd': { canonicalId: 'usr-admin-01', role: 'super_admin', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, SEED_ADMIN_ALT_HASH, hashPassword('01700000000')] },
+  'shafaet1111@gmail.com': { canonicalId: 'usr-admin-01', role: 'super_admin', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, SEED_ADMIN_ALT_HASH, hashPassword('01700000000')] },
+  'usr-admin-01-inst': { canonicalId: 'usr-admin-01-inst', role: 'institution_admin', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01712345678')] },
+  'admin_cdhnms': { canonicalId: 'usr-admin-01-inst', role: 'institution_admin', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01712345678')] },
+  'principal@cdhnms.edu.bd': { canonicalId: 'usr-admin-01-inst', role: 'institution_admin', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01712345678')] },
+  'usr-acct-01': { canonicalId: 'usr-acct-01', role: 'accountant', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01822334455')] },
+  'accountant': { canonicalId: 'usr-acct-01', role: 'accountant', institution_id: 'inst-001', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01822334455')] },
+  'usr-admin-02': { canonicalId: 'usr-admin-02', role: 'principal', institution_id: 'inst-002', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01718990011')] },
+  'admin_duqma': { canonicalId: 'usr-admin-02', role: 'principal', institution_id: 'inst-002', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01718990011')] },
+  'usr-acct-02': { canonicalId: 'usr-acct-02', role: 'accountant', institution_id: 'inst-002', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01718990022')] },
+  'accountant_duqma': { canonicalId: 'usr-acct-02', role: 'accountant', institution_id: 'inst-002', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01718990022')] },
+  'usr-admin-03': { canonicalId: 'usr-admin-03', role: 'institution_admin', institution_id: 'inst-003', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01715889900'), hashPassword('01819223344')] },
+  'admin_alhera': { canonicalId: 'usr-admin-03', role: 'institution_admin', institution_id: 'inst-003', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01715889900'), hashPassword('01819223344')] },
+  'usr-acct-03': { canonicalId: 'usr-acct-03', role: 'accountant', institution_id: 'inst-003', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01715889922')] },
+  'accountant_alhera': { canonicalId: 'usr-acct-03', role: 'accountant', institution_id: 'inst-003', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01715889922')] },
+  'usr-admin-04': { canonicalId: 'usr-admin-04', role: 'principal', institution_id: 'inst-004', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01911556677')] },
+  'admin_likg': { canonicalId: 'usr-admin-04', role: 'principal', institution_id: 'inst-004', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01911556677')] },
+  'usr-acct-04': { canonicalId: 'usr-acct-04', role: 'accountant', institution_id: 'inst-004', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01911556688')] },
+  'accountant_likg': { canonicalId: 'usr-acct-04', role: 'accountant', institution_id: 'inst-004', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01911556688')] },
+  'usr-admin-05': { canonicalId: 'usr-admin-05', role: 'principal', institution_id: 'inst-005', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01612889900')] },
+  'admin_cmpti': { canonicalId: 'usr-admin-05', role: 'principal', institution_id: 'inst-005', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01612889900')] },
+  'usr-acct-05': { canonicalId: 'usr-acct-05', role: 'accountant', institution_id: 'inst-005', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01612889911')] },
+  'accountant_cmpti': { canonicalId: 'usr-acct-05', role: 'accountant', institution_id: 'inst-005', defaultSecrets: [SEED_DEFAULT_PASSWORD_HASH, hashPassword('01612889911')] },
+};
+
+export function getSystemAccountAliases(identifier: string): string[] {
+  const clean = String(identifier || '').trim();
+  if (!clean) return [];
+  const entry = SYSTEM_ACCOUNT_DIRECTORY[clean] || SYSTEM_ACCOUNT_DIRECTORY[clean.toLowerCase()];
+  if (!entry) return [];
+  return Object.entries(SYSTEM_ACCOUNT_DIRECTORY)
+    .filter(([, meta]) => meta.canonicalId === entry.canonicalId && meta.institution_id === entry.institution_id)
+    .map(([alias]) => alias);
+}
+
+export const ALLOWED_SYSTEM_ROLES = new Set<string>([
+  'super_admin',
+  'institution_admin',
+  'principal',
+  'vice_principal',
+  'madrasa_admin',
+  'nurani_admin',
+  'hifz_admin',
+  'school_admin',
+  'cadet_admin',
+  'coaching_admin',
+  'branch_admin',
+  'teacher',
+  'accountant',
+  'office_staff',
+  'admission_officer',
+  'exam_controller',
+  'librarian',
+  'hostel_super',
+  'student',
+  'guardian',
+]);
+
+export const AUTHORIZED_SUPER_ADMIN_UIDS = new Set<string>([
+  'admin',
+  'usr-admin-01',
+  'admin@cdhnms.edu.bd',
+  'shafaet1111@gmail.com',
+]);
+
+export const DELETE_AUTHORITY_ROLES = [
+  'super_admin',
+  'institution_admin',
+  'principal',
+];

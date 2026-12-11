@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#047857" />
+      <stop offset="100%" stop-color="#064e3b" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+  </defs>
+  <!-- Background Rounded Shield / Tile -->
+  <rect width="512" height="512" rx="128" fill="url(#grad)" />
+  
+  <!-- Outer Gold Border -->
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="none" stroke="url(#gold)" stroke-width="8" opacity="0.6" />
+  
+  <!-- Minaret & Dome Architecture Silhouette -->
+  <!-- Central Dome -->
+  <path d="M 256 120 C 220 170 200 220 200 250 L 312 250 C 312 220 292 170 256 120 Z" fill="#ffffff" />
+  <circle cx="256" cy="110" r="10" fill="url(#gold)" />
+  <path d="M 256 90 L 256 100" stroke="url(#gold)" stroke-width="4" stroke-linecap="round" />
+
+  <!-- Pillars -->
+  <rect x="170" y="250" width="172" height="18" rx="4" fill="url(#gold)" />
+  <rect x="180" y="268" width="152" height="34" fill="#ffffff" opacity="0.9" />
+  <path d="M 210 302 C 210 280 240 280 240 302" fill="#047857" />
+  <path d="M 272 302 C 272 280 302 280 302 302" fill="#047857" />
+
+  <!-- Open Quran / Book Base -->
+  <path d="M 256 340 Q 190 320 130 340 L 130 400 Q 190 380 256 400 Q 322 380 382 400 L 382 340 Q 322 320 256 340 Z" fill="#ffffff" />
+  <!-- Book Spine Center -->
+  <path d="M 256 340 L 256 402" stroke="url(#gold)" stroke-width="6" stroke-linecap="round" />
+  <!-- Book Ribbons / Lines -->
+  <path d="M 150 355 Q 190 342 240 355" stroke="#047857" stroke-width="3" fill="none" opacity="0.7" />
+  <path d="M 150 372 Q 190 359 240 372" stroke="#047857" stroke-width="3" fill="none" opacity="0.7" />
+  <path d="M 272 355 Q 322 342 362 355" stroke="#047857" stroke-width="3" fill="none" opacity="0.7" />
+  <path d="M 272 372 Q 322 359 362 372" stroke="#047857" stroke-width="3" fill="none" opacity="0.7" />
+
+  <!-- Modern Star Sparkles -->
+  <circle cx="160" cy="190" r="8" fill="url(#gold)" />
+  <circle cx="352" cy="190" r="8" fill="url(#gold)" />
+</svg>

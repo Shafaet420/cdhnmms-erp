@@ -1,0 +1,46 @@
+{
+  "inst-001": {
+    "hero_title_bn": "ছনগাঁও দারুল হিকমাহ্ নূরানী ও হাফিজিয়া মাদ্রাসায় আপনাকে স্বাগতম",
+    "hero_subtitle_bn": "কুরআনুল কারীমের সহীহ হিফজ, নূরানী শিক্ষা ও আধুনিক কম্পিউটার সমন্বিত আদর্শ দ্বীনি বিদ্যাপীঠ। সুশৃঙ্খল পরিবেশ ও অভিজ্ঞ উস্তাদমণ্ডলী দ্বারা পরিচালিত।",
+    "hero_title_en": "Welcome to Chongaon Darul Hikmah Nurani Madrasa",
+    "hero_subtitle_en": "Integrated Islamic and modern education with moral excellence and comprehensive care.",
+    "hero_banner_image": "https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80",
+    "banner_slides": [
+      {
+        "id": "slide-01",
+        "image_url": "https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80",
+        "title_bn": "মনোরম পরিবেশে নূরানী ও হিফজুল কুরআন বিভাগ",
+        "subtitle_bn": "অভিজ্ঞ হাফেজ ও উস্তাদদের প্রত্যক্ষ তত্ত্বাবধানে সহীহ তাজবীদ ও আমলী তরবিয়ত",
+        "badge": "ক্যাম্পাস ও পরিবেশ",
+        "link_action": "academic",
+        "is_active": true,
+        "order": 1
+      },
+      {
+        "id": "slide-02",
+        "image_url": "https://images.unsplash.com/photo-1585036156171-384164a8c675?w=1200&auto=format&fit=crop&q=80",
+        "title_bn": "নতুন শিক্ষাবর্ষে নূরানী ও হিফজ বিভাগে ভর্তি চলছে",
+        "subtitle_bn": "সীমিত আসনে দ্রুত আবেদন করুন — অনলাইন ও অফলাইনে ভর্তির সুবর্ণ সুযোগ",
+        "badge": "ভর্তি বিজ্ঞপ্তি ২০২৬",
+        "link_action": "apply",
+        "is_active": true,
+        "order": 2
+      },
+      {
+        "id": "slide-03",
+        "image_url": "https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200&auto=format&fit=crop&q=80",
+        "title_bn": "আন্তর্জাতিক মানের হিফজ ও কেরাত প্রশিক্ষণ",
+        "subtitle_bn": "সুন্দর সুর ও শুদ্ধ উচ্চারণে পবিত্র কুরআন হিফজ সম্পন্ন করার অনন্য ব্যবস্থা",
+        "badge": "হিফজুল কুরআন",
+        "link_action": "gallery",
+        "is_active": true,
+        "order": 3
+      }
+    ],
+    "primary_color": "#047857",
+    "admission_open": true,
+    "about_text_bn": "২০১৫ সালে প্রতিষ্ঠিত ছনগাঁও দারুল হিকমাহ নূরানী মাদ্রাসা লাকসামের এক শীর্ষস্থানীয় দ্বীনি শিক্ষা প্রতিষ্ঠান।",
+    "principal_message_bn": "আল্লাহ তায়ালার অশেষ মেহেরবানীতে ছনগাঁও দারুল হিকমাহ নূরানী মাদ্রাসা শিশুদের বিশুদ্ধ কুরআন তেলাওয়াত ও নৈতিক চরিত্র গঠনে নিরলস সেবা প্রদান করে আসছে।",
+    "institution_id": "inst-001"
+  }
+}

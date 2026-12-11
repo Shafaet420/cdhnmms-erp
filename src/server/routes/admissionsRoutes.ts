@@ -1,0 +1,700 @@
+import type { Express } from 'express';
+import {
+  verifyTenantGuard,
+  requireRoles,
+  verifyServerSessionToken,
+  STAFF_MANAGEMENT_ROLES,
+  DELETE_AUTHORITY_ROLES,
+  setServerUserPasswordHash,
+  type AuthRequest,
+} from '../../middleware/auth.ts';
+import { extractSessionCookie } from '../../middleware/authCrypto.ts';
+import {
+  createAdmission,
+  getAdmissions,
+  getAdmissionById,
+  updateAdmission,
+  deleteAdmission,
+} from '../../db/admissions.ts';
+import { createStudent, getStudents } from '../../db/students.ts';
+import { createInvoice, getInvoices, createTransaction, getTransactions } from '../../db/finance.ts';
+import { getTenantSettingsBundle } from '../../db/settings.ts';
+import { extractTenantId, resolveInstitutionStringId } from '../../db/tenant.ts';
+import { rateLimiter } from '../../middleware/security.ts';
+import {
+  normalizeBdMobile,
+  isValidBdMobile,
+  normalizeDigitsOnly,
+  isValidBirthRegNo,
+  isValidNid,
+  isFutureDate,
+} from '../../utils/numberValidation.ts';
+import { resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
+import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
+import {
+  APPROVABLE_ADMISSION_STATUSES,
+  validateAdmissionUpdatePayload,
+  maskPublicAdmissionRecord,
+  sanitizeAdmissionSubmitBody,
+} from '../studentAdmissionValidators.ts';
+import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+
+function normalizeAdmissionItem(raw: any): Record<string, any> {
+  const meta = raw?.metaPayload && typeof raw.metaPayload === 'object' ? raw.metaPayload : {};
+  return {
+    ...meta,
+    ...raw,
+    id: meta.id || String(raw?.id || ''),
+    application_no: raw?.applicationNo || raw?.application_no || meta.application_no || '',
+    applicant_name_bn: raw?.applicantNameBn || raw?.applicant_name_bn || meta.applicant_name_bn || '',
+    applicant_name_en: raw?.applicantNameEn || raw?.applicant_name_en || meta.applicant_name_en || '',
+    guardian_mobile: raw?.guardianMobile || raw?.guardian_mobile || meta.guardian_mobile || '',
+    workflow_status: raw?.workflow_status || raw?.status || meta.workflow_status || 'Submitted',
+    status: raw?.workflow_status || raw?.status || meta.workflow_status || 'Submitted',
+  };
+}
+
+function generateNextStudentId(existingStudents: any[], tenantId: string, year: string): string {
+  const prefix =
+    tenantId === 'inst-002'
+      ? `QWM-${year}-`
+      : tenantId === 'inst-003'
+      ? `CDT-${year}-`
+      : tenantId === 'inst-004'
+      ? `KGS-${year}-`
+      : tenantId === 'inst-005'
+      ? `TEC-${year}-`
+      : `STD-${year}-`;
+
+  const usedIds = new Set(
+    (existingStudents || []).map((s: any) =>
+      String(s.student_id || s.studentId || s.metaPayload?.student_id || '').trim()
+    )
+  );
+  let seq = (existingStudents || []).length + 1;
+  let candidate = `${prefix}${String(seq).padStart(4, '0')}`;
+  while (usedIds.has(candidate)) {
+    seq += 1;
+    candidate = `${prefix}${String(seq).padStart(4, '0')}`;
+  }
+  return candidate;
+}
+
+export function registerAdmissionsRoutes(app: Express) {
+  // Public & Staff Admission Tracking Endpoint
+  // - Unauthenticated callers MUST provide BOTH exact application_no AND 11-digit guardian mobile
+  //   and receive strictly allowlisted, partially masked PII.
+  // - Authenticated STAFF_MANAGEMENT_ROLES callers for the same tenant may search by single query.
+  app.get('/api/admissions/track', rateLimiter(60000, 25, 'admissions_track'), async (req, res) => {
+    try {
+      const tenantId = extractTenantId(req);
+      const sessionToken = String(req.headers['x-session-token'] || extractSessionCookie(req) || '');
+      const verifiedSession = verifyServerSessionToken(sessionToken);
+      const sessionRoles = verifiedSession
+        ? Array.isArray(verifiedSession.roles) && verifiedSession.roles.length > 0
+          ? verifiedSession.roles
+          : [verifiedSession.role]
+        : [];
+      const isAuthorizedStaff = Boolean(
+        verifiedSession &&
+          (verifiedSession.is_super_admin ||
+            (sessionRoles.some((r) => STAFF_MANAGEMENT_ROLES.includes(r)) &&
+              resolveInstitutionStringId(verifiedSession.institution_id) ===
+                resolveInstitutionStringId(tenantId)))
+      );
+
+      const admissionsList = await getAdmissions(tenantId);
+
+      if (isAuthorizedStaff && req.query.q && !req.query.mobile) {
+        const q = String(req.query.q || '').trim().toLowerCase();
+        if (q.length < 4) {
+          return res.json({ success: true, data: [] });
+        }
+        const cleanDigits = q.replace(/\D/g, '');
+        const matched = (admissionsList || []).filter((appItem: any) => {
+          const norm = normalizeAdmissionItem(appItem);
+          const appId = String(norm.id || '').toLowerCase();
+          const appNo = String(norm.application_no || '').toLowerCase();
+          const mobile = normalizeBdMobile(String(norm.guardian_mobile || '')).replace(/\D/g, '');
+          const birthReg = normalizeDigitsOnly(String(norm.birth_reg_no || '')).toLowerCase();
+          return (
+            appId === q ||
+            appNo === q ||
+            (cleanDigits.length >= 11 && mobile.slice(-11) === cleanDigits.slice(-11)) ||
+            (birthReg && birthReg.length >= 8 && birthReg === q)
+          );
+        });
+        return res.json({ success: true, data: matched.map(normalizeAdmissionItem) });
+      }
+
+      // Public 2-factor verification: Application No + Guardian Mobile MUST BOTH match
+      const rawAppNo = String(req.query.application_no || '').trim().toLowerCase();
+      const rawMobile = String(req.query.mobile || req.query.guardian_mobile || '').trim();
+      const normalizedMobile = normalizeBdMobile(rawMobile);
+
+      if (!rawAppNo || rawAppNo.length < 4 || !isValidBdMobile(normalizedMobile)) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'নিরাপত্তার স্বার্থে ভর্তি স্ট্যাটাস জানতে সঠিক আবেদন নম্বর (Application No) এবং অভিভাবকের ১১ ডিজিটের মোবাইল নম্বর—উভয়ই প্রদান করুন।',
+        });
+      }
+
+      const matched = (admissionsList || []).filter((appItem: any) => {
+        const norm = normalizeAdmissionItem(appItem);
+        const appNo = String(norm.application_no || '').trim().toLowerCase();
+        const appId = String(norm.id || '').trim().toLowerCase();
+        const storedMob = normalizeBdMobile(String(norm.guardian_mobile || ''));
+        const appMatches = appNo === rawAppNo || appId === rawAppNo;
+        const mobileMatches =
+          storedMob.length >= 11 && storedMob.slice(-11) === normalizedMobile.slice(-11);
+        return appMatches && mobileMatches;
+      });
+
+      return res.json({
+        success: true,
+        isMaskedPublic: true,
+        data: matched.map(maskPublicAdmissionRecord),
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  // Full Admissions List (Strictly restricted to STAFF_MANAGEMENT_ROLES)
+  app.get(
+    '/api/admissions',
+    verifyTenantGuard,
+    requireRoles(STAFF_MANAGEMENT_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        const tenantId = resolveAuthorizedTenantId(req);
+        const admissionsList = await getAdmissions(tenantId);
+        res.json({ success: true, data: admissionsList });
+      } catch (error: any) {
+        res.status(500).json({ success: false, error: toSafeClientError(error) });
+      }
+    }
+  );
+
+  app.post('/api/admissions', rateLimiter(60000, 15, 'admissions_submit'), async (req, res) => {
+    try {
+      const tenantId = extractTenantId(req);
+      const applicantName = String(
+        req.body?.applicant_name_bn || req.body?.applicant_name_en || req.body?.applicantNameBn || ''
+      ).trim();
+      if (!applicantName || applicantName.length > 200) {
+        return res.status(400).json({
+          success: false,
+          error: 'আবেদনকারীর নাম (সর্বোচ্চ ২০০ অক্ষর) প্রদান করা বাধ্যতামূলক।',
+        });
+      }
+      if (
+        !isSafeMediaUrl(req.body?.photo_url, true) ||
+        !isSafeMediaUrl(req.body?.birth_cert_url, true) ||
+        !isSafeMediaUrl(req.body?.previous_marksheet_url, true)
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: 'অবৈধ সংযুক্তি বা ছবির লিংক প্রদান করা হয়েছে।',
+        });
+      }
+      if (Array.isArray(req.body?.uploaded_documents)) {
+        for (const docItem of req.body.uploaded_documents) {
+          if (docItem && typeof docItem === 'object' && !isSafeMediaUrl(docItem.url, true)) {
+            return res.status(400).json({
+              success: false,
+              error: 'আপলোডকৃত ডকুমেন্টের লিংক নিরাপদ নয়।',
+            });
+          }
+        }
+      }
+
+      // Check if caller holds a verified STAFF_MANAGEMENT_ROLES session token
+      const sessionToken = String(req.headers['x-session-token'] || extractSessionCookie(req) || '');
+      const verifiedSession = verifyServerSessionToken(sessionToken);
+      const submitRoles = verifiedSession
+        ? Array.isArray(verifiedSession.roles) && verifiedSession.roles.length > 0
+          ? verifiedSession.roles
+          : [verifiedSession.role]
+        : [];
+      const isAuthorizedStaff = Boolean(
+        verifiedSession &&
+          (verifiedSession.is_super_admin || submitRoles.some((r) => STAFF_MANAGEMENT_ROLES.includes(r)))
+      );
+
+      const safeBody = sanitizeAdmissionSubmitBody(req.body);
+      if (!isAuthorizedStaff) {
+        // Force public online admission submissions into 'Submitted' status to block status injection
+        safeBody.workflow_status = 'Submitted';
+        safeBody.status = 'Submitted';
+        delete safeBody.approved_by;
+        delete safeBody.admitted_student_id;
+        delete safeBody.admission_invoice_no;
+        delete safeBody.rejection_reason;
+      } else if (safeBody.workflow_status === 'Approved' || safeBody.status === 'Approved') {
+        safeBody.workflow_status = 'Submitted';
+        safeBody.status = 'Submitted';
+      }
+
+      // Normalize Bengali digits & validate fields on server
+      const rawMobile = String(
+        safeBody.guardian_mobile || safeBody.mobile || safeBody.guardianMobile || ''
+      ).trim();
+      if (!rawMobile) {
+        return res.status(400).json({
+          success: false,
+          error: 'অভিভাবকের ১১ ডিজিটের মোবাইল নম্বর প্রদান করা আবশ্যক।',
+        });
+      }
+      const normalizedMobile = normalizeBdMobile(rawMobile);
+      if (!isValidBdMobile(normalizedMobile)) {
+        return res.status(400).json({
+          success: false,
+          error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর প্রদান করুন (যেমন: 017XXXXXXXX)।',
+        });
+      }
+      safeBody.guardian_mobile = normalizedMobile;
+
+      const rawBrn = String(safeBody.birth_reg_no || '').trim();
+      if (rawBrn) {
+        const normalizedBrn = normalizeDigitsOnly(rawBrn);
+        if (!isValidBirthRegNo(normalizedBrn)) {
+          return res.status(400).json({
+            success: false,
+            error: 'জন্ম নিবন্ধন নম্বর অবশ্যই সঠিক ১৭ ডিজিটের হতে হবে।',
+          });
+        }
+        safeBody.birth_reg_no = normalizedBrn;
+      }
+
+      const rawFatherNid = String(safeBody.father_nid || '').trim();
+      if (rawFatherNid) {
+        const normalizedFatherNid = normalizeDigitsOnly(rawFatherNid);
+        if (!isValidNid(normalizedFatherNid)) {
+          return res.status(400).json({
+            success: false,
+            error: 'পিতার এনআইডি (NID) নম্বর অবশ্যই ১০, ১৩ অথবা ১৭ ডিজিটের হতে হবে।',
+          });
+        }
+        safeBody.father_nid = normalizedFatherNid;
+      }
+
+      const rawMotherNid = String(safeBody.mother_nid || '').trim();
+      if (rawMotherNid) {
+        const normalizedMotherNid = normalizeDigitsOnly(rawMotherNid);
+        if (!isValidNid(normalizedMotherNid)) {
+          return res.status(400).json({
+            success: false,
+            error: 'মাতার এনআইডি (NID) নম্বর অবশ্যই ১০, ১৩ অথবা ১৭ ডিজিটের হতে হবে।',
+          });
+        }
+        safeBody.mother_nid = normalizedMotherNid;
+      }
+
+      if (safeBody.dob && isFutureDate(String(safeBody.dob))) {
+        return res.status(400).json({
+          success: false,
+          error: 'জন্ম তারিখ ভবিষ্যতের কোনো তারিখ হতে পারবে না।',
+        });
+      }
+
+      const targetInst =
+        isAuthorizedStaff && verifiedSession && !verifiedSession.is_super_admin
+          ? resolveInstitutionStringId(verifiedSession.institution_id)
+          : resolveInstitutionStringId(safeBody.institution_id || safeBody.institutionId || tenantId);
+
+      // Same-session + same Birth Registration Number duplicate guard
+      if (safeBody.birth_reg_no) {
+        const existingAdmissions = await getAdmissions(targetInst);
+        const incomingSession = String(
+          safeBody.session_id || safeBody.session || new Date().getFullYear()
+        ).trim();
+        const incomingId = String(safeBody.id || '').trim();
+        const duplicate = (existingAdmissions || []).find((a: any) => {
+          const payload =
+            a?.metaPayload && typeof a.metaPayload === 'object' ? { ...a.metaPayload, ...a } : a;
+          const existingId = String(payload?.metaPayload?.id || payload?.id || '').trim();
+          if (incomingId && existingId && incomingId === existingId) return false;
+          const status = String(payload?.workflow_status || payload?.status || '').trim();
+          if (status === 'Rejected') return false;
+          const existingBrn = normalizeDigitsOnly(
+            payload?.birth_reg_no || payload?.metaPayload?.birth_reg_no || ''
+          );
+          if (!existingBrn || existingBrn !== safeBody.birth_reg_no) return false;
+          const existingSession = String(
+            payload?.session_id || payload?.metaPayload?.session_id || payload?.session || incomingSession
+          ).trim();
+          return existingSession === incomingSession;
+        });
+
+        if (duplicate) {
+          const dupAppNo =
+            duplicate.application_no || duplicate.applicationNo || duplicate.metaPayload?.application_no || '';
+          return res.status(409).json({
+            success: false,
+            error: `এই শিক্ষাবর্ষে (${incomingSession}) এই জন্ম নিবন্ধন নম্বর দিয়ে ইতোমধ্যে একটি ভর্তি আবেদন${dupAppNo ? ` (${dupAppNo})` : ''} জমা দেওয়া হয়েছে।`,
+          });
+        }
+      }
+
+      const admission = await createAdmission({
+        ...safeBody,
+        institution_id: targetInst,
+      });
+
+      await appendServerAuditLog(
+        isAuthorizedStaff ? ({ user: verifiedSession, headers: req.headers, socket: req.socket } as any) : undefined,
+        {
+          institution_id: targetInst,
+          action_type: 'CREATE',
+          module: 'AdmissionManagement',
+          target_id: String(admission.application_no || admission.id || ''),
+          details: `নতুন ভর্তি আবেদন গৃহীত হয়েছে (${isAuthorizedStaff ? 'স্টাফ এন্ট্রি' : 'পাবলিক অনলাইন ফর্ম'}): ${applicantName} (${admission.application_no})।`,
+          severity: 'info',
+          compliance_tag: 'ADMISSION_SUBMITTED',
+        }
+      );
+
+      res.json({ success: true, data: admission });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  // Update Admission with Workflow State-Machine Enforcement
+  app.put(
+    '/api/admissions/:id',
+    verifyTenantGuard,
+    requireRoles(STAFF_MANAGEMENT_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        const tenantId = resolveAuthorizedTenantId(req);
+        const existing = await getAdmissionById(req.params.id, tenantId);
+        if (!existing) {
+          return res.status(404).json({
+            success: false,
+            error: 'সংশ্লিষ্ট ভর্তি আবেদন খুঁজে পাওয়া যায়নি।',
+          });
+        }
+
+        const normExisting = normalizeAdmissionItem(existing);
+        const validation = validateAdmissionUpdatePayload(normExisting.workflow_status, req.body);
+        if ('error' in validation) {
+          return res
+            .status(validation.statusCode || 400)
+            .json({ success: false, error: validation.error });
+        }
+
+        const updated = await updateAdmission(req.params.id, validation.data, tenantId);
+        if (!updated) {
+          return res.status(404).json({
+            success: false,
+            error: 'ভর্তি আবেদন আপডেট করা যায়নি।',
+          });
+        }
+
+        const nextStatus = validation.data.workflow_status || normExisting.workflow_status;
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: nextStatus === 'Rejected' ? 'REJECT' : 'UPDATE',
+          module: 'AdmissionManagement',
+          target_id: String(normExisting.application_no || req.params.id),
+          details: `ভর্তি আবেদন (${normExisting.application_no}) অবস্থা হালনাগাদ: ${normExisting.workflow_status} → ${nextStatus}${validation.data.rejection_reason ? ` | কারণ: ${validation.data.rejection_reason}` : ''}।`,
+          severity: nextStatus === 'Rejected' ? 'medium' : 'info',
+          previous_state: normExisting.workflow_status,
+          new_state: nextStatus,
+          compliance_tag: 'ADMISSION_STATUS_UPDATED',
+        });
+
+        res.json({ success: true, data: updated });
+      } catch (error: any) {
+        res.status(500).json({ success: false, error: toSafeClientError(error) });
+      }
+    }
+  );
+
+  // Server-Atomic Admission Approval Endpoint (Concurrency-Locked & Idempotent)
+  app.post(
+    '/api/admissions/:id/approve',
+    verifyTenantGuard,
+    requireRoles(STAFF_MANAGEMENT_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        const tenantId = resolveAuthorizedTenantId(req);
+        const outcome = await withKeyLock(`admission_approve:${tenantId}`, async () => {
+          const existing = await getAdmissionById(req.params.id, tenantId);
+          if (!existing) {
+            return {
+              status: 404,
+              body: { success: false, error: 'ভর্তি আবেদনটি খুঁজে পাওয়া যায়নি।' },
+            };
+          }
+
+          const appItem = normalizeAdmissionItem(existing);
+          const currentStatus = String(appItem.workflow_status || 'Submitted').trim();
+          if (currentStatus === 'Approved') {
+            return {
+              status: 409,
+              body: {
+                success: false,
+                error: `এই আবেদনটি (${appItem.application_no}) ইতোমধ্যেই অনুমোদিত হয়েছে (স্টুডেন্ট আইডি: ${appItem.admitted_student_id || 'নথিভুক্ত'})।`,
+              },
+            };
+          }
+          if (!APPROVABLE_ADMISSION_STATUSES.has(currentStatus)) {
+            return {
+              status: 409,
+              body: {
+                success: false,
+                error: `"${currentStatus}" অবস্থায় থাকা আবেদন সরাসরি অনুমোদন করা যাবে না। প্রথমে "Under Review" অবস্থায় আনুন।`,
+              },
+            };
+          }
+
+          const existingStudents = await getStudents(tenantId);
+          const sessionYear = String(
+            appItem.session_id || appItem.session || new Date().getFullYear()
+          ).trim();
+          const targetClassId = String(
+            req.body?.class_id || appItem.applied_class_id || appItem.class_id || 'cls-nurani-1'
+          ).trim();
+          const targetSectionId = String(req.body?.section_id || appItem.section_id || 'ক').trim() || 'ক';
+
+          // Duplicate active BRN check against already admitted students
+          const appBrn = appItem.birth_reg_no ? normalizeDigitsOnly(String(appItem.birth_reg_no)) : '';
+          if (appBrn) {
+            const dupStudent = (existingStudents || []).find((s: any) => {
+              const sMeta = s.metaPayload || {};
+              const sStatus = String(s.status || sMeta.status || 'active').toLowerCase();
+              if (sStatus === 'transferred' || sStatus === 'archived') return false;
+              const sBrn = normalizeDigitsOnly(String(sMeta.birth_reg_no || s.birth_reg_no || ''));
+              return Boolean(sBrn && sBrn === appBrn);
+            });
+            if (dupStudent) {
+              return {
+                status: 409,
+                body: {
+                  success: false,
+                  error: `এই জন্ম নিবন্ধন নম্বর (${appBrn}) দিয়ে ইতোমধ্যে একজন শিক্ষার্থী (${dupStudent.fullNameBn || dupStudent.metaPayload?.name_bn || dupStudent.studentId}) ভর্তি আছে।`,
+                },
+              };
+            }
+          }
+
+          const generatedStudentId = generateNextStudentId(existingStudents, tenantId, sessionYear);
+          const todayIso = new Date().toISOString().split('T')[0];
+          const guardianMobile = normalizeBdMobile(String(appItem.guardian_mobile || ''));
+          const studentRecordId = `std-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+          // 1. Create student atomically with unique (class_id, section_id) roll_no
+          const createdStudent = await createStudent({
+            id: studentRecordId,
+            institution_id: tenantId,
+            student_id: generatedStudentId,
+            name_bn: appItem.applicant_name_bn || appItem.applicant_name_en || 'শিক্ষার্থী',
+            name_en: appItem.applicant_name_en || appItem.applicant_name_bn || 'Student',
+            class_id: targetClassId,
+            section_id: targetSectionId,
+            shift: appItem.shift || 'Morning',
+            gender: appItem.gender || 'Male',
+            dob: appItem.dob || '2018-01-01',
+            blood_group: appItem.blood_group || 'A+',
+            religion: appItem.religion || 'Islam',
+            nationality: 'Bangladeshi',
+            birth_reg_no: appBrn || undefined,
+            present_address: appItem.present_address || '',
+            permanent_address: appItem.permanent_address || appItem.present_address || '',
+            admission_no: appItem.application_no,
+            admission_date: todayIso,
+            father_name: appItem.father_name || appItem.father_name_bn || '',
+            father_nid: appItem.father_nid || undefined,
+            mother_name: appItem.mother_name || appItem.mother_name_bn || '',
+            mother_nid: appItem.mother_nid || undefined,
+            guardian_name: appItem.guardian_name || appItem.father_name || 'অভিভাবক',
+            guardian_mobile: guardianMobile,
+            mobile: guardianMobile,
+            guardian_id: `grd-${generatedStudentId}`,
+            photo_url: appItem.photo_url || undefined,
+            previous_school: appItem.previous_school || appItem.previous_institution || '',
+            qr_token: `QR-VERIFY-${generatedStudentId}`,
+            status: 'active',
+            session_id: sessionYear,
+            _auto_roll: true,
+          });
+
+          const finalStudentId = String(createdStudent.student_id || generatedStudentId);
+          const finalRollNo = String(createdStudent.roll_no || '01');
+
+          // 2. Provision tenant-scoped server-side default credentials (hashed only; NEVER returned or logged in plaintext)
+          if (guardianMobile) {
+            setServerUserPasswordHash(finalStudentId, guardianMobile, tenantId, [
+              createdStudent.id,
+              appItem.application_no,
+              guardianMobile,
+              `grd-${finalStudentId}`,
+            ]);
+          }
+
+          // 3. Create idempotent admission fee invoice in fee ledger
+          const bundle = await getTenantSettingsBundle(tenantId);
+          const feeStructures = Array.isArray(bundle?.feeStructures) ? bundle.feeStructures : [];
+          const matchingFee = feeStructures.find(
+            (fs: any) =>
+              (fs.class_id === targetClassId || !fs.class_id) &&
+              /ভর্তি|admission/i.test(String(fs.fee_head || fs.title || fs.category || ''))
+          );
+          const requestedFee = Number(req.body?.admission_fee_amount);
+          const totalAdmissionFee =
+            Number.isFinite(requestedFee) && requestedFee >= 0
+              ? Math.min(500_000, Math.round(requestedFee))
+              : Number(matchingFee?.amount) > 0
+              ? Math.round(Number(matchingFee.amount))
+              : 1500;
+          const requestedPaid = Number(req.body?.paid_amount ?? appItem.admission_fee_paid ?? 0);
+          const paidAmount =
+            Number.isFinite(requestedPaid) && requestedPaid > 0
+              ? Math.min(totalAdmissionFee, Math.round(requestedPaid))
+              : 0;
+
+          const invoiceNo = `ADM-INV-${finalStudentId}`;
+          const existingInvoices = await getInvoices(tenantId);
+          const alreadyHasInv = (existingInvoices || []).find(
+            (i: any) => String(i.invoice_no || i.invoiceNo || '') === invoiceNo
+          );
+          const createdInvoice =
+            alreadyHasInv ||
+            (await createInvoice({
+              id: `inv-adm-${finalStudentId}`,
+              institution_id: tenantId,
+              invoice_no: invoiceNo,
+              student_id: finalStudentId,
+              student_name: createdStudent.name_bn,
+              class_id: targetClassId,
+              month: 'ভর্তি ফি',
+              fee_head: 'ভর্তি ও সেশন ফি',
+              items: [{ title: 'ভর্তি ও সেশন ফি', amount: totalAdmissionFee }],
+              total_amount: totalAdmissionFee,
+              waiver_discount: 0,
+              paid_amount: paidAmount,
+              due_amount: Math.max(0, totalAdmissionFee - paidAmount),
+              status: paidAmount >= totalAdmissionFee ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid',
+              issue_date: todayIso,
+              due_date: todayIso,
+            }));
+
+          // 3b. Atomically record idempotent Income cashbook voucher when admission fee is paid on approval
+          let createdTransaction: any = null;
+          if (paidAmount > 0) {
+            const admVoucherNo = `CR-ADM-${finalStudentId}`;
+            const existingTxs = await getTransactions(tenantId);
+            const alreadyHasTx = (existingTxs || []).find(
+              (t: any) =>
+                String(t.voucher_no || t.voucherNo || t.metaPayload?.voucher_no || '') === admVoucherNo ||
+                String(t.reference_invoice_no || t.metaPayload?.reference_invoice_no || '') === invoiceNo
+            );
+            createdTransaction =
+              alreadyHasTx ||
+              (await createTransaction({
+                id: `tx-adm-${finalStudentId}`,
+                voucher_no: admVoucherNo,
+                date: todayIso,
+                type: 'Income',
+                category_head: 'ভর্তি ও সেশন ফি',
+                amount: paidAmount,
+                description: `${createdStudent.name_bn} (${finalStudentId})-এর ভর্তি ফি আদায় (রশিদ: ${invoiceNo})`,
+                payment_method: String(req.body?.payment_method || appItem.payment_method || 'ক্যাশ / অনলাইন'),
+                student_id: finalStudentId,
+                reference_invoice_no: invoiceNo,
+                handled_by: req.user?.name || req.user?.uid || 'ভর্তি শাখা',
+                institution_id: tenantId,
+              }));
+          }
+
+          // 4. Mark admission as Approved atomically with linked student & invoice IDs
+          const updatedAdmission = await updateAdmission(
+            req.params.id,
+            {
+              workflow_status: 'Approved',
+              status: 'Approved',
+              admitted_student_id: finalStudentId,
+              admitted_roll_no: finalRollNo,
+              admission_invoice_no: invoiceNo,
+              approved_by: req.user?.name || req.user?.uid || 'Admin',
+              approved_at: new Date().toISOString(),
+              review_notes:
+                typeof req.body?.review_notes === 'string'
+                  ? req.body.review_notes.trim().slice(0, 500)
+                  : appItem.review_notes,
+            },
+            tenantId
+          );
+
+          // 5. Server-side tamper-evident audit entry (ZERO plaintext passwords)
+          await appendServerAuditLog(req, {
+            institution_id: tenantId,
+            action_type: 'APPROVE',
+            module: 'AdmissionManagement',
+            target_id: String(appItem.application_no || req.params.id),
+            details: `ভর্তি অনুমোদন সম্পন্ন: ${createdStudent.name_bn} (আবেদন নং: ${appItem.application_no}) → স্টুডেন্ট আইডি: ${finalStudentId}, রোল: ${finalRollNo}, ইনভয়েস: ${invoiceNo}। স্টুডেন্ট ও অভিভাবক পোর্টাল অ্যাকাউন্ট নিরাপদভাবে সক্রিয় করা হয়েছে (পাসওয়ার্ড গোপন)।`,
+            severity: 'medium',
+            previous_state: currentStatus,
+            new_state: 'Approved',
+            compliance_tag: 'ADMISSION_ATOMIC_APPROVE',
+          });
+
+          return {
+            status: 200,
+            body: {
+              success: true,
+              data: {
+                admission: updatedAdmission,
+                student: createdStudent,
+                invoice: createdInvoice,
+                transaction: createdTransaction,
+              },
+            },
+          };
+        });
+
+        return res.status(outcome.status).json(outcome.body);
+      } catch (error: any) {
+        res.status(500).json({ success: false, error: toSafeClientError(error) });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admissions/:id',
+    verifyTenantGuard,
+    requireRoles(DELETE_AUTHORITY_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        const tenantId = resolveAuthorizedTenantId(req);
+        const existing = await getAdmissionById(req.params.id, tenantId);
+        if (!existing) {
+          return res.status(404).json({
+            success: false,
+            error: 'মুছে ফেলার জন্য ভর্তি আবেদন খুঁজে পাওয়া যায়নি।',
+          });
+        }
+        const normExisting = normalizeAdmissionItem(existing);
+        await deleteAdmission(req.params.id, tenantId);
+
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'DELETE',
+          module: 'AdmissionManagement',
+          target_id: String(normExisting.application_no || req.params.id),
+          details: `ভর্তি আবেদন অপসারণ করা হয়েছে: ${normExisting.applicant_name_bn || req.params.id} (${normExisting.application_no})।`,
+          severity: 'high',
+          compliance_tag: 'ADMISSION_DELETED',
+        });
+
+        res.json({ success: true });
+      } catch (error: any) {
+        res.status(500).json({ success: false, error: toSafeClientError(error) });
+      }
+    }
+  );
+}
