@@ -70,6 +70,7 @@ export const uploadBrandingAssetToServer = async (
   width?: number;
   height?: number;
   updatedAt?: string;
+  serverInstitution?: Institution;
   error?: string;
 }> => {
   const check = await validateImageFileWithMagicBytes(file, 10 * 1024 * 1024);
@@ -114,6 +115,7 @@ export const uploadBrandingAssetToServer = async (
     width: optimized.width,
     height: optimized.height,
     updatedAt: serverInst?.updated_at,
+    serverInstitution: serverInst,
   };
 };
 
@@ -160,12 +162,16 @@ export const flushSettingsToServerEndpoints = async (params: {
 
   let gatewaysOk = true;
   if (flushGateways) {
+    const gatewayPayload: Record<string, any> = { paymentGateways };
+    if (Array.isArray(smsGateways) && smsGateways.length > 0 && (params as any).includeSmsGateways) {
+      gatewayPayload.smsGateways = smsGateways;
+    }
     const gatewaysRes = await fetchWithAuthRetry(
       '/api/settings/gateways',
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paymentGateways, smsGateways }),
+        body: JSON.stringify(gatewayPayload),
       },
       targetInstId
     );

@@ -16,6 +16,11 @@ import { UnifiedDiaryAndRoutineColumn } from './student-guardian-unified/Unified
 import { UnifiedFinanceResultsNoticesColumn } from './student-guardian-unified/UnifiedFinanceResultsNoticesColumn';
 import { UnifiedDashboardModals } from './student-guardian-unified/UnifiedDashboardModals';
 import { doesMarkMatchStudent } from '../../utils/examGradingEngine';
+import {
+  getInvoiceDueAmount,
+  isInvoiceCancelledOrRefunded,
+  isInvoicePendingVerification,
+} from '../portals/fee-finance/feeFinanceHelpers';
 
 export const StudentGuardianUnifiedDashboard: React.FC = () => {
   const {
@@ -47,7 +52,7 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
     likeStudentPerformance,
   } = useAcademic();
 
-  const { invoices = [], collectFeePayment } = useFinance();
+  const { invoices = [], payStudentInvoiceOnline } = useFinance();
 
   const [perspectiveMode, setPerspectiveMode] = useState<'guardian' | 'student'>(
     currentUserRole === 'guardian' ? 'guardian' : 'student'
@@ -153,7 +158,7 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
     guardianObj?.father_name_en ||
     'তথ্য প্রদান করা হয়নি';
   const guardianMobile =
-    activeStudent?.guardian_mobile || activeStudent?.mobile || guardianObj?.mobile || institution.phone || '--';
+    activeStudent?.guardian_mobile || activeStudent?.mobile || guardianObj?.mobile || '--';
 
   const todayStr = new Date().toISOString().split('T')[0];
 
@@ -187,15 +192,18 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
   }, [invoices, activeStudent]);
 
   const unpaidInvoices = useMemo(
-    () => studentInvoices.filter((i) => i.status !== 'Paid' && (i.due_amount || i.total_amount) > 0),
+    () =>
+      studentInvoices.filter(
+        (i) => !isInvoiceCancelledOrRefunded(i) && i.status !== 'Paid' && getInvoiceDueAmount(i) > 0
+      ),
     [studentInvoices]
   );
   const paidInvoices = useMemo(
-    () => studentInvoices.filter((i) => i.status === 'Paid'),
+    () => studentInvoices.filter((i) => !isInvoiceCancelledOrRefunded(i) && i.status === 'Paid'),
     [studentInvoices]
   );
   const totalDueAmount = useMemo(
-    () => unpaidInvoices.reduce((sum, inv) => sum + Number(inv.due_amount || inv.total_amount || 0), 0),
+    () => unpaidInvoices.reduce((sum, inv) => sum + getInvoiceDueAmount(inv), 0),
     [unpaidInvoices]
   );
 
@@ -292,31 +300,49 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
   };
 
   const handleOpenGatewayModal = (invoice: any) => {
+    if (!invoice || isInvoiceCancelledOrRefunded(invoice)) return;
+    if (isInvoicePendingVerification(invoice)) {
+      showToast('এই রশিদের অনলাইন পেমেন্ট ইতিমধ্যে হিসাব বিভাগে যাচাইাধীন রয়েছে।', 'info');
+      return;
+    }
+    if (getInvoiceDueAmount(invoice) <= 0) {
+      showToast('এই রশিদে কোনো বকেয়া অবশিষ্ট নেই।', 'info');
+      return;
+    }
     setGatewayModalInvoice(invoice);
-    setGatewayMobile(guardianMobile !== '--' ? guardianMobile : institution.phone || '01819876543');
+    setGatewayMobile(guardianMobile !== '--' ? guardianMobile : '');
     setGatewayPin('');
   };
 
-  const handleConfirmPayment = (e: React.FormEvent) => {
+  const handleConfirmPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!gatewayModalInvoice) return;
-    if (!gatewayMobile.trim() || gatewayPin.trim().length < 4) {
-      showToast('অনুগ্রহ করে সঠিক মোবাইল নম্বর ও ৪ সংখ্যার পিন দিন', 'warning');
+    if (!gatewayModalInvoice || isProcessingPayment) return;
+    const cleanMobile = gatewayMobile.trim();
+    const cleanTrx = gatewayPin.trim();
+    if (!cleanMobile || cleanMobile.replace(/\D/g, '').length < 10) {
+      showToast('অনুগ্রহ করে সঠিক পেমেন্ট একাউন্ট মোবাইল নম্বর দিন।', 'warning');
+      return;
+    }
+    if (cleanTrx.length < 4 || !/^[A-Za-z0-9_-]{4,40}$/.test(cleanTrx)) {
+      showToast('অনুগ্রহ করে সঠিক ট্রানজেকশন আইডি (TrxID — কমপক্ষে ৪ অক্ষর) দিন।', 'warning');
       return;
     }
     const inv = gatewayModalInvoice;
-    const amount = Number(inv.due_amount || inv.total_amount || 0);
     setIsProcessingPayment(true);
-    setTimeout(() => {
-      const txnId = `TXN-${selectedGatewayProvider.toUpperCase()}-${Date.now().toString().slice(-6)}`;
-      collectFeePayment(inv.id, amount, selectedGatewayProvider, txnId);
+    try {
+      const result = await payStudentInvoiceOnline({
+        invoiceId: inv.id,
+        paymentMethod: selectedGatewayProvider,
+        payerMobile: cleanMobile,
+        referenceCode: cleanTrx,
+      });
+      if (result?.success) {
+        setGatewayModalInvoice(null);
+        setGatewayPin('');
+      }
+    } finally {
       setIsProcessingPayment(false);
-      setGatewayModalInvoice(null);
-      showToast(
-        `মুবারকবাদ! ${selectedGatewayProvider}-এর মাধ্যমে ৳${amount} ফি পরিশোধ সফল হয়েছে (TrxID: ${txnId})`,
-        'success'
-      );
-    }, 650);
+    }
   };
 
   const handleGuardianSignSubmit = (diaryId: string) => {

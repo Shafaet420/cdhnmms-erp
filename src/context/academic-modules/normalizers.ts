@@ -188,6 +188,16 @@ export const normalizeStudent = (raw: any): Student => {
   };
 };
 
+const normalizeEmployeeStatus = (rawStatus: unknown): 'active' | 'inactive' | 'leave' | 'resigned' => {
+  const val = String(rawStatus ?? '').trim().toLowerCase();
+  if (val === 'inactive' || val === 'leave' || val === 'resigned') return val;
+  return 'active';
+};
+
+const normalizeEmployeeGender = (rawGender: unknown): 'Male' | 'Female' => {
+  return String(rawGender ?? '').trim().toLowerCase() === 'female' ? 'Female' : 'Male';
+};
+
 export const normalizeTeacher = (raw: any): Teacher => {
   const meta = raw.metaPayload || raw.meta_payload || {};
   const nameBn =
@@ -250,6 +260,13 @@ export const normalizeTeacher = (raw: any): Teacher => {
     ? rawAssignedClasses.map((cid) => normalizeClassId(cid, instId))
     : [defaultClassId];
 
+  const resolvedPhoto =
+    meta.photo_url !== undefined
+      ? meta.photo_url
+      : raw.photo_url !== undefined
+      ? raw.photo_url
+      : '';
+
   return {
     ...raw,
     ...meta,
@@ -267,11 +284,11 @@ export const normalizeTeacher = (raw: any): Teacher => {
     qualification,
     mobile: raw.mobile || meta.mobile || '',
     email: raw.email || meta.email || '',
-    photo_url:
-      meta.photo_url ||
-      raw.photo_url ||
-      'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80',
+    gender: normalizeEmployeeGender(meta.gender ?? raw.gender),
+    photo_url: typeof resolvedPhoto === 'string' ? resolvedPhoto.trim() : '',
     blood_group: meta.blood_group || raw.blood_group || 'O+',
+    nid: meta.nid || raw.nid || '',
+    address: meta.address || raw.address || '',
     joining_date: meta.joining_date || raw.joining_date || '2020-01-01',
     salary_amount: Number(meta.salary_amount ?? raw.salary_amount ?? 25000),
     experience_years: Number(meta.experience_years ?? raw.experience_years ?? 5),
@@ -280,15 +297,29 @@ export const normalizeTeacher = (raw: any): Teacher => {
       meta.assigned_subjects ||
       raw.assigned_subjects ||
       [isNonMadrasa ? 'বাংলা ও ইংরেজি' : 'কুরআনুল কারীম ও তাজবীদ'],
-    status: (raw.status || meta.status || 'active').toLowerCase(),
+    status: normalizeEmployeeStatus(raw.status ?? meta.status),
     qr_token: meta.qr_token || raw.qr_token || `QR-${teacherId}-VERIFIED`,
   };
 };
 
 export const normalizeStaff = (raw: any): Staff => {
-  const meta = raw.metaPayload || {};
-  const staffId = raw.staffId || raw.staff_id || meta.staff_id || meta.employee_id || `STF-${raw.id || '001'}`;
+  const meta = raw.metaPayload || raw.meta_payload || {};
+  const staffId =
+    raw.employee_id ||
+    meta.employee_id ||
+    raw.staffId ||
+    raw.staff_id ||
+    meta.staff_id ||
+    `STF-${raw.id || '001'}`;
+  const resolvedPhoto =
+    meta.photo_url !== undefined
+      ? meta.photo_url
+      : raw.photo_url !== undefined
+      ? raw.photo_url
+      : '';
+
   return {
+    ...raw,
     ...meta,
     id: String(meta.id || raw.id || `stf-${Date.now()}`),
     institution_id: resolveInstCode(meta.institution_id || raw.institution_id || raw.institutionId || 'inst-001'),
@@ -298,13 +329,19 @@ export const normalizeStaff = (raw: any): Staff => {
     permissions: raw.permissions || meta.permissions || [],
     name_bn: meta.name_bn || raw.name_bn || 'মোঃ কর্মকর্তা',
     name_en: raw.fullNameEn || raw.name_en || meta.name_en || 'Staff Member',
-    designation: meta.designation || 'কর্মকর্তা',
-    department: meta.department || 'প্রশাসনিক শাখা',
-    salary_amount: meta.salary_amount || 20000,
+    designation: meta.designation || raw.designation || 'কর্মকর্তা',
+    department: meta.department || raw.department || 'প্রশাসনিক শাখা',
+    salary_amount: Number(meta.salary_amount ?? raw.salary_amount ?? 20000),
     mobile: raw.mobile || meta.mobile || '',
     email: raw.email || meta.email || '',
-    joining_date: meta.joining_date || '2020-01-01',
-    status: (raw.status || meta.status || 'active').toLowerCase(),
+    gender: normalizeEmployeeGender(meta.gender ?? raw.gender),
+    blood_group: meta.blood_group || raw.blood_group || '',
+    nid: meta.nid || raw.nid || '',
+    address: meta.address || raw.address || '',
+    photo_url: typeof resolvedPhoto === 'string' ? resolvedPhoto.trim() : '',
+    qr_token: meta.qr_token || raw.qr_token || `QR-${staffId}-VERIFIED`,
+    joining_date: meta.joining_date || raw.joining_date || '2020-01-01',
+    status: normalizeEmployeeStatus(raw.status ?? meta.status),
   };
 };
 

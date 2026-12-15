@@ -36,7 +36,16 @@ export interface FeeInvoice {
   collected_by?: string;
   qr_token: string;
   transaction_id?: string;
+  payer_mobile?: string;
   verification_status?: 'Verified' | 'Pending_Verification' | 'Pending Verification' | 'Rejected';
+  verification_note?: string;
+  pending_payment?: {
+    payment_method?: string;
+    transaction_id?: string;
+    payer_mobile?: string;
+    amount?: number;
+    submitted_at?: string;
+  } | null;
   cancel_reason?: string;
   refund_reason?: string;
   cancelled_at?: string;

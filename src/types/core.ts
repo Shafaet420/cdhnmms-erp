@@ -72,6 +72,14 @@ export interface PlatformDomainConfig {
   root_domain_institution_id?: string;
 }
 
+export type IdCardTemplateId =
+  | 'emerald_arch'
+  | 'golden_crescent'
+  | 'sunset_coral'
+  | 'sapphire_sky'
+  | 'aurora_landscape'
+  | 'solar_ribbon';
+
 export interface Institution {
   id: string;
   name_bn: string;
@@ -105,6 +113,8 @@ export interface Institution {
   theme_color_primary?: string;
   secondary_color: string;
   accent_color: string;
+  id_card_template?: IdCardTemplateId;
+  id_card_use_brand_colors?: boolean;
   subdomain?: string;
   domain?: string;
   custom_domains?: string[];

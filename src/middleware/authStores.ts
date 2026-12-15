@@ -133,9 +133,11 @@ export async function savePersistedRevokedSessionsAsync(map: Map<string, number>
   await atomicWriteJsonFile(REVOKED_SESSIONS_FILE_PATH, obj);
 }
 
+const REVOKED_BEFORE_RETENTION_MS = 31 * 24 * 60 * 60 * 1000; // 31 days (> 30-day max portal session TTL)
+
 export function loadPersistedRevokedBeforeSync(): Map<string, number> {
   const map = new Map<string, number>();
-  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - REVOKED_BEFORE_RETENTION_MS;
   try {
     if (fs.existsSync(REVOKED_BEFORE_FILE_PATH)) {
       const raw = fs.readFileSync(REVOKED_BEFORE_FILE_PATH, 'utf-8');
@@ -155,7 +157,7 @@ export function loadPersistedRevokedBeforeSync(): Map<string, number> {
 }
 
 export async function savePersistedRevokedBeforeAsync(map: Map<string, number>): Promise<void> {
-  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - REVOKED_BEFORE_RETENTION_MS;
   const obj: Record<string, number> = {};
   for (const [key, ts] of map.entries()) {
     if (ts > cutoff) {

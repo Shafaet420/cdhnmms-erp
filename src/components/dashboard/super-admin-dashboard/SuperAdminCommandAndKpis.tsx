@@ -3,12 +3,15 @@ import {
   Building2,
   Users,
   ShieldCheck,
+  ShieldAlert,
   Database,
   ChevronRight,
   Server,
   Plus,
   FolderSync,
+  RefreshCw,
 } from 'lucide-react';
+import type { ServerHealthSnapshot } from '../../../hooks/useServerHealth';
 
 interface SuperAdminCommandAndKpisProps {
   totalInstitutionsCount: number;
@@ -18,10 +21,27 @@ interface SuperAdminCommandAndKpisProps {
   totalPlatformFaculty: number;
   databaseSnapshotsCount: number;
   auditLogsCount: number;
+  serverHealth?: ServerHealthSnapshot | null;
+  healthLoading?: boolean;
+  onRefreshHealth?: () => void;
+  auditIntegrity?: { isValid: boolean; brokenIndex: number; totalChecked: number; message: string };
   onOpenCreateModal: () => void;
   onCreateSnapshot: () => void;
   onVerifyIntegrity: () => void;
   onNavigateView: (view: any) => void;
+}
+
+function getDbStatusLabel(mode?: string): { text: string; healthy: boolean } {
+  if (mode === 'postgres-healthy') {
+    return { text: 'PostgreSQL Cloud SQL সচল', healthy: true };
+  }
+  if (mode === 'in-memory-failover') {
+    return { text: 'ফাইল/লোকাল স্টোর মোড সচল', healthy: true };
+  }
+  if (mode === 'postgres-unreachable-fallback-active') {
+    return { text: 'ফলব্যাক স্টোর মোড সক্রিয়', healthy: false };
+  }
+  return { text: 'সার্ভার হেলথ যাচাই হচ্ছে...', healthy: true };
 }
 
 export const SuperAdminCommandAndKpis: React.FC<SuperAdminCommandAndKpisProps> = ({
@@ -32,11 +52,18 @@ export const SuperAdminCommandAndKpis: React.FC<SuperAdminCommandAndKpisProps> =
   totalPlatformFaculty,
   databaseSnapshotsCount,
   auditLogsCount,
+  serverHealth,
+  healthLoading,
+  onRefreshHealth,
+  auditIntegrity,
   onOpenCreateModal,
   onCreateSnapshot,
   onVerifyIntegrity,
   onNavigateView,
 }) => {
+  const dbLabel = getDbStatusLabel(serverHealth?.database?.mode);
+  const isAuditHealthy = auditIntegrity ? auditIntegrity.isValid : true;
+
   return (
     <>
       {/* 1. TOP COMMAND BAR */}
@@ -46,14 +73,41 @@ export const SuperAdminCommandAndKpis: React.FC<SuperAdminCommandAndKpisProps> =
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-              <span className="flex items-center gap-1.5 font-medium text-emerald-400">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>PostgreSQL Cloud SQL সক্রিয়</span>
+              <span
+                className={`flex items-center gap-1.5 font-medium ${
+                  dbLabel.healthy ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    dbLabel.healthy ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                  }`}
+                />
+                <span>{dbLabel.text}</span>
               </span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span>মাল্টি-টেন্যান্ট আইসোলেশন সুরক্ষিত</span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span>ইমিউটেবল অডিট ট্রেইল সচল</span>
+              {serverHealth?.database?.pingMs !== undefined && serverHealth.database.pingMs > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="font-mono text-slate-300">{serverHealth.database.pingMs} ms</span>
+                </>
+              )}
+              {serverHealth?.system?.rssMb !== undefined && (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="font-mono text-slate-300">RAM {serverHealth.system.rssMb} MB</span>
+                </>
+              )}
+              {onRefreshHealth && (
+                <button
+                  type="button"
+                  onClick={onRefreshHealth}
+                  disabled={healthLoading}
+                  className="ml-1 inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                  title="লাইভ সার্ভার হেলথ রিফ্রেশ করুন"
+                >
+                  <RefreshCw className={`w-3 h-3 ${healthLoading ? 'animate-spin' : ''}`} />
+                </button>
+              )}
             </div>
 
             <div>
@@ -92,7 +146,7 @@ export const SuperAdminCommandAndKpis: React.FC<SuperAdminCommandAndKpisProps> =
         </div>
       </div>
 
-      {/* 2. PLATFORM SAAS KPIS (WORLD-CLASS CARD GRID) */}
+      {/* 2. PLATFORM SAAS KPIS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Metric 1: Tenants */}
         <div
@@ -161,18 +215,19 @@ export const SuperAdminCommandAndKpis: React.FC<SuperAdminCommandAndKpisProps> =
               </div>
             </div>
             <div className="mt-3">
-              <p className="text-3xl font-black text-slate-900 dark:text-white tracking-tight">
-                সুরক্ষিত
+              <p className="text-3xl font-black text-slate-900 dark:text-white tabular-nums tracking-tight">
+                {databaseSnapshotsCount}{' '}
+                <span className="text-sm font-semibold text-slate-500">স্ন্যাপশট</span>
               </p>
             </div>
           </div>
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>{databaseSnapshotsCount} টি ক্লাউড স্ন্যাপশট প্রস্তুত</span>
+            <span>{databaseSnapshotsCount > 0 ? 'নতুন স্ন্যাপশট তৈরি করুন' : 'প্রথম স্ন্যাপশট তৈরি করুন'}</span>
             <FolderSync className="w-4 h-4 text-slate-400 group-hover:text-blue-600 transition-transform group-hover:rotate-45" />
           </div>
         </div>
 
-        {/* Metric 4: Security & Audit Chain */}
+        {/* Metric 4: Live Security & Audit Chain */}
         <div
           onClick={onVerifyIntegrity}
           className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-purple-500/60 dark:hover:border-purple-500/60 transition-all shadow-xs cursor-pointer group flex flex-col justify-between"
@@ -182,19 +237,34 @@ export const SuperAdminCommandAndKpis: React.FC<SuperAdminCommandAndKpisProps> =
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                 সিকিউরিটি অডিট চেইন
               </span>
-              <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center">
-                <ShieldCheck className="w-4 h-4" />
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                  isAuditHealthy
+                    ? 'bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400'
+                    : 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {isAuditHealthy ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
               </div>
             </div>
             <div className="mt-3">
-              <p className="text-3xl font-black text-slate-900 dark:text-white tabular-nums tracking-tight">
-                ১০০% <span className="text-sm font-semibold text-purple-600 dark:text-purple-400">অক্ষত</span>
+              <p className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+                {isAuditHealthy ? (
+                  <>
+                    ভেরিফাইড{' '}
+                    <span className="text-sm font-semibold text-purple-600 dark:text-purple-400">
+                      ({auditIntegrity?.totalChecked ?? auditLogsCount})
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-rose-600 dark:text-rose-400">সতর্কতা পাওয়া গেছে</span>
+                )}
               </p>
             </div>
           </div>
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>{auditLogsCount} টি অডিট লগ সুরক্ষিত</span>
-            <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400">যাচাই করুন</span>
+            <span>{auditLogsCount} টি অডিট লগ রেকর্ড</span>
+            <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400">পুনরায় যাচাই</span>
           </div>
         </div>
       </div>

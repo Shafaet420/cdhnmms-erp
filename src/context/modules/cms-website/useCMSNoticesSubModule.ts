@@ -154,7 +154,7 @@ export function useCMSNoticesSubModule({
 
       setAllNotices((prev) => [newNotice, ...prev]);
 
-      if (newNotice.send_in_app_notification) {
+      if (newNotice.send_in_app_notification !== false) {
         if (newNotice.distribute_to_student_portal) {
           addPortalNotification({
             target_portal: 'student_guardian',
@@ -200,9 +200,10 @@ export function useCMSNoticesSubModule({
         }
       }
 
-      if (newNotice.send_sms_alert && !(data.sms_sent_count && data.sms_sent_count > 0)) {
+      const instPhone = (institution.phone || '').trim();
+      if (newNotice.send_sms_alert && instPhone && !(data.sms_sent_count && data.sms_sent_count > 0)) {
         sendSMSNotification(
-          institution.phone || '01819876543',
+          instPhone,
           newNotice.title_bn,
           'Notice',
           `আসসালামু আলাইকুম, ${institution.name_bn}-এর জরুরি নোটিশ: ${newNotice.title_bn}। বিস্তারিত দেখুন নোটিশ বোর্ডে।`

@@ -63,6 +63,12 @@ export interface InstitutionSecuritySettings {
   last_snapshot_at?: string;
   auto_backup_cloud_target?: string;
   soft_delete_retention_days: number;
+  maintenance_mode?: boolean;
+  maintenance_message?: string;
+  require_2fa?: boolean;
+  strict_ip_whitelist?: boolean;
+  allowed_ips?: string[];
+  client_ip?: string;
 }
 
 export interface DatabaseSnapshot {
@@ -96,11 +102,13 @@ export interface SMSQueueItem {
   institution_id?: string;
   recipient_mobile: string;
   recipient_name: string;
-  template_type: 'Admission' | 'Attendance' | 'Fee Reminder' | 'Result' | 'Notice' | 'General';
+  template_type: 'Admission' | 'Attendance' | 'Fee Reminder' | 'Result' | 'Notice' | 'General' | string;
   message: string;
   sent_at: string;
   status: 'Sent' | 'Failed' | 'Queued';
   delivery_status?: 'Delivered' | 'Pending' | 'Failed' | string;
+  mode?: 'live_master_api' | 'central_sandbox';
+  units_used?: number;
 }
 
 export interface OfflineSyncQueueItem {
@@ -121,12 +129,13 @@ export interface PortalNotification {
   target_portal: 'student_guardian' | 'teacher' | 'admin' | 'all';
   target_roles?: string[];
   recipient_id?: string;
+  recipient_ids?: string[];
   recipient_name?: string;
   recipient_mobile?: string;
   title: string;
   message: string;
   category?: string;
-  type?: 'attendance_punch' | 'attendance_submission' | 'attendance_absent' | 'notice' | 'system' | 'general';
+  type?: 'attendance_punch' | 'attendance_submission' | 'attendance_absent' | 'notice' | 'fee' | 'admission' | 'system' | 'general';
   timestamp: string;
   created_at?: string;
   is_read: boolean;
@@ -139,6 +148,7 @@ export interface PortalNotification {
     class_name?: string;
     device_name?: string;
     roll_no?: string;
+    action_view?: string;
   };
 }
 
@@ -155,7 +165,13 @@ export interface PaymentGatewayConfig {
   merchant_id: string;
   merchant_number?: string;
   app_key: string;
+  has_app_key?: boolean;
+  app_key_masked?: string;
+  clear_app_key?: boolean;
   app_secret: string;
+  has_app_secret?: boolean;
+  app_secret_masked?: string;
+  clear_app_secret?: boolean;
   webhook_url?: string;
   logo?: string;
   bank_name?: string;
@@ -190,12 +206,17 @@ export interface SMSGatewayConfig {
   is_active?: boolean;
   is_active_default: boolean;
   api_key: string;
+  has_api_key?: boolean;
+  api_key_masked?: string;
+  clear_api_key?: boolean;
   sender_id: string;
   api_endpoint: string;
   balance: number;
   balance_credits?: number;
+  balance_sms?: number;
   currency: string;
   last_checked?: string;
+  last_tested_at?: string;
   status: 'active' | 'insufficient_balance' | 'invalid_key' | 'disabled';
 }
 
@@ -246,3 +267,84 @@ export interface ConversationThread {
   unread_count: number;
   updated_at: string;
 }
+
+// -------------------------------------------------------------
+// MODULE 9: CENTRALIZED SUPER ADMIN SMS & WHATSAPP QUOTA ENGINE
+// -------------------------------------------------------------
+export type MessagingChannel = 'sms' | 'whatsapp';
+export type MessagingLedgerType = 'purchase' | 'allocation' | 'deduction' | 'adjustment';
+
+export interface GlobalMasterSmsConfigPublic {
+  provider: string;
+  sender_id: string;
+  api_endpoint: string;
+  master_enabled: boolean;
+  default_rate_bdt: number;
+  has_api_key: boolean;
+  api_key_masked: string;
+  last_tested_at?: string;
+  last_test_status?: 'ok' | 'error' | 'untested';
+  last_test_message?: string;
+}
+
+export interface GlobalMasterWhatsAppConfigPublic {
+  phone_number_id: string;
+  business_account_id: string;
+  api_version: string;
+  verified_sender_name: string;
+  master_enabled: boolean;
+  default_rate_bdt: number;
+  has_access_token: boolean;
+  access_token_masked: string;
+  last_tested_at?: string;
+  last_test_status?: 'ok' | 'error' | 'untested';
+  last_test_message?: string;
+}
+
+export interface GlobalMessagingConfigPublic {
+  sms: GlobalMasterSmsConfigPublic;
+  whatsapp: GlobalMasterWhatsAppConfigPublic;
+  encryption_key_configured?: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface InstitutionMessagingQuota {
+  institution_id: string;
+  sms_enabled: boolean;
+  whatsapp_enabled: boolean;
+  sms_total_allocated: number;
+  sms_used: number;
+  sms_remaining: number;
+  whatsapp_total_allocated: number;
+  whatsapp_used: number;
+  whatsapp_remaining: number;
+  updated_at: string;
+  updated_by?: string;
+}
+
+export interface MessagingCreditLedgerEntry {
+  id: string;
+  institution_id: string;
+  channel: MessagingChannel;
+  type: MessagingLedgerType;
+  quantity: number;
+  unit_price_bdt?: number;
+  total_price_bdt?: number;
+  note: string;
+  balance_after: number;
+  performed_by: string;
+  created_at: string;
+}
+
+export interface TenantMessagingSummary {
+  quota: InstitutionMessagingQuota;
+  ledger: MessagingCreditLedgerEntry[];
+  global_sms_enabled: boolean;
+  global_whatsapp_enabled: boolean;
+  sms_configured: boolean;
+  whatsapp_configured: boolean;
+  sms_provider_label: string;
+  whatsapp_sender_label: string;
+}
+

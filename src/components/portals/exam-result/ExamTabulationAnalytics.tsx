@@ -146,18 +146,19 @@ export const ExamTabulationAnalytics: React.FC<ExamTabulationAnalyticsProps> = (
                   <BarChart3 className="w-4 h-4 text-purple-600" />
                   গ্রেড ভিত্তিক ফলাফল বিশ্লেষণ (Grade Breakdown)
                 </h4>
-                <span className="text-[10px] font-mono text-slate-400">মোট {tabulationData.length} জন</span>
+                <span className="text-[10px] font-mono text-slate-400">
+                  মূল্যায়িত {evaluatedList.length} / {tabulationData.length} জন
+                </span>
               </div>
               <div className="grid grid-cols-7 gap-1.5 text-center">
                 {(['A+', 'A', 'A-', 'B', 'C', 'D', 'F'] as const).map((g) => {
-                  const count = tabulationData.filter(
+                  const count = evaluatedList.filter(
                     (item) =>
-                      item.enteredCount > 0 &&
-                      (g === 'F'
+                      g === 'F'
                         ? !item.isPassed || item.grade.startsWith('F')
-                        : item.isPassed && item.grade.startsWith(g) && (g !== 'A' || item.grade === 'A' || item.grade.startsWith('A (')))
+                        : item.isPassed && item.grade.startsWith(g) && (g !== 'A' || item.grade === 'A' || item.grade.startsWith('A ('))
                   ).length;
-                  const pct = tabulationData.length > 0 ? Math.round((count / tabulationData.length) * 100) : 0;
+                  const pct = evaluatedList.length > 0 ? Math.round((count / evaluatedList.length) * 100) : 0;
                   return (
                     <div
                       key={g}

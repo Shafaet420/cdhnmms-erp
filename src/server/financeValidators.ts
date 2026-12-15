@@ -50,6 +50,10 @@ const ALLOWED_INVOICE_WRITE_FIELDS = new Set([
   'collected_by',
   'qr_token',
   'verification_status',
+  'verification_note',
+  'verified_by',
+  'verified_at',
+  'pending_payment',
   'remarks',
   'cancel_reason',
   'refund_reason',
@@ -58,6 +62,22 @@ const ALLOWED_INVOICE_WRITE_FIELDS = new Set([
   'contra_voucher_no',
   'payer_mobile',
 ]);
+
+export function normalizeFinancePaymentMethod(raw: unknown, fallback = 'Cash'): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return fallback;
+  const lower = s.toLowerCase();
+  if (lower === 'bangla qr' || lower === 'banglaqr' || lower.startsWith('banglaqr (') || s.includes('বাংলা কিউআর')) {
+    return 'BanglaQR';
+  }
+  if (lower === 'bank' || lower === 'bank transfer') return 'Bank Transfer';
+  if (lower === 'bkash' || s === 'বিকাশ') return 'bKash';
+  if (lower === 'nagad' || s === 'নগদ') return 'Nagad';
+  if (lower === 'rocket' || s === 'রকেট') return 'Rocket';
+  if (lower === 'upay' || s === 'উপায়') return 'Upay';
+  if (lower === 'cash' || s === 'ক্যাশ' || s === 'নগদ ক্যাশ' || s === 'ক্যাশ / অনলাইন') return 'Cash';
+  return s.slice(0, 60);
+}
 
 function cleanShortText(val: unknown, maxLen: number): string | undefined {
   if (val === undefined || val === null) return undefined;
@@ -91,6 +111,8 @@ export function sanitizeTransactionWritePayload(
       safe.description = cleanShortText(val, 600);
     } else if (key === 'category_head' || key === 'head') {
       safe[key] = cleanShortText(val, 140);
+    } else if (key === 'payment_method') {
+      safe.payment_method = normalizeFinancePaymentMethod(val, 'Cash');
     } else {
       safe[key] = cleanShortText(val, 120);
     }
@@ -178,8 +200,23 @@ export function sanitizeInvoiceWritePayload(
     ? 'Partial'
     : 'Unpaid';
 
+  const preservedClientId =
+    origMeta.id !== undefined && origMeta.id !== null && String(origMeta.id).trim() !== ''
+      ? String(origMeta.id).trim()
+      : existingInv?.id !== undefined && existingInv?.id !== null
+      ? String(existingInv.id).trim()
+      : undefined;
   const safe: Record<string, any> = existingInv
-    ? { ...origMeta, ...existingInv }
+    ? {
+        ...origMeta,
+        ...existingInv,
+        ...(preservedClientId ? { id: preservedClientId } : {}),
+        ...(existingInv.db_id !== undefined
+          ? { db_id: existingInv.db_id }
+          : typeof existingInv.id === 'number'
+          ? { db_id: existingInv.id }
+          : {}),
+      }
     : {};
   delete safe.metaPayload;
 
@@ -187,6 +224,31 @@ export function sanitizeInvoiceWritePayload(
     for (const key of Object.keys(rawBody)) {
       if (DANGEROUS_KEYS.has(key) || !ALLOWED_INVOICE_WRITE_FIELDS.has(key)) continue;
       const val = rawBody[key];
+
+      // Allow explicit clearing of pending verification metadata
+      if (key === 'pending_payment') {
+        if (val === null) {
+          safe.pending_payment = null;
+        }
+        continue;
+      }
+      if (key === 'verification_status') {
+        if (val === null || val === '') {
+          delete safe.verification_status;
+        } else if (typeof val === 'string') {
+          safe.verification_status = cleanShortText(val, 60);
+        }
+        continue;
+      }
+      if (key === 'verification_note') {
+        if (val === null || val === '') {
+          delete safe.verification_note;
+        } else {
+          safe.verification_note = cleanShortText(val, 400);
+        }
+        continue;
+      }
+
       if (val === undefined || val === null) continue;
       if (
         key === 'total_amount' ||
@@ -205,6 +267,11 @@ export function sanitizeInvoiceWritePayload(
       } else if (key === 'year') {
         const y = Number(val);
         if (Number.isFinite(y) && y >= 1990 && y <= 2100) safe.year = Math.round(y);
+      } else if (key === 'payment_method') {
+        const rawMethod = String(val ?? '').trim();
+        safe.payment_method = rawMethod
+          ? normalizeFinancePaymentMethod(rawMethod, '')
+          : '';
       } else if (key === 'cancel_reason' || key === 'refund_reason' || key === 'remarks') {
         safe[key] = cleanShortText(val, 400);
       } else if (key === 'qr_token') {
@@ -212,6 +279,41 @@ export function sanitizeInvoiceWritePayload(
       } else {
         safe[key] = cleanShortText(val, 140);
       }
+    }
+  }
+
+  // Never leave stale Pending Verification state on a Paid or Cancelled/Refunded invoice
+  const isStalePending =
+    safe.verification_status === 'Pending Verification' ||
+    safe.verification_status === 'Pending_Verification';
+  if (computedStatus === 'Paid' || isVoiding) {
+    if (isStalePending || safe.pending_payment) {
+      safe.pending_payment = null;
+      if (computedStatus === 'Paid') {
+        safe.verification_status = 'Verified';
+      } else {
+        delete safe.verification_status;
+      }
+    }
+  } else if (computedStatus === 'Unpaid' && rawBody && 'verification_status' in rawBody && !rawBody.verification_status) {
+    delete safe.verification_status;
+    safe.pending_payment = null;
+  }
+
+  if (computedStatus === 'Unpaid') {
+    if (!existingInv && (!rawBody || !String(rawBody.payment_method || '').trim())) {
+      safe.payment_method = '';
+    } else if (rawBody && 'payment_method' in rawBody && !String(rawBody.payment_method || '').trim()) {
+      safe.payment_method = '';
+    }
+    if (!existingInv && (!rawBody || !String(rawBody.payment_date || '').trim())) {
+      safe.payment_date = '';
+    } else if (rawBody && 'payment_date' in rawBody && !String(rawBody.payment_date || '').trim()) {
+      safe.payment_date = '';
+    }
+  } else if (computedStatus === 'Paid' || computedStatus === 'Partial') {
+    if (!String(safe.payment_method || '').trim()) {
+      safe.payment_method = 'Cash';
     }
   }
 
@@ -285,10 +387,46 @@ export function sanitizePaymentGatewayEntry(
       ...(gw.routing_no !== undefined ? { routing_no: String(gw.routing_no).trim().slice(0, 40) } : {}),
       ...(safeLogo ? { logo: safeLogo } : {}),
       app_key: gw.app_key !== undefined ? String(gw.app_key).trim().slice(0, 260) : undefined,
+      clear_app_key: Boolean(gw.clear_app_key),
       app_secret: gw.app_secret !== undefined ? String(gw.app_secret).trim().slice(0, 260) : undefined,
+      clear_app_secret: Boolean(gw.clear_app_secret),
       webhook_url: gw.webhook_url !== undefined ? String(gw.webhook_url).trim().slice(0, 500) : undefined,
     },
   };
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::' || ip === '0.0.0.0') return true;
+  if (ip.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(ip.slice('::ffff:'.length));
+  }
+  if (ip.includes(':')) {
+    return (
+      ip.startsWith('fc') ||
+      ip.startsWith('fd') ||
+      ip.startsWith('fe8') ||
+      ip.startsWith('fe9') ||
+      ip.startsWith('fea') ||
+      ip.startsWith('feb') ||
+      ip.startsWith('ff') ||
+      ip.startsWith('::')
+    );
+  }
+  const parts = ip.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
 }
 
 export function isSafeExternalGatewayUrl(rawUrl: unknown): boolean {
@@ -300,16 +438,25 @@ export function isSafeExternalGatewayUrl(rawUrl: unknown): boolean {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
     const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
       !host ||
+      !host.includes('.') ||
       host === 'localhost' ||
       host === '0.0.0.0' ||
       host === '::1' ||
+      host.includes(':') ||
       host.endsWith('.local') ||
       host.endsWith('.internal') ||
+      host.endsWith('.localhost') ||
+      /^\d+$/.test(host) ||
+      /^0x/i.test(host) ||
+      /^0[0-7]+\./.test(host) ||
+      /^0\./.test(host) ||
       /^127\./.test(host) ||
       /^10\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
       /^192\.168\./.test(host) ||
       /^169\.254\./.test(host) ||
       /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
@@ -318,6 +465,20 @@ export function isSafeExternalGatewayUrl(rawUrl: unknown): boolean {
       return false;
     }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isSafeExternalGatewayUrlResolved(rawUrl: unknown): Promise<boolean> {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  if (!isSafeExternalGatewayUrl(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const dns = await import('dns');
+    const records = await dns.promises.lookup(parsed.hostname, { all: true });
+    if (!Array.isArray(records) || records.length === 0) return false;
+    return records.every((rec) => !isPrivateOrReservedIp(rec.address));
   } catch {
     return false;
   }

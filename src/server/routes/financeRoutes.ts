@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Express } from 'express';
 import {
   verifyTenantGuard,
@@ -14,12 +15,15 @@ import {
 } from '../../db/finance.ts';
 import {
   FINANCE_PORTAL_ROLES,
+  isTransactionOwnedByStudent,
   resolveAuthorizedTenantId,
   resolveCallerStudentIds,
 } from '../serverHelpers.ts';
 import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import {
+  normalizeFinancePaymentMethod,
   sanitizeInvoiceWritePayload,
   sanitizeTransactionWritePayload,
 } from '../financeValidators.ts';
@@ -31,6 +35,106 @@ const ALLOWED_ONLINE_PAYMENT_METHODS = new Set([
   'SSLCommerz',
   'BanglaQR',
 ]);
+
+function normalizeOnlineMethod(raw: unknown): string {
+  return normalizeFinancePaymentMethod(raw, '');
+}
+
+function isPendingVerificationLabel(raw: unknown): boolean {
+  const s = String(raw || '').trim();
+  return s === 'Pending Verification' || s === 'Pending_Verification';
+}
+
+function extractCanonicalTrxKeys(raw: unknown): string[] {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (!clean) return [];
+  const keys = new Set<string>([clean]);
+  const prefixed = clean.match(/^txn-[a-z0-9]+-(.+)$/);
+  if (prefixed && prefixed[1]) {
+    keys.add(prefixed[1]);
+  }
+  return Array.from(keys);
+}
+
+function findDuplicateTrxInvoice(
+  existingList: any[],
+  candidateInputs: Array<unknown>,
+  excludeInvoice?: { id?: unknown; invoice_no?: unknown }
+): any | undefined {
+  const candidateKeys = new Set<string>();
+  for (const input of candidateInputs) {
+    for (const k of extractCanonicalTrxKeys(input)) {
+      candidateKeys.add(k);
+    }
+  }
+  if (candidateKeys.size === 0) return undefined;
+
+  const exclIds = new Set(
+    [excludeInvoice?.id, (excludeInvoice as any)?.metaPayload?.id, (excludeInvoice as any)?.db_id]
+      .map((v) => String(v ?? '').trim())
+      .filter(Boolean)
+  );
+  const exclNo = String(excludeInvoice?.invoice_no || '').trim();
+
+  return (existingList || []).find((other: any) => {
+    const otherMeta = other?.metaPayload || {};
+    const otherIds = [other?.id, otherMeta.id, other?.db_id]
+      .map((v) => String(v ?? '').trim())
+      .filter(Boolean);
+    const otherNo = String(other?.invoice_no || other?.invoiceNo || otherMeta.invoice_no || '').trim();
+    if (otherIds.some((oid) => exclIds.has(oid)) || (exclNo && otherNo === exclNo)) {
+      return false;
+    }
+
+    const otherStatus = String(other?.status || otherMeta.status || 'Unpaid');
+    if (otherStatus === 'Cancelled' || otherStatus === 'Refunded' || otherStatus === 'Void') {
+      return false;
+    }
+
+    const verifiedKeys = extractCanonicalTrxKeys(other?.transaction_id || otherMeta.transaction_id);
+    if (verifiedKeys.some((k) => candidateKeys.has(k))) {
+      return true;
+    }
+
+    const otherPending = other?.pending_payment || otherMeta.pending_payment;
+    const otherVerStatus = other?.verification_status || otherMeta.verification_status;
+    if (isPendingVerificationLabel(otherVerStatus) && otherPending) {
+      const pendingKeys = [
+        ...extractCanonicalTrxKeys(otherPending.reference_code),
+        ...extractCanonicalTrxKeys(otherPending.transaction_id),
+      ];
+      if (pendingKeys.some((k) => candidateKeys.has(k))) {
+        return true;
+      }
+    }
+
+    return false;
+  });
+}
+
+function generateUniqueVoucherNo(tag: string): string {
+  const year = new Date().getFullYear();
+  const tsTail = Date.now().toString().slice(-6);
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `CR-${year}-${tag}-${tsTail}-${rand}`;
+}
+
+function getInvoiceStudentIdCandidates(inv: any): string[] {
+  const meta = inv?.metaPayload || {};
+  return [inv?.student_id, meta.student_id, inv?.studentId, meta.studentId]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+}
+
+function resolveCanonicalInvoiceStudentId(inv: any): string {
+  const candidates = getInvoiceStudentIdCandidates(inv);
+  const nonNumeric = candidates.find((c) => !/^\d+$/.test(c));
+  return nonNumeric || candidates[0] || '';
+}
+
+function invoiceMatchesAllowedStudentIds(inv: any, allowedIds: Set<string>): boolean {
+  return getInvoiceStudentIdCandidates(inv).some((sid) => allowedIds.has(sid));
+}
 
 function normalizeBdMobileDigits(raw: unknown): string {
   const bnMap: Record<string, string> = {
@@ -64,17 +168,44 @@ function isStudentOrGuardianScopedCaller(user: AuthRequest['user']): boolean {
   return roles.some((r) => r === 'student' || r === 'guardian');
 }
 
-async function resolveCanonicalInvoiceLockKey(tenantId: string, rawInvoiceKey: string): Promise<string> {
-  const cleanKey = String(rawInvoiceKey || '').trim();
-  if (!cleanKey) return `invoice:${tenantId}:unknown`;
-  const existingList = await getInvoices(tenantId);
-  const matched = (existingList || []).find(
-    (i: any) =>
-      String(i.id || '') === cleanKey ||
-      String(i.invoice_no || i.invoiceNo || i.metaPayload?.invoice_no || '') === cleanKey
+function matchesInvoiceKey(inv: any, key: string): boolean {
+  if (!inv || !key) return false;
+  const meta = (inv.metaPayload && typeof inv.metaPayload === 'object') ? inv.metaPayload : {};
+  return (
+    String(inv.id ?? '') === key ||
+    String(meta.id ?? '') === key ||
+    String(inv.db_id ?? '') === key ||
+    String(inv.invoice_no || inv.invoiceNo || meta.invoice_no || '') === key
   );
-  const canonicalId = String(matched?.id || matched?.invoice_no || matched?.invoiceNo || cleanKey).trim();
-  return `invoice:${tenantId}:${canonicalId}`;
+}
+
+function buildPreservedInvoiceBase(targetInv: any): Record<string, any> {
+  const origMeta =
+    targetInv?.metaPayload && typeof targetInv.metaPayload === 'object'
+      ? targetInv.metaPayload
+      : {};
+  const preservedClientId =
+    origMeta.id !== undefined && origMeta.id !== null && String(origMeta.id).trim() !== ''
+      ? String(origMeta.id).trim()
+      : targetInv?.id !== undefined && targetInv?.id !== null
+      ? String(targetInv.id).trim()
+      : undefined;
+  const base: Record<string, any> = {
+    ...origMeta,
+    ...targetInv,
+    ...(preservedClientId ? { id: preservedClientId } : {}),
+    ...(targetInv?.db_id !== undefined
+      ? { db_id: targetInv.db_id }
+      : typeof targetInv?.id === 'number'
+      ? { db_id: targetInv.id }
+      : {}),
+  };
+  delete base.metaPayload;
+  return base;
+}
+
+function tenantInvoiceWriteLockKey(tenantId: string): string {
+  return `finance-invoices:${tenantId}`;
 }
 
 export function registerFinanceRoutes(app: Express) {
@@ -90,15 +221,16 @@ export function registerFinanceRoutes(app: Express) {
           return res.json({ success: true, data: [] });
         }
         const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
-        const ownTx = (tx || []).filter((t: any) => {
-          const desc = String(t.description || t.metaPayload?.description || '');
-          const studentId = String(t.student_id || t.metaPayload?.student_id || '');
-          if (allowedIds.has(studentId)) return true;
-          for (const aid of allowedIds) {
-            if (aid && desc.includes(aid)) return true;
-          }
-          return false;
-        });
+        const allInvoices = await getInvoices(tenantId);
+        const ownInvoiceNos = new Set<string>(
+          (allInvoices || [])
+            .filter((inv: any) => invoiceMatchesAllowedStudentIds(inv, allowedIds))
+            .map((inv: any) => String(inv.invoice_no || inv.invoiceNo || inv.metaPayload?.invoice_no || '').trim())
+            .filter(Boolean)
+        );
+        const ownTx = (tx || []).filter((t: any) =>
+          isTransactionOwnedByStudent(t, allowedIds, ownInvoiceNos)
+        );
         return res.json({ success: true, data: ownTx });
       }
 
@@ -143,6 +275,12 @@ export function registerFinanceRoutes(app: Express) {
       });
       res.json({ success: true, data: tx });
     } catch (error: any) {
+      if (error?.code === 'DUPLICATE_TRANSACTION' || error?.statusCode === 409) {
+        return res.status(409).json({
+          success: false,
+          error: error.message || 'একই ভাউচার নম্বর দিয়ে পুরোনো লেনদেন পরিবর্তন করা যাবে না।',
+        });
+      }
       res.status(500).json({ success: false, error: toSafeClientError(error, 'লেনদেন সংরক্ষণ করা যায়নি।') });
     }
   });
@@ -166,10 +304,9 @@ export function registerFinanceRoutes(app: Express) {
           return res.json({ success: true, data: [] });
         }
         const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
-        const ownInvoices = (inv || []).filter((i: any) => {
-          const sid = String(i.student_id || i.studentId || i.metaPayload?.student_id || '');
-          return allowedIds.has(sid);
-        });
+        const ownInvoices = (inv || []).filter((i: any) =>
+          invoiceMatchesAllowedStudentIds(i, allowedIds)
+        );
         return res.json({ success: true, data: ownInvoices });
       }
 
@@ -191,7 +328,29 @@ export function registerFinanceRoutes(app: Express) {
         });
       }
 
-      const inv = await createInvoice(sanitized.data);
+      const outcome = await withKeyLock(tenantInvoiceWriteLockKey(tenantId), async () => {
+        if (sanitized.data.transaction_id) {
+          const existingList = await getInvoices(tenantId);
+          const dup = findDuplicateTrxInvoice(existingList, [sanitized.data.transaction_id], {
+            id: sanitized.data.id,
+            invoice_no: sanitized.data.invoice_no,
+          });
+          if (dup) {
+            return {
+              status: 409 as const,
+              error: 'এই ট্রানজেকশন আইডি (TrxID) ইতিমধ্যে অন্য একটি সক্রিয় ইনভয়েসে ব্যবহৃত হয়েছে।',
+            };
+          }
+        }
+
+        const inv = await createInvoice(sanitized.data);
+        return { status: 200 as const, data: inv };
+      });
+
+      if (outcome.status !== 200) {
+        return res.status(outcome.status).json({ success: false, error: outcome.error });
+      }
+      const inv = outcome.data;
       await appendServerAuditLog(req, {
         institution_id: tenantId,
         action_type: 'CREATE',
@@ -201,8 +360,67 @@ export function registerFinanceRoutes(app: Express) {
         severity: 'low',
         compliance_tag: 'FEE_INVOICE_CREATED',
       });
+
+      const invMeta = (inv as any)?.metaPayload || {};
+      const invStudentId = String((inv as any)?.student_id || (inv as any)?.studentId || invMeta.student_id || '').trim();
+      const invStudentName = String((inv as any)?.student_name || (inv as any)?.studentName || invMeta.student_name || 'শিক্ষার্থী');
+      const invNoLabel = String((inv as any)?.invoice_no || (inv as any)?.invoiceNo || invMeta.invoice_no || inv?.id || '');
+      const invPaid = Number((inv as any)?.paid_amount ?? (inv as any)?.paidAmount ?? invMeta.paid_amount ?? 0);
+      const invDue = Number((inv as any)?.due_amount ?? (inv as any)?.dueAmount ?? invMeta.due_amount ?? 0);
+      const invMonth = String((inv as any)?.month || invMeta.month || 'চলতি মাস');
+
+      if (invStudentId) {
+        if (invPaid > 0) {
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'student_guardian',
+            recipient_id: invStudentId,
+            recipient_name: invStudentName,
+            title: `ফি পরিশোধ নিশ্চিত (${invNoLabel})`,
+            message: `${invStudentName}-এর ${invMonth} ফি ৳${invPaid} সফলভাবে জমা হয়েছে${invDue > 0 ? ` (বকেয়া: ৳${invDue})` : ''}।`,
+            category: 'fee',
+            type: 'fee',
+            meta: { method: 'Fee Collection', action_view: 'student_portal' },
+          });
+        } else if (invDue > 0) {
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'student_guardian',
+            recipient_id: invStudentId,
+            recipient_name: invStudentName,
+            title: `নতুন ফি ইনভয়েস (${invMonth})`,
+            message: `${invStudentName}-এর ${invMonth} মাসের ৳${invDue} ফি ইনভয়েস (${invNoLabel}) তৈরি হয়েছে।`,
+            category: 'fee',
+            type: 'fee',
+            meta: { method: 'Fee Billing', action_view: 'student_portal' },
+          });
+        }
+      }
+      if (invPaid > 0) {
+        createServerPortalNotification(tenantId, {
+          institution_id: tenantId,
+          target_portal: 'admin',
+          target_roles: ['super_admin', 'institution_admin', 'principal', 'accountant'],
+          title: `ফি আদায় সম্পন্ন (${invNoLabel})`,
+          message: `${invStudentName} (${invStudentId || '-'}) থেকে ৳${invPaid} ফি সংগ্রহ করা হয়েছে।`,
+          category: 'fee',
+          type: 'fee',
+          meta: { method: 'Fee Collection', action_view: 'fees' },
+        });
+      }
+
       res.json({ success: true, data: inv });
     } catch (error: any) {
+      if (
+        error?.code === 'DUPLICATE_INVOICE' ||
+        error?.code === 'IMMUTABLE_INVOICE' ||
+        error?.statusCode === 409
+      ) {
+        return res.status(409).json({
+          success: false,
+          error: error.message || 'একই রশিদ নম্বর বা আইডি দিয়ে পুরোনো ইনভয়েস পরিবর্তন করা যাবে না।',
+        });
+      }
       res.status(500).json({ success: false, error: toSafeClientError(error, 'ইনভয়েস তৈরি করা যায়নি।') });
     }
   });
@@ -212,14 +430,9 @@ export function registerFinanceRoutes(app: Express) {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const invoiceKey = String(req.params.id || '').trim();
-      const canonicalLockKey = await resolveCanonicalInvoiceLockKey(tenantId, invoiceKey);
-      const outcome = await withKeyLock(canonicalLockKey, async () => {
+      const outcome = await withKeyLock(tenantInvoiceWriteLockKey(tenantId), async () => {
         const existingList = await getInvoices(tenantId);
-        const targetInv = (existingList || []).find(
-          (i: any) =>
-            String(i.id || '') === invoiceKey ||
-            String(i.invoice_no || i.invoiceNo || i.metaPayload?.invoice_no || '') === invoiceKey
-        );
+        const targetInv = (existingList || []).find((i: any) => matchesInvoiceKey(i, invoiceKey));
         if (!targetInv) {
           return { status: 404, error: 'ইনভয়েসটি পাওয়া যায়নি।' };
         }
@@ -234,7 +447,20 @@ export function registerFinanceRoutes(app: Express) {
           return { status: 400, error: sanitized.error };
         }
 
-        const inv = await updateInvoice(invoiceKey, sanitized.data, tenantId);
+        if (req.body?.transaction_id && sanitized.data.transaction_id) {
+          const dup = findDuplicateTrxInvoice(existingList, [sanitized.data.transaction_id], {
+            id: targetInv.metaPayload?.id || targetInv.id,
+            invoice_no: targetInv.invoice_no || targetInv.invoiceNo || targetInv.metaPayload?.invoice_no,
+          });
+          if (dup) {
+            return {
+              status: 409,
+              error: 'এই ট্রানজেকশন আইডি (TrxID) ইতিমধ্যে অন্য একটি সক্রিয় ইনভয়েসে ব্যবহৃত হয়েছে।',
+            };
+          }
+        }
+
+        const inv = await updateInvoice(String(targetInv.metaPayload?.id || targetInv.id || invoiceKey), sanitized.data, tenantId);
         await appendServerAuditLog(req, {
           institution_id: tenantId,
           action_type: 'UPDATE',
@@ -247,6 +473,38 @@ export function registerFinanceRoutes(app: Express) {
               : 'low',
           compliance_tag: 'FEE_INVOICE_UPDATED',
         });
+        const prevPaidAmt = Math.max(0, Number(targetInv.paidAmount ?? targetInv.paid_amount ?? targetInv.metaPayload?.paid_amount ?? 0));
+        const nextPaidAmt = Math.max(0, Number(sanitized.data.paid_amount ?? 0));
+        if (nextPaidAmt > prevPaidAmt) {
+          const addedPay = nextPaidAmt - prevPaidAmt;
+          const sid = String(sanitized.data.student_id || targetInv.student_id || targetInv.studentId || targetInv.metaPayload?.student_id || '').trim();
+          const sname = String(sanitized.data.student_name || targetInv.student_name || targetInv.studentName || targetInv.metaPayload?.student_name || 'শিক্ষার্থী');
+          const invNoLabel = String(inv?.invoice_no || invoiceKey);
+          if (sid) {
+            createServerPortalNotification(tenantId, {
+              institution_id: tenantId,
+              target_portal: 'student_guardian',
+              recipient_id: sid,
+              recipient_name: sname,
+              title: `ফি জমা নিশ্চিত (${invNoLabel})`,
+              message: `${sname}-এর ইনভয়েস ${invNoLabel}-এ ৳${addedPay} জমা হয়েছে (মোট পরিশোধিত: ৳${nextPaidAmt})।`,
+              category: 'fee',
+              type: 'fee',
+              meta: { method: 'Fee Collection', action_view: 'student_portal' },
+            });
+          }
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'admin',
+            target_roles: ['super_admin', 'institution_admin', 'principal', 'accountant'],
+            title: `ফি আদায় হালনাগাদ (${invNoLabel})`,
+            message: `${sname}-এর ইনভয়েসে ৳${addedPay} ফি সংগ্রহ হয়েছে (স্ট্যাটাস: ${sanitized.data.status})।`,
+            category: 'fee',
+            type: 'fee',
+            meta: { method: 'Fee Collection', action_view: 'fees' },
+          });
+        }
+
         return { status: 200, data: inv };
       });
 
@@ -275,7 +533,7 @@ export function registerFinanceRoutes(app: Express) {
         callerRoles.some((r) => FINANCE_WRITE_ROLES.includes(String(r)));
 
       const invoiceIdKey = String(req.body?.invoice_id || req.body?.invoice_no || '').trim();
-      const paymentMethod = String(req.body?.payment_method || '').trim();
+      const paymentMethod = normalizeOnlineMethod(req.body?.payment_method);
       const payerMobileNormalized = normalizeBdMobileDigits(req.body?.payer_mobile);
       const referenceCode = String(req.body?.reference_code || '').trim().slice(0, 40);
 
@@ -307,26 +565,19 @@ export function registerFinanceRoutes(app: Express) {
         });
       }
 
-      const canonicalLockKey = await resolveCanonicalInvoiceLockKey(tenantId, invoiceIdKey);
-      const result = await withKeyLock(canonicalLockKey, async () => {
+      const result = await withKeyLock(tenantInvoiceWriteLockKey(tenantId), async () => {
         const existingList = await getInvoices(tenantId);
-        const targetInv = (existingList || []).find(
-          (i: any) =>
-            String(i.id || '') === invoiceIdKey ||
-            String(i.invoice_no || i.invoiceNo || i.metaPayload?.invoice_no || '') === invoiceIdKey
-        );
+        const targetInv = (existingList || []).find((i: any) => matchesInvoiceKey(i, invoiceIdKey));
 
         if (!targetInv) {
           return { status: 404, error: 'ইনভয়েসটি খুঁজে পাওয়া যায়নি।' };
         }
 
-        const ownerSid = String(
-          targetInv.student_id || targetInv.studentId || targetInv.metaPayload?.student_id || ''
-        ).trim();
+        const ownerSid = resolveCanonicalInvoiceStudentId(targetInv);
 
         if (!isFinanceStaff) {
           const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
-          if (!ownerSid || !callerUid || !allowedIds.has(ownerSid)) {
+          if (!callerUid || !invoiceMatchesAllowedStudentIds(targetInv, allowedIds)) {
             return {
               status: 403,
               error: 'অননুমোদিত: অন্য শিক্ষার্থীর ইনভয়েস পরিশোধ করার অনুমতি নেই।',
@@ -340,6 +591,16 @@ export function registerFinanceRoutes(app: Express) {
           return {
             status: 409,
             error: 'বাতিল বা রিফান্ডকৃত ইনভয়েসে পেমেন্ট করা যাবে না।',
+          };
+        }
+
+        const origVerificationStatus = String(
+          targetInv.verification_status || origMeta.verification_status || ''
+        ).trim();
+        if (!isFinanceStaff && isPendingVerificationLabel(origVerificationStatus)) {
+          return {
+            status: 409,
+            error: 'এই ইনভয়েসের একটি অনলাইন পেমেন্ট ইতিমধ্যে হিসাব বিভাগের যাচাইয়ের অপেক্ষায় রয়েছে।',
           };
         }
 
@@ -364,13 +625,27 @@ export function registerFinanceRoutes(app: Express) {
         const studentName = String(targetInv.student_name || targetInv.studentName || origMeta.student_name || 'শিক্ষার্থী');
         const monthLabel = String(targetInv.month || origMeta.month || 'চলতি মাস');
         const txnId = `TXN-${paymentMethod.toUpperCase()}-${referenceCode}`;
+
+        // Prevent TrxID replay across invoices of the same institution (exact token matching, zero false positives)
+        const duplicateTrxInv = findDuplicateTrxInvoice(existingList, [referenceCode, txnId]);
+
+        if (duplicateTrxInv) {
+          return {
+            status: 409,
+            error: 'এই ট্রানজেকশন আইডি / রেফারেন্স কোড ইতিমধ্যে ব্যবহৃত হয়েছে। অনুগ্রহ করে সঠিক নতুন TrxID দিন।',
+          };
+        }
+
         const qrToken = String(targetInv.qr_token || origMeta.qr_token || `QR-REC-${invNo}-VERIFIED`);
 
-        // Security Gate: Student/Guardian submissions require Accountant/Admin verification before marking Paid
+        const preservedBase = buildPreservedInvoiceBase(targetInv);
+        const targetUpdateKey = String(preservedBase.id || targetInv.id || invNo);
+
+        // Security Gate: Student/Guardian submissions require Accountant/Admin verification before marking Paid.
+        // Keep unverified payment proof strictly inside pending_payment so verified top-level invoice fields stay untouched.
         if (!isFinanceStaff) {
           const pendingSubmissionPayload = {
-            ...origMeta,
-            ...targetInv,
+            ...preservedBase,
             institution_id: tenantId,
             invoice_no: invNo,
             student_id: ownerSid,
@@ -381,9 +656,7 @@ export function registerFinanceRoutes(app: Express) {
             due_amount: remainingDue,
             status: origStatus,
             verification_status: 'Pending Verification',
-            payment_method: paymentMethod,
-            transaction_id: txnId,
-            payer_mobile: payerMobileNormalized,
+            verification_note: null,
             pending_payment: {
               payment_method: paymentMethod,
               payer_mobile: payerMobileNormalized,
@@ -396,7 +669,7 @@ export function registerFinanceRoutes(app: Express) {
             qr_token: qrToken,
           };
 
-          const updatedInv = await updateInvoice(String(targetInv.id || invNo), pendingSubmissionPayload, tenantId);
+          const updatedInv = await updateInvoice(targetUpdateKey, pendingSubmissionPayload, tenantId);
           await appendServerAuditLog(req, {
             institution_id: tenantId,
             action_type: 'UPDATE',
@@ -406,6 +679,30 @@ export function registerFinanceRoutes(app: Express) {
             severity: 'info',
             compliance_tag: 'ONLINE_FEE_SUBMITTED_PENDING',
           });
+
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'admin',
+            target_roles: ['super_admin', 'institution_admin', 'principal', 'accountant'],
+            title: `নতুন অনলাইন ফি যাচাইাধীন (${invNo})`,
+            message: `${studentName} (${ownerSid}) ${paymentMethod}-এর মাধ্যমে ৳${remainingDue} জমা দিয়েছেন (Ref: ${referenceCode})। যাচাই করুন।`,
+            category: 'fee',
+            type: 'fee',
+            meta: { method: paymentMethod, action_view: 'fees' },
+          });
+          if (ownerSid) {
+            createServerPortalNotification(tenantId, {
+              institution_id: tenantId,
+              target_portal: 'student_guardian',
+              recipient_id: ownerSid,
+              recipient_name: studentName,
+              title: `অনলাইন পেমেন্ট গৃহীত (${invNo})`,
+              message: `আপনার ৳${remainingDue} (${paymentMethod}, Ref: ${referenceCode}) পেমেন্ট তথ্য জমা হয়েছে এবং হিসাব বিভাগে যাচাইাধীন আছে।`,
+              category: 'fee',
+              type: 'fee',
+              meta: { method: paymentMethod, action_view: 'student_portal' },
+            });
+          }
 
           return {
             status: 200,
@@ -417,12 +714,11 @@ export function registerFinanceRoutes(app: Express) {
           };
         }
 
-        // Authorized Finance/Admin immediate verified settlement
-        const voucherNo = `CR-${new Date().getFullYear()}-ONL-${Date.now().toString().slice(-6)}`;
+        // Authorized Finance/Admin immediate verified settlement (with compensating rollback if ledger write fails)
+        const voucherNo = generateUniqueVoucherNo('ONL');
         const nextPaid = origPaid + remainingDue;
         const safeUpdatedPayload = {
-          ...origMeta,
-          ...targetInv,
+          ...preservedBase,
           institution_id: tenantId,
           invoice_no: invNo,
           student_id: ownerSid,
@@ -433,7 +729,7 @@ export function registerFinanceRoutes(app: Express) {
           due_amount: 0,
           status: 'Paid',
           verification_status: 'Verified',
-          pending_payment: undefined,
+          pending_payment: null,
           payment_method: paymentMethod,
           payment_date: todayDate,
           transaction_id: txnId,
@@ -442,20 +738,36 @@ export function registerFinanceRoutes(app: Express) {
           collected_by: `${req.user?.name || req.user?.uid || 'হিসাবরক্ষক'} (${paymentMethod})`,
         };
 
-        const updatedInv = await updateInvoice(String(targetInv.id || invNo), safeUpdatedPayload, tenantId);
-        const createdTx = await createTransaction({
-          voucher_no: voucherNo,
-          date: todayDate,
-          type: 'Income',
-          category_head: 'শিক্ষার্থী ফি আদায় (অনলাইন যাচাইকৃত)',
-          amount: remainingDue,
-          description: `${studentName} (${ownerSid})-এর ${monthLabel} ফি যাচাইকৃত অনলাইন আদায় (${paymentMethod}, রশিদ: ${invNo}, ট্রানজেকশন: ${txnId})`,
-          payment_method: paymentMethod,
-          student_id: ownerSid,
-          reference_invoice_no: invNo,
-          handled_by: req.user?.name || 'হিসাবরক্ষক',
-          institution_id: tenantId,
-        });
+        const updatedInv = await updateInvoice(targetUpdateKey, safeUpdatedPayload, tenantId);
+        let createdTx: any;
+        try {
+          createdTx = await createTransaction({
+            voucher_no: voucherNo,
+            date: todayDate,
+            type: 'Income',
+            category_head: 'শিক্ষার্থী ফি আদায় (অনলাইন যাচাইকৃত)',
+            amount: remainingDue,
+            description: `${studentName} (${ownerSid})-এর ${monthLabel} ফি যাচাইকৃত অনলাইন আদায় (${paymentMethod}, রশিদ: ${invNo}, ট্রানজেকশন: ${txnId})`,
+            payment_method: paymentMethod,
+            student_id: ownerSid,
+            reference_invoice_no: invNo,
+            handled_by: req.user?.name || 'হিসাবরক্ষক',
+            institution_id: tenantId,
+          });
+        } catch (txErr) {
+          // Roll back invoice state so Paid invoice never exists without its Cashbook voucher
+          const rollbackPayload = {
+            ...preservedBase,
+            institution_id: tenantId,
+            paid_amount: origPaid,
+            due_amount: remainingDue,
+            status: origStatus,
+            verification_status: origVerificationStatus || null,
+            pending_payment: targetInv.pending_payment ?? origMeta.pending_payment ?? null,
+          };
+          await updateInvoice(targetUpdateKey, rollbackPayload, tenantId).catch(() => {});
+          throw txErr;
+        }
 
         await appendServerAuditLog(req, {
           institution_id: tenantId,
@@ -466,6 +778,20 @@ export function registerFinanceRoutes(app: Express) {
           severity: 'info',
           compliance_tag: 'ONLINE_FEE_VERIFIED',
         });
+
+        if (ownerSid) {
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'student_guardian',
+            recipient_id: ownerSid,
+            recipient_name: studentName,
+            title: `অনলাইন ফি পরিশোধ নিশ্চিত (${invNo})`,
+            message: `${studentName}-এর ${monthLabel} ফি ৳${remainingDue} (${paymentMethod}, TrxID: ${txnId}) সফলভাবে পরিশোধ হয়েছে।`,
+            category: 'fee',
+            type: 'fee',
+            meta: { method: paymentMethod, action_view: 'student_portal' },
+          });
+        }
 
         return {
           status: 200,
@@ -506,19 +832,15 @@ export function registerFinanceRoutes(app: Express) {
           });
         }
 
-        const canonicalLockKey = await resolveCanonicalInvoiceLockKey(tenantId, invoiceIdKey);
-        const result = await withKeyLock(canonicalLockKey, async () => {
+        const result = await withKeyLock(tenantInvoiceWriteLockKey(tenantId), async () => {
           const existingList = await getInvoices(tenantId);
-          const targetInv = (existingList || []).find(
-            (i: any) =>
-              String(i.id || '') === invoiceIdKey ||
-              String(i.invoice_no || i.invoiceNo || i.metaPayload?.invoice_no || '') === invoiceIdKey
-          );
+          const targetInv = (existingList || []).find((i: any) => matchesInvoiceKey(i, invoiceIdKey));
           if (!targetInv) {
             return { status: 404, error: 'ইনভয়েসটি খুঁজে পাওয়া যায়নি।' };
           }
 
           const origMeta = targetInv.metaPayload || {};
+          const preservedBase = buildPreservedInvoiceBase(targetInv);
           const origStatus = String(targetInv.status || origMeta.status || 'Unpaid');
           if (origStatus === 'Paid' || origStatus === 'Cancelled' || origStatus === 'Refunded' || origStatus === 'Void') {
             return {
@@ -527,26 +849,27 @@ export function registerFinanceRoutes(app: Express) {
             };
           }
 
-          const invNo = String(targetInv.invoice_no || targetInv.invoiceNo || origMeta.invoice_no || targetInv.id);
-          const ownerSid = String(targetInv.student_id || targetInv.studentId || origMeta.student_id || '');
+          const invNo = String(targetInv.invoice_no || targetInv.invoiceNo || origMeta.invoice_no || preservedBase.id || targetInv.id);
+          const targetUpdateKey = String(preservedBase.id || targetInv.id || invNo);
+          const ownerSid = resolveCanonicalInvoiceStudentId(targetInv);
           const studentName = String(targetInv.student_name || targetInv.studentName || origMeta.student_name || 'শিক্ষার্থী');
           const pending = targetInv.pending_payment || origMeta.pending_payment;
 
           const currentVerificationStatus = String(targetInv.verification_status || origMeta.verification_status || '').trim();
-          if (currentVerificationStatus !== 'Pending Verification' && !pending) {
+          if (!isPendingVerificationLabel(currentVerificationStatus) && !pending) {
             return { status: 409, error: 'এই ইনভয়েসে যাচাইয়ের জন্য কোনো পেন্ডিং অনলাইন পেমেন্ট পাওয়া যায়নি।' };
           }
 
           if (action === 'reject') {
             const rejectedPayload = {
-              ...origMeta,
-              ...targetInv,
+              ...preservedBase,
               institution_id: tenantId,
+              student_id: ownerSid,
               verification_status: 'Rejected',
               verification_note: reason || 'হিসাব বিভাগ কর্তৃক পেমেন্ট রেফারেন্স যাচাইয়ে অমিল পাওয়া গেছে।',
-              pending_payment: undefined,
+              pending_payment: null,
             };
-            const updatedInv = await updateInvoice(String(targetInv.id || invNo), rejectedPayload, tenantId);
+            const updatedInv = await updateInvoice(targetUpdateKey, rejectedPayload, tenantId);
             await appendServerAuditLog(req, {
               institution_id: tenantId,
               action_type: 'REJECT',
@@ -556,6 +879,19 @@ export function registerFinanceRoutes(app: Express) {
               severity: 'medium',
               compliance_tag: 'ONLINE_FEE_REJECTED',
             });
+            if (ownerSid) {
+              createServerPortalNotification(tenantId, {
+                institution_id: tenantId,
+                target_portal: 'student_guardian',
+                recipient_id: ownerSid,
+                recipient_name: studentName,
+                title: `অনলাইন পেমেন্ট প্রত্যাখ্যাত (${invNo})`,
+                message: `আপনার ইনভয়েস ${invNo}-এর পেমেন্ট যাচাই অনুমোদিত হয়নি। কারণ: ${rejectedPayload.verification_note}`,
+                category: 'fee',
+                type: 'fee',
+                meta: { method: 'Payment Verification', action_view: 'student_portal' },
+              });
+            }
             return { status: 200, data: { invoice: updatedInv || rejectedPayload, transaction: null } };
           }
 
@@ -577,15 +913,26 @@ export function registerFinanceRoutes(app: Express) {
           const nextDue = Math.max(0, netPayable - nextPaid);
           const nextStatus = nextDue === 0 ? 'Paid' : 'Partial';
           const todayDate = new Date().toISOString().split('T')[0];
-          const method = String(pending?.payment_method || targetInv.payment_method || origMeta.payment_method || 'Online');
+          const method = normalizeOnlineMethod(pending?.payment_method || targetInv.payment_method || origMeta.payment_method || 'Online') || 'Online';
           const txnId = String(pending?.transaction_id || targetInv.transaction_id || origMeta.transaction_id || `TXN-VER-${Date.now().toString().slice(-6)}`);
-          const voucherNo = `CR-${new Date().getFullYear()}-VER-${Date.now().toString().slice(-6)}`;
+          const dupTrx = findDuplicateTrxInvoice(existingList, [txnId], {
+            id: preservedBase.id || targetInv.id,
+            invoice_no: invNo,
+          });
+          if (dupTrx) {
+            return {
+              status: 409,
+              error: 'এই ট্রানজেকশন আইডি (TrxID) ইতিমধ্যে অন্য একটি সক্রিয় ইনভয়েসে ব্যবহৃত হয়েছে — অনুমোদন করা যাবে না।',
+            };
+          }
+          const payerMobile = String(pending?.payer_mobile || targetInv.payer_mobile || origMeta.payer_mobile || '');
+          const voucherNo = generateUniqueVoucherNo('VER');
 
           const verifiedPayload = {
-            ...origMeta,
-            ...targetInv,
+            ...preservedBase,
             institution_id: tenantId,
             invoice_no: invNo,
+            student_id: ownerSid,
             total_amount: origTotal,
             waiver_discount: origWaiver,
             paid_amount: nextPaid,
@@ -593,27 +940,44 @@ export function registerFinanceRoutes(app: Express) {
             status: nextStatus,
             verification_status: 'Verified',
             verification_note: reason || 'হিসাব বিভাগ কর্তৃক যাচাই ও অনুমোদিত',
-            pending_payment: undefined,
+            pending_payment: null,
             payment_method: method,
             payment_date: todayDate,
             transaction_id: txnId,
+            payer_mobile: payerMobile || undefined,
             collected_by: `${req.user?.name || req.user?.uid || 'হিসাবরক্ষক'} (অনলাইন যাচাই)`,
           };
 
-          const updatedInv = await updateInvoice(String(targetInv.id || invNo), verifiedPayload, tenantId);
-          const createdTx = await createTransaction({
-            voucher_no: voucherNo,
-            date: todayDate,
-            type: 'Income',
-            category_head: 'শিক্ষার্থী ফি আদায় (অনলাইন যাচাইকৃত)',
-            amount: payAmount,
-            description: `${studentName} (${ownerSid})-এর ইনভয়েস ${invNo} অনলাইন পেমেন্ট অনুমোদিত (${method}, Ref: ${txnId})`,
-            payment_method: method,
-            student_id: ownerSid,
-            reference_invoice_no: invNo,
-            handled_by: req.user?.name || 'হিসাবরক্ষক',
-            institution_id: tenantId,
-          });
+          const updatedInv = await updateInvoice(targetUpdateKey, verifiedPayload, tenantId);
+          let createdTx: any;
+          try {
+            createdTx = await createTransaction({
+              voucher_no: voucherNo,
+              date: todayDate,
+              type: 'Income',
+              category_head: 'শিক্ষার্থী ফি আদায় (অনলাইন যাচাইকৃত)',
+              amount: payAmount,
+              description: `${studentName} (${ownerSid})-এর ইনভয়েস ${invNo} অনলাইন পেমেন্ট অনুমোদিত (${method}, Ref: ${txnId})`,
+              payment_method: method,
+              student_id: ownerSid,
+              reference_invoice_no: invNo,
+              handled_by: req.user?.name || 'হিসাবরক্ষক',
+              institution_id: tenantId,
+            });
+          } catch (txErr) {
+            // Roll back invoice to prior Pending Verification state if Cashbook voucher write fails
+            const rollbackPayload = {
+              ...preservedBase,
+              institution_id: tenantId,
+              paid_amount: origPaid,
+              due_amount: remainingDue,
+              status: origStatus,
+              verification_status: currentVerificationStatus || 'Pending Verification',
+              pending_payment: pending || null,
+            };
+            await updateInvoice(targetUpdateKey, rollbackPayload, tenantId).catch(() => {});
+            throw txErr;
+          }
 
           await appendServerAuditLog(req, {
             institution_id: tenantId,
@@ -624,6 +988,20 @@ export function registerFinanceRoutes(app: Express) {
             severity: 'info',
             compliance_tag: 'ONLINE_FEE_VERIFIED',
           });
+
+          if (ownerSid) {
+            createServerPortalNotification(tenantId, {
+              institution_id: tenantId,
+              target_portal: 'student_guardian',
+              recipient_id: ownerSid,
+              recipient_name: studentName,
+              title: `অনলাইন ফি অনুমোদিত (${invNo})`,
+              message: `${studentName}-এর ৳${payAmount} অনলাইন পেমেন্ট (${method}, Ref: ${txnId}) যাচাই ও অনুমোদন সম্পন্ন হয়েছে।`,
+              category: 'fee',
+              type: 'fee',
+              meta: { method, action_view: 'student_portal' },
+            });
+          }
 
           return { status: 200, data: { invoice: updatedInv || verifiedPayload, transaction: createdTx } };
         });

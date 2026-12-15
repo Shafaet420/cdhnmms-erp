@@ -15,20 +15,28 @@ export const BanglaQRStandeeTab: React.FC<BanglaQRStandeeTabProps> = ({
   staticStandeeQRUrl,
   merchantConfig,
 }) => {
+  const isMerchantConfigured = Boolean(
+    merchantConfig.merchant_id?.trim() && merchantConfig.acquiring_bank?.trim()
+  );
+
   return (
     <div className="space-y-6">
-      <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-between">
+      <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             প্রতিষ্ঠানের ক্যাশ কাউন্টার টেবিল স্ট্যান্ডি (Counter Table Standee)
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            অফিসের টেবিল অথবা ফি কালেকশন কাউন্টারে অ্যাক্রিলিক স্ট্যান্ড বা ফ্রেমে প্রদর্শনের জন্য রেডিমেড প্রিন্ট শিট।
+            {isMerchantConfigured
+              ? 'অফিসের টেবিল অথবা ফি কালেকশন কাউন্টারে অ্যাক্রিলিক স্ট্যান্ড বা ফ্রেমে প্রদর্শনের জন্য রেডিমেড প্রিন্ট শিট।'
+              : 'স্ট্যান্ডি প্রিন্ট করার আগে "মার্চেন্ট কনফিগ" ট্যাবে মার্চেন্ট আইডি (MID) ও সেটেলমেন্ট ব্যাংক যুক্ত করুন।'}
           </p>
         </div>
         <button
+          type="button"
+          disabled={!isMerchantConfigured}
           onClick={() => printElement(document.getElementById('bangla-qr-standee-print'), 'Bangla QR Standee')}
-          className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-2 shadow-xs cursor-pointer"
+          className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-2 shadow-xs cursor-pointer"
         >
           <Printer className="w-4 h-4" />
           <span>স্ট্যান্ডি প্রিন্ট করুন</span>
@@ -102,15 +110,19 @@ export const BanglaQRStandeeTab: React.FC<BanglaQRStandeeTabProps> = ({
           <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 text-[10px] text-left space-y-1 font-mono">
             <div className="flex justify-between">
               <span className="text-slate-500">মার্চেন্ট আইডি (MID):</span>
-              <strong className="text-slate-800">{merchantConfig.merchant_id}</strong>
+              <strong className={merchantConfig.merchant_id?.trim() ? 'text-slate-800' : 'text-amber-700 font-sans'}>
+                {merchantConfig.merchant_id?.trim() || 'কনফিগার করা হয়নি'}
+              </strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">টার্মিনাল আইডি (TID):</span>
-              <strong className="text-slate-800">{merchantConfig.terminal_id}</strong>
+              <strong className="text-slate-800">{merchantConfig.terminal_id?.trim() || 'TID-01'}</strong>
             </div>
             <div className="flex justify-between font-sans">
               <span className="text-slate-500">সেটেলমেন্ট ব্যাংক:</span>
-              <strong className="text-emerald-800">{merchantConfig.acquiring_bank}</strong>
+              <strong className={merchantConfig.acquiring_bank?.trim() ? 'text-emerald-800' : 'text-amber-700'}>
+                {merchantConfig.acquiring_bank?.trim() || 'কনফিগার করা হয়নি'}
+              </strong>
             </div>
           </div>
 

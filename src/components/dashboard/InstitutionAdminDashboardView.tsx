@@ -55,8 +55,15 @@ export const InstitutionAdminDashboardView: React.FC = () => {
   const teachersPresent = todayTeacherAtt.filter((r) => r.status === 'present' || r.status === 'late').length;
   const teachersAbsent = todayTeacherAtt.filter((r) => r.status === 'absent').length;
 
-  const todayInvoices = invoices.filter((i) => i.payment_date === today && (i.paid_amount || 0) > 0);
-  const totalCollectedToday = todayInvoices.reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
+  const todayInvoices = invoices.filter(
+    (i) =>
+      i.status !== 'Cancelled' &&
+      i.status !== 'Refunded' &&
+      (i.status as string) !== 'Void' &&
+      i.payment_date === today &&
+      (i.paid_amount || 0) > 0
+  );
+  const totalCollectedToday = todayInvoices.reduce((sum, inv) => sum + (Number(inv.paid_amount) || 0), 0);
 
   const { pendingDueInvoices, totalDueAmount } = computePendingDueTotal(invoices);
   const pendingAdmissions = getPendingAdmissions(admissions);

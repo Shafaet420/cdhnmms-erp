@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Bell,
   BellOff,
+  BellRing,
   CheckCircle2,
   CheckCheck,
   Trash2,
@@ -10,8 +11,14 @@ import {
   ShieldCheck,
   AlertTriangle,
   FileText,
+  Loader2,
+  Send,
+  Smartphone,
+  Share,
+  X,
 } from 'lucide-react';
 import { HeaderNotificationItem } from './headerNotificationsHelper';
+import type { PushPermissionState } from '../../../hooks/useWebPushNotifications';
 
 interface HeaderNotificationCenterProps {
   notifDropdownRef: React.RefObject<HTMLDivElement | null>;
@@ -26,6 +33,15 @@ interface HeaderNotificationCenterProps {
   onMarkAllRead: () => void;
   onClearAll: () => void;
   onNotificationClick: (item: HeaderNotificationItem) => void;
+  pushSupported?: boolean;
+  pushNeedsIOSInstall?: boolean;
+  pushPermission?: PushPermissionState;
+  pushSubscribed?: boolean;
+  pushLoading?: boolean;
+  pushTesting?: boolean;
+  onEnablePush?: () => void;
+  onDisablePush?: () => void;
+  onTestPush?: () => void;
 }
 
 export const HeaderNotificationCenter: React.FC<HeaderNotificationCenterProps> = ({
@@ -41,7 +57,17 @@ export const HeaderNotificationCenter: React.FC<HeaderNotificationCenterProps> =
   onMarkAllRead,
   onClearAll,
   onNotificationClick,
+  pushSupported = false,
+  pushNeedsIOSInstall = false,
+  pushPermission = 'default',
+  pushSubscribed = false,
+  pushLoading = false,
+  pushTesting = false,
+  onEnablePush,
+  onDisablePush,
+  onTestPush,
 }) => {
+  const [showIOSModal, setShowIOSModal] = useState(false);
   return (
     <div className="relative" ref={notifDropdownRef}>
       <button
@@ -106,6 +132,99 @@ export const HeaderNotificationCenter: React.FC<HeaderNotificationCenterProps> =
               </div>
             </div>
 
+            {/* Device OS Push Control Bar */}
+            {pushSupported && (
+              <div className="py-2.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                      pushSubscribed
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400'
+                        : pushPermission === 'denied'
+                        ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {pushNeedsIOSInstall ? (
+                      <Smartphone className="w-3.5 h-3.5" />
+                    ) : (
+                      <BellRing className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      ফোন ও পিসি নোটিফিকেশন বার
+                    </p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      {pushNeedsIOSInstall
+                        ? 'iOS হোম স্ক্রিনে যুক্ত করুন'
+                        : pushPermission === 'denied'
+                        ? 'ব্রাউজার সেটিংস থেকে ব্লকড'
+                        : pushSubscribed
+                        ? 'চালু আছে — অটো অ্যালার্ট সক্রিয়'
+                        : 'বন্ধ আছে — চালু করতে সুইচ দিন'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {pushNeedsIOSInstall ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowIOSModal(true)}
+                      className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      নির্দেশনা
+                    </button>
+                  ) : (
+                    <>
+                      {pushSubscribed && onTestPush && (
+                        <button
+                          type="button"
+                          disabled={pushTesting}
+                          onClick={onTestPush}
+                          className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                          title="এই ডিভাইসের নোটিফিকেশন বারে টেস্ট অ্যালার্ট পাঠান"
+                        >
+                          {pushTesting ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                          <span>টেস্ট</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={pushSubscribed}
+                        aria-label="ডিভাইস পুশ নোটিফিকেশন চালু বা বন্ধ করুন"
+                        disabled={pushLoading || pushPermission === 'denied'}
+                        onClick={() => {
+                          if (pushSubscribed) {
+                            onDisablePush?.();
+                          } else {
+                            onEnablePush?.();
+                          }
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                          pushSubscribed
+                            ? 'bg-emerald-600'
+                            : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            pushSubscribed ? 'translate-x-4.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Filter Tabs */}
             <div className="flex items-center gap-1 pt-2 pb-2 border-b border-slate-100 dark:border-slate-800/80">
               <button
@@ -147,7 +266,7 @@ export const HeaderNotificationCenter: React.FC<HeaderNotificationCenterProps> =
                     <div className="flex items-start gap-2.5">
                       {/* Icon based on notification type */}
                       <div className={`p-1.5 rounded-lg shrink-0 mt-0.5 ${
-                        item.type === 'attendance_punch'
+                        item.type === 'attendance_punch' || item.type === 'attendance_submission'
                           ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
                           : item.type === 'attendance_absent'
                           ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400'
@@ -159,7 +278,9 @@ export const HeaderNotificationCenter: React.FC<HeaderNotificationCenterProps> =
                           ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400'
                           : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
                       }`}>
-                        {item.type === 'attendance_punch' && <CheckCircle2 className="w-3.5 h-3.5" />}
+                        {(item.type === 'attendance_punch' || item.type === 'attendance_submission') && (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
                         {item.type === 'attendance_absent' && <AlertTriangle className="w-3.5 h-3.5" />}
                         {item.type === 'admission' && <UserCheck className="w-3.5 h-3.5" />}
                         {item.type === 'fee' && <FileText className="w-3.5 h-3.5" />}
@@ -208,6 +329,44 @@ export const HeaderNotificationCenter: React.FC<HeaderNotificationCenterProps> =
             </div>
           </div>
         </>
+      )}
+
+      {showIOSModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                iPhone / iPad-এ পুশ চালু করার নিয়ম
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowIOSModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="বন্ধ করুন"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <ol className="space-y-2 text-sm text-slate-600 dark:text-slate-300 list-decimal list-inside">
+              <li>
+                Safari-এর <strong className="inline-flex items-center gap-1 text-slate-900 dark:text-white"><Share className="w-3.5 h-3.5 inline" /> Share</strong> বাটনে ট্যাপ করুন।
+              </li>
+              <li>
+                <strong className="text-slate-900 dark:text-white">Add to Home Screen</strong> নির্বাচন করে <strong className="text-slate-900 dark:text-white">Add</strong> চাপুন।
+              </li>
+              <li>
+                হোম স্ক্রিন আইকন থেকে অ্যাপ খুলে এই বেল আইকনের সুইচটি চালু করুন।
+              </li>
+            </ol>
+            <button
+              type="button"
+              onClick={() => setShowIOSModal(false)}
+              className="w-full py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-semibold cursor-pointer"
+            >
+              বুঝেছি
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

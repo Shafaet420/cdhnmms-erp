@@ -35,6 +35,7 @@ interface FeePaymentReceiptModalsProps {
   duePaymentMethod: PaymentMethodType;
   setDuePaymentMethod: (method: PaymentMethodType) => void;
   isSubmittingPayment?: boolean;
+  hasWriteAuthority?: boolean;
   handleCollectDueSubmit: (e: React.FormEvent) => void;
 }
 
@@ -62,6 +63,7 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
   duePaymentMethod,
   setDuePaymentMethod,
   isSubmittingPayment = false,
+  hasWriteAuthority = true,
   handleCollectDueSubmit,
 }) => {
   return (
@@ -86,13 +88,13 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
                 </div>
                 <BanglaQRCodeDisplay
                   amount={
-                    qrModalInvoice.due_amount > 0
-                      ? qrModalInvoice.due_amount
-                      : qrModalInvoice.paid_amount || qrModalInvoice.total_amount || 800
+                    getInvoiceDueAmount(qrModalInvoice) > 0
+                      ? getInvoiceDueAmount(qrModalInvoice)
+                      : Number(qrModalInvoice.paid_amount) || Number(qrModalInvoice.total_amount) || 0
                   }
                   invoiceNo={qrModalInvoice.invoice_no}
                   studentName={qrModalInvoice.student_name}
-                  studentRoll={qrModalInvoice.roll_no || '০১'}
+                  studentRoll={qrModalInvoice.roll_no || '—'}
                   institutionName={invInst.name_bn}
                   institutionId={invInst.id}
                   merchantName={invBQR?.merchant_name_en || invInst.name_en || 'Educational Institution'}
@@ -100,20 +102,34 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
                   terminalId={invBQR?.terminal_id || 'TID-01'}
                   bankName={invBQR?.bank_name}
                   bankAccountNo={invBQR?.bank_account_no}
+                  showSimulatePayButton={
+                    hasWriteAuthority &&
+                    qrModalInvoice.status !== 'Paid' &&
+                    getInvoiceDueAmount(qrModalInvoice) > 0
+                  }
                   onOpenStandeeModal={() => {
                     setQrModalInvoice(null);
                     setIsStandeeModalOpen(true);
                   }}
                   onPaymentSuccess={(info) => {
+                    if (!hasWriteAuthority) {
+                      showToast('অননুমোদিত: ফি আদায় করার অনুমতি আপনার নেই।', 'error');
+                      return false;
+                    }
+                    const computedDue = getInvoiceDueAmount(qrModalInvoice);
                     const payAmt =
                       info.amount ||
-                      (qrModalInvoice.due_amount > 0
-                        ? qrModalInvoice.due_amount
-                        : qrModalInvoice.total_amount || 800);
+                      (computedDue > 0 ? computedDue : Number(qrModalInvoice.total_amount) || 0);
+                    if (payAmt <= 0) {
+                      showToast('পরিশোধের বৈধ টাকার পরিমাণ পাওয়া যায়নি।', 'error');
+                      return false;
+                    }
                     const isTempCounterQr = String(qrModalInvoice.id || '').startsWith('temp-');
                     const updatedInv = isTempCounterQr
                       ? collectFeePayment({
                           institution_id: qrModalInvoice.institution_id || activeInstitutionId || invInst.id,
+                          invoice_no: qrModalInvoice.invoice_no,
+                          qr_token: qrModalInvoice.qr_token,
                           student_id: qrModalInvoice.student_id,
                           student_name: qrModalInvoice.student_name,
                           class_id: qrModalInvoice.class_id,
@@ -125,7 +141,7 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
                           waiver_discount: qrModalInvoice.waiver_discount,
                           discount_amount: qrModalInvoice.waiver_discount || 0,
                           paid_amount: payAmt,
-                          payment_method: info.method || 'Bangla QR',
+                          payment_method: info.method || 'BanglaQR',
                           transaction_id: info.transactionId,
                           collected_by: 'বাংলা কিউআর কাউন্টার',
                         })
@@ -135,11 +151,13 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
                           info.method || 'BanglaQR',
                           info.transactionId
                         );
-                    setQrModalInvoice(null);
                     if (updatedInv?.id) {
+                      setQrModalInvoice(null);
                       setSelectedInvoiceForPrint(updatedInv);
                       setShowReceiptModal(true);
+                      return true;
                     }
+                    return false;
                   }}
                 />
               </div>
@@ -218,10 +236,14 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
                       ...selectedInvoiceForPrint,
                       student_name: std?.name_bn || selectedInvoiceForPrint.student_name,
                       student_id: selectedInvoiceForPrint.student_id,
-                      roll_no: std?.roll_no || selectedInvoiceForPrint.roll_no || '০১',
-                      class_name: classObj?.name_bn || classObj?.name || classes[0]?.name_bn || 'প্রযোজ্য শ্রেণি',
+                      roll_no: std?.roll_no || selectedInvoiceForPrint.roll_no || '—',
+                      class_name: classObj?.name_bn || classObj?.name || 'প্রযোজ্য শ্রেণি',
                       father_name: std?.father_name || 'অভিভাবক',
-                      payment_date: selectedInvoiceForPrint.payment_date || new Date().toISOString().split('T')[0],
+                      payment_date:
+                        selectedInvoiceForPrint.payment_date ||
+                        (selectedInvoiceForPrint.status === 'Unpaid'
+                          ? ''
+                          : new Date().toISOString().split('T')[0]),
                       qr_token:
                         selectedInvoiceForPrint.qr_token ||
                         `QR-REC-${selectedInvoiceForPrint.invoice_no}-VERIFIED`,
@@ -298,7 +320,7 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
               <div>
                 <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">পেমেন্ট মেথড *</label>
                 <div className="grid grid-cols-3 gap-2">
-                  {(['Cash', 'bKash', 'Nagad', 'Bank', 'BanglaQR'] as const).map((m) => (
+                  {(['Cash', 'bKash', 'Nagad', 'Bank Transfer', 'BanglaQR'] as const).map((m) => (
                     <button
                       key={m}
                       type="button"
@@ -309,7 +331,7 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
                           : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      {m}
+                      {m === 'Bank Transfer' ? 'Bank' : m}
                     </button>
                   ))}
                 </div>

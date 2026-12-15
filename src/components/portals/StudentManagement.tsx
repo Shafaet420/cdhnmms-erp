@@ -47,7 +47,7 @@ export const StudentManagement: React.FC = () => {
     issueStudentTC,
     deleteStudent,
   } = useAcademic();
-  const { invoices, collectFeePayment } = useFinance();
+  const { invoices, feeStructures = [], collectFeePayment } = useFinance();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClassFilter, setSelectedClassFilter] = useState('all');
@@ -281,27 +281,54 @@ export const StudentManagement: React.FC = () => {
       if (newStd) {
         if (postAdmissionFeeDue) {
           const selectedCls = classes.find((c) => c.id === formData.class_id);
-          const admFeeAmt = Math.max(0, Number(selectedCls?.admission_fee ?? 1500) || 1500);
-          const year = new Date().getFullYear();
-          const activeSession = institution.current_session || String(year);
-          collectFeePayment({
-            institution_id: resolvedInstId,
-            invoice_no: `ADM-INV-${newStd.student_id}`,
-            student_id: newStd.student_id,
-            student_name: newStd.name_bn,
-            class_id: newStd.class_id,
-            total_amount: admFeeAmt,
-            paid_amount: 0,
-            due_amount: admFeeAmt,
-            status: 'Unpaid',
-            month: `ভর্তি ফি ${activeSession}`,
-            year: Number(activeSession) || year,
-            payment_method: 'বকেয়া (ফি লেজার)',
-            payment_date: new Date().toISOString().split('T')[0],
-            collected_by: 'ভর্তি শাখা (বকেয়া লেজার)',
-            items: [{ head_id: 'ft-adm', head_name: 'ভর্তি ফি', amount: admFeeAmt }],
-            qr_token: `QR-REC-ADM-${newStd.student_id}-VERIFIED`,
-          });
+          const isAdmissionFeeHead = (fs: any) =>
+            fs &&
+            fs.is_active !== false &&
+            (fs.fee_type === 'Admission' ||
+              /ভর্তি|admission/i.test(String(fs.fee_name_bn || fs.fee_name_en || '')));
+          const tenantStructures = (feeStructures || []).filter(
+            (fs: any) => (fs.institution_id || 'inst-001') === resolvedInstId
+          );
+          const matchedAdmStruct =
+            tenantStructures.find((fs: any) => fs.class_id === formData.class_id && isAdmissionFeeHead(fs)) ||
+            tenantStructures.find((fs: any) => (fs.class_id === 'all' || !fs.class_id) && isAdmissionFeeHead(fs));
+          const admFeeAmt = Math.max(
+            0,
+            Number(matchedAdmStruct?.amount ?? selectedCls?.admission_fee ?? 0) || 0
+          );
+          if (admFeeAmt > 0) {
+            const year = new Date().getFullYear();
+            const activeSession = institution.current_session || String(year);
+            collectFeePayment({
+              institution_id: resolvedInstId,
+              invoice_no: `ADM-INV-${newStd.student_id}`,
+              student_id: newStd.student_id,
+              student_name: newStd.name_bn,
+              class_id: newStd.class_id,
+              total_amount: admFeeAmt,
+              paid_amount: 0,
+              due_amount: admFeeAmt,
+              status: 'Unpaid',
+              month: `ভর্তি ফি ${activeSession}`,
+              year: Number(activeSession) || year,
+              payment_method: 'বকেয়া (ফি লেজার)',
+              payment_date: new Date().toISOString().split('T')[0],
+              collected_by: 'ভর্তি শাখা (বকেয়া লেজার)',
+              items: [
+                {
+                  head_id: matchedAdmStruct?.id || 'ft-adm',
+                  head_name: matchedAdmStruct?.fee_name_bn || 'ভর্তি ফি',
+                  amount: admFeeAmt,
+                },
+              ],
+              qr_token: `QR-REC-ADM-${newStd.student_id}-VERIFIED`,
+            });
+          } else {
+            showToast(
+              'এই শ্রেণির জন্য কোনো ভর্তি ফি নির্ধারিত নেই — অনুগ্রহ করে ফি চার্টে ভর্তি ফি যুক্ত করে লেজার তৈরি করুন।',
+              'warning'
+            );
+          }
         }
         setFormData(buildDefaultFormData());
         setPostAdmissionFeeDue(false);

@@ -8,7 +8,7 @@ export type FeeFinanceTab =
   | 'bangla_qr'
   | 'due_reminders';
 
-export type PaymentMethodType = 'Cash' | 'bKash' | 'Nagad' | 'Bank' | 'BanglaQR';
+export type PaymentMethodType = 'Cash' | 'bKash' | 'Nagad' | 'Bank Transfer' | 'Bank' | 'BanglaQR';
 
 export const DEFAULT_DUE_SMS_TEMPLATE =
   'আসসালামু আলাইকুম, {institution}-এ আপনার সন্তান {student_name} (শ্রেণি: {class}, রোল: {roll}) এর {month} মাসের ফি বাবদ ৳{due_amount} টাকা বকেয়া রয়েছে। অনুগ্রহ করে বাংলা কিউআর বা বিকাশে দ্রুত পরিশোধ করুন। ধন্যবাদ।';
@@ -40,7 +40,22 @@ export function getDynamicFeeMonths(currentSession?: string) {
 }
 
 export function isInvoiceCancelled(inv?: Partial<FeeInvoice> | null): boolean {
-  return inv?.status === 'Cancelled' || inv?.status === 'Refunded';
+  return (
+    inv?.status === 'Cancelled' ||
+    inv?.status === 'Refunded' ||
+    (inv?.status as string) === 'Void'
+  );
+}
+
+export const isInvoiceCancelledOrRefunded = isInvoiceCancelled;
+
+export function isInvoicePendingVerification(inv?: Partial<FeeInvoice> | null): boolean {
+  if (!inv || isInvoiceCancelled(inv) || inv.status === 'Paid') return false;
+  return (
+    inv.verification_status === 'Pending Verification' ||
+    inv.verification_status === 'Pending_Verification' ||
+    Boolean(inv.pending_payment)
+  );
 }
 
 export function matchesInstitutionId(recordInstId?: string | null, currentInstId?: string): boolean {
@@ -81,7 +96,7 @@ export function formatDueSmsMessage(params: {
   return template
     .replaceAll('{institution}', institutionName || 'আমাদের প্রতিষ্ঠান')
     .replaceAll('{student_name}', inv.student_name || 'শিক্ষার্থী')
-    .replaceAll('{roll}', student?.roll_no || '০১')
+    .replaceAll('{roll}', student?.roll_no || inv.roll_no || '—')
     .replaceAll('{class}', classObj?.name_bn || 'নির্ধারিত শ্রেণি')
     .replaceAll('{month}', inv.month || 'চলতি মাস')
     .replaceAll('{due_amount}', dueAmt.toLocaleString('bn-BD'))

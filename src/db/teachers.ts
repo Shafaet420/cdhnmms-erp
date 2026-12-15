@@ -124,12 +124,13 @@ export async function createStaff(data: any) {
   const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId);
   const instStringId = resolveInstitutionStringId(instNumericId);
 
-  const staffId = data.staff_id || data.staffId || `STF-${Date.now().toString().slice(-4)}`;
+  const staffId = data.employee_id || data.staff_id || data.staffId || `STF-${Date.now().toString().slice(-4)}`;
   const canonicalId = data.id || `stf-${Date.now()}`;
   const { metaPayload: _incomingStaffMeta, ...cleanData } = data || {};
   const newS = {
     ...cleanData,
     id: canonicalId,
+    employee_id: staffId,
     staff_id: staffId,
     institution_id: instStringId,
     institutionId: instNumericId,
@@ -137,6 +138,7 @@ export async function createStaff(data: any) {
       ...cleanData,
       id: canonicalId,
       institution_id: instStringId,
+      employee_id: staffId,
       staff_id: staffId,
     },
   };

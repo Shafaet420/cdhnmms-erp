@@ -12,6 +12,7 @@ import {
   Briefcase,
 } from 'lucide-react';
 import { Institution } from '../../../types';
+import { InstitutionLogoBadge } from '../../common/InstitutionLogoBadge';
 import {
   TenantCategoryFilter,
   getCategoryLabel,
@@ -149,23 +150,14 @@ export const SuperAdminFleetGrid: React.FC<SuperAdminFleetGridProps> = ({
               {/* Header row */}
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
-                  <div
-                    className="w-12 h-12 rounded-xl flex items-center justify-center text-white font-bold text-base shrink-0 overflow-hidden shadow-xs"
-                    style={{ backgroundColor: inst.theme_color || '#047857' }}
-                  >
-                    {inst.logo_url ? (
-                      <img
-                        src={inst.logo_url}
-                        alt={inst.name_bn}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          (e.target as HTMLElement).style.display = 'none';
-                        }}
-                      />
-                    ) : (
-                      inst.name_bn?.charAt(0) || 'ই'
-                    )}
-                  </div>
+                  <InstitutionLogoBadge
+                    logoUrl={inst.logo_url}
+                    name={inst.name_bn}
+                    themeColor={inst.theme_color}
+                    sizeClass="w-12 h-12"
+                    roundedClass="rounded-xl"
+                    textClass="text-base"
+                  />
 
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">

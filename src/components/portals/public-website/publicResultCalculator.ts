@@ -45,6 +45,7 @@ export function computePublicMarksheetData(params: {
   exams: any[];
   examMarks: any[];
   resultSummaries: any[];
+  isMadrasa?: boolean;
 }): ComputedPublicMarksheet {
   const {
     searchedStudent,
@@ -56,6 +57,7 @@ export function computePublicMarksheetData(params: {
     exams,
     examMarks,
     resultSummaries,
+    isMadrasa = false,
   } = params;
 
   const studentClass =
@@ -107,12 +109,14 @@ export function computePublicMarksheetData(params: {
       fullMarks: maxM,
       passMarks,
       isAbsent,
-      isMadrasa: false,
+      isMadrasa,
     });
+    const writtenVal = Number(m.written_marks ?? 0) || 0;
+    const mcqVal = Number(m.mcq_marks ?? 0) || 0;
     return {
       subject_name: m.subject_name || subjectMeta?.name_bn || subjectMeta?.name_en || 'বিষয়',
       max_marks: maxM,
-      written_marks: isAbsent ? '-' : (m.written_marks ?? 0),
+      written_marks: isAbsent ? '-' : mcqVal > 0 ? `${writtenVal} + ${mcqVal}` : writtenVal,
       viva_or_practical: isAbsent ? '-' : (m.viva_or_practical ?? m.practical_marks ?? 0),
       total_marks: isAbsent ? 'অনুপস্থিত' : ob,
       grade: subEval.letter,
@@ -155,7 +159,7 @@ export function computePublicMarksheetData(params: {
   const agg = evaluateStudentMarksAggregate({
     marks: marksList,
     subjects: classCurriculum,
-    isMadrasa: false,
+    isMadrasa,
   });
 
   const matchedSummary = (resultSummaries || []).find(
@@ -173,6 +177,7 @@ export function computePublicMarksheetData(params: {
   let meritPosNum = matchedSummary?.merit_position || 0;
   if (!matchedSummary) {
     const classmates = students.filter((s) => s.class_id === searchedStudent.class_id);
+    const requiredSubjectsCount = classCurriculum.length;
     const rankedTotals = classmates
       .map((cm) => {
         const cmMarks = examMarks.filter(
@@ -182,17 +187,26 @@ export function computePublicMarksheetData(params: {
           const cmAgg = evaluateStudentMarksAggregate({
             marks: cmMarks,
             subjects: classCurriculum,
-            isMadrasa: false,
+            isMadrasa,
           });
           return {
             id: cm.id,
             rollNo: cm.roll_no || '9999',
             isPassed: cmAgg.isPassed,
+            isFullyEvaluated:
+              requiredSubjectsCount > 0 ? cmMarks.length >= requiredSubjectsCount : cmMarks.length > 0,
             gpa: cmAgg.gpa,
             totalObtained: cmAgg.totalObtained,
           };
         }
-        return { id: cm.id, rollNo: cm.roll_no || '9999', isPassed: false, gpa: 0, totalObtained: -1 };
+        return {
+          id: cm.id,
+          rollNo: cm.roll_no || '9999',
+          isPassed: false,
+          isFullyEvaluated: false,
+          gpa: 0,
+          totalObtained: -1,
+        };
       })
       .filter((r) => r.totalObtained >= 0)
       .sort(compareMeritCandidates);

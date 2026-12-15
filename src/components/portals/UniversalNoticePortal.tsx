@@ -25,7 +25,7 @@ export const UniversalNoticePortal: React.FC = () => {
     addNotice,
     updateNotice,
     deleteNotice,
-    sendSMSNotification,
+    dispatchServerSMSBatch,
     showToast,
     currentUserRole,
     currentUserRoles = [],
@@ -88,7 +88,7 @@ export const UniversalNoticePortal: React.FC = () => {
     setIsCreateModalOpen(true);
   };
 
-  const handlePublish = (e: React.FormEvent) => {
+  const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageNotices) {
       showToast('শুধুমাত্র কর্তৃপক্ষ ও অ্যাডমিন নতুন নোটিশ প্রকাশ করতে পারবেন', 'warning');
@@ -123,14 +123,19 @@ export const UniversalNoticePortal: React.FC = () => {
     );
     let actualSmsSentCount = 0;
 
-    if (formData.send_sms_alert && activeSmsRecipients.length > 0 && sendSMSNotification) {
-      activeSmsRecipients.forEach((s) => {
-        const phone = (s.guardian_mobile || s.mobile || '').trim();
-        if (phone) {
-          sendSMSNotification(phone, s.name_bn, 'Notice Alert', `${cleanTitle}: ${cleanContent.slice(0, 120)}`);
-          actualSmsSentCount += 1;
-        }
-      });
+    if (formData.send_sms_alert && activeSmsRecipients.length > 0 && dispatchServerSMSBatch) {
+      const batchItems = activeSmsRecipients
+        .map((s) => ({
+          to: (s.guardian_mobile || s.mobile || '').trim(),
+          recipient_name: s.name_bn,
+          template_type: 'Notice',
+          message: `${cleanTitle}: ${cleanContent.slice(0, 120)}`,
+        }))
+        .filter((item) => item.to.length >= 8);
+      if (batchItems.length > 0) {
+        const batchRes = await dispatchServerSMSBatch({ items: batchItems });
+        actualSmsSentCount = batchRes.sent_count || 0;
+      }
     }
 
     addNotice({

@@ -231,6 +231,28 @@ service cloud.firestore {
       return isInstitutionAdminRole() || hasAnyRole(['teacher', 'exam_controller']);
     }
 
+    function isExamControllerRole() {
+      return isInstitutionAdminRole() || hasAnyRole(['exam_controller']);
+    }
+
+    function isExamLockedOrPublished(examId) {
+      return examId is string &&
+        examId.size() > 0 &&
+        exists(/databases/$(database)/documents/exams/$(examId)) && (
+          get(/databases/$(database)/documents/exams/$(examId)).data.get('status', '') in ['Marks Locked', 'Published'] ||
+          get(/databases/$(database)/documents/exams/$(examId)).data.get('approved_by_principal', false) == true
+        );
+    }
+
+    function isExamPublishedDoc(examId) {
+      return examId is string &&
+        examId.size() > 0 &&
+        exists(/databases/$(database)/documents/exams/$(examId)) && (
+          get(/databases/$(database)/documents/exams/$(examId)).data.get('status', '') == 'Published' ||
+          get(/databases/$(database)/documents/exams/$(examId)).data.get('approved_by_principal', false) == true
+        );
+    }
+
     function isStudentAttendanceWriter() {
       return hasAnyRole([
         'super_admin',
@@ -474,6 +496,8 @@ service cloud.firestore {
           'secondary_color',
           'accent_color',
           'theme_preset',
+          'id_card_template',
+          'id_card_use_brand_colors',
           'address',
           'address_bn',
           'address_en',
@@ -483,6 +507,9 @@ service cloud.firestore {
           'eiin',
           'established_year',
           'principal_name',
+          'principal_teacher_id',
+          'principal_designation',
+          'principal_photo',
           'principal_message',
           'social_links',
           'office_hours',
@@ -502,6 +529,8 @@ service cloud.firestore {
         isOptionalString(data, 'secondary_color', 32) &&
         isOptionalString(data, 'accent_color', 32) &&
         isOptionalString(data, 'theme_preset', 64) &&
+        (!('id_card_template' in data) || (data.id_card_template is string && data.id_card_template.size() <= 40 && data.id_card_template in ['emerald_arch', 'golden_crescent', 'sunset_coral', 'sapphire_sky', 'aurora_landscape', 'solar_ribbon'])) &&
+        isOptionalBool(data, 'id_card_use_brand_colors') &&
         isOptionalString(data, 'address', 500) &&
         isOptionalString(data, 'address_bn', 500) &&
         isOptionalString(data, 'address_en', 500) &&
@@ -510,6 +539,9 @@ service cloud.firestore {
         isOptionalString(data, 'website', 300) &&
         isOptionalString(data, 'eiin', 40) &&
         isOptionalString(data, 'principal_name', 200) &&
+        isOptionalString(data, 'principal_teacher_id', 128) &&
+        isOptionalString(data, 'principal_designation', 120) &&
+        isOptionalString(data, 'principal_photo', 500) &&
         isOptionalString(data, 'principal_message', 3000) &&
         isOptionalString(data, 'office_hours', 200) &&
         (!('established_year' in data) || (data.established_year is string && data.established_year.size() <= 16) || (data.established_year is int && data.established_year >= 1800 && data.established_year <= 2100)) &&
@@ -576,8 +608,19 @@ service cloud.firestore {
         'institution_id',
         'teacher_id',
         'name_bn',
+        'name_en',
         'designation',
+        'department',
+        'qualification',
         'mobile',
+        'email',
+        'gender',
+        'blood_group',
+        'address',
+        'photo_url',
+        'joining_date',
+        'experience_years',
+        'status',
         'login_disabled',
         'created_at',
         'updated_at'
@@ -586,8 +629,19 @@ service cloud.firestore {
       isNonEmptyField(data, 'name_bn', 200) &&
       isOptionalString(data, 'id', 128) &&
       isOptionalString(data, 'teacher_id', 128) &&
+      isOptionalString(data, 'name_en', 200) &&
       isOptionalString(data, 'designation', 120) &&
+      isOptionalString(data, 'department', 120) &&
+      isOptionalString(data, 'qualification', 200) &&
       isOptionalString(data, 'mobile', 30) &&
+      isOptionalString(data, 'email', 200) &&
+      (!('gender' in data) || (data.gender is string && data.gender in ['Male', 'Female'])) &&
+      isOptionalString(data, 'blood_group', 16) &&
+      isOptionalString(data, 'address', 400) &&
+      isOptionalString(data, 'photo_url', 500) &&
+      isOptionalString(data, 'joining_date', 40) &&
+      isOptionalNonNegNumber(data, 'experience_years') &&
+      (!('status' in data) || (data.status is string && data.status in ['active', 'inactive', 'leave', 'resigned'])) &&
       isOptionalBool(data, 'login_disabled') &&
       isOptionalString(data, 'created_at', 64) &&
       isOptionalString(data, 'updated_at', 64);
@@ -600,8 +654,17 @@ service cloud.firestore {
         'staff_id',
         'employee_id',
         'name_bn',
+        'name_en',
         'designation',
+        'department',
         'mobile',
+        'email',
+        'gender',
+        'blood_group',
+        'address',
+        'photo_url',
+        'joining_date',
+        'status',
         'login_disabled',
         'created_at',
         'updated_at'
@@ -611,8 +674,17 @@ service cloud.firestore {
       isOptionalString(data, 'id', 128) &&
       isOptionalString(data, 'staff_id', 128) &&
       isOptionalString(data, 'employee_id', 128) &&
+      isOptionalString(data, 'name_en', 200) &&
       isOptionalString(data, 'designation', 120) &&
+      isOptionalString(data, 'department', 120) &&
       isOptionalString(data, 'mobile', 30) &&
+      isOptionalString(data, 'email', 200) &&
+      (!('gender' in data) || (data.gender is string && data.gender in ['Male', 'Female'])) &&
+      isOptionalString(data, 'blood_group', 16) &&
+      isOptionalString(data, 'address', 400) &&
+      isOptionalString(data, 'photo_url', 500) &&
+      isOptionalString(data, 'joining_date', 40) &&
+      (!('status' in data) || (data.status is string && data.status in ['active', 'inactive', 'leave', 'resigned'])) &&
       isOptionalBool(data, 'login_disabled') &&
       isOptionalString(data, 'created_at', 64) &&
       isOptionalString(data, 'updated_at', 64);
@@ -806,20 +878,58 @@ service cloud.firestore {
     function isValidExamDoc(data) {
       return data.keys().hasOnly([
         'id',
+        'examId',
         'institution_id',
+        'institutionId',
         'title',
+        'title_bn',
         'term',
         'session',
+        'academic_session',
+        'academic_year',
+        'exam_type',
+        'start_date',
+        'end_date',
         'status',
+        'approved_by_principal',
+        'unlock_history',
+        'last_unlocked_at',
+        'last_unlocked_by',
+        'last_unlock_reason',
+        'published_at',
+        'published_by',
+        'locked_at',
+        'locked_by',
+        'created_by_uid',
+        'metaPayload',
         'created_at',
         'updated_at'
       ]) &&
       isNonEmptyField(data, 'institution_id', 64) &&
-      isNonEmptyField(data, 'title', 200) &&
+      (isNonEmptyField(data, 'title', 200) || isNonEmptyField(data, 'title_bn', 200)) &&
       isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'examId', 128) &&
+      isOptionalString(data, 'institutionId', 64) &&
+      isOptionalString(data, 'title', 200) &&
+      isOptionalString(data, 'title_bn', 200) &&
       isOptionalString(data, 'term', 100) &&
       isOptionalString(data, 'session', 40) &&
-      isOptionalString(data, 'status', 40) &&
+      isOptionalString(data, 'academic_session', 40) &&
+      isOptionalString(data, 'academic_year', 40) &&
+      isOptionalString(data, 'exam_type', 40) &&
+      isOptionalString(data, 'start_date', 40) &&
+      isOptionalString(data, 'end_date', 40) &&
+      (!('status' in data) || data.status in ['Upcoming', 'Ongoing', 'Marks Locked', 'Published']) &&
+      isOptionalBool(data, 'approved_by_principal') &&
+      (!('unlock_history' in data) || (data.unlock_history is list && data.unlock_history.size() <= 50)) &&
+      isOptionalString(data, 'last_unlocked_at', 64) &&
+      isOptionalString(data, 'last_unlocked_by', 120) &&
+      isOptionalString(data, 'last_unlock_reason', 400) &&
+      isOptionalString(data, 'published_at', 64) &&
+      isOptionalString(data, 'published_by', 120) &&
+      isOptionalString(data, 'locked_at', 64) &&
+      isOptionalString(data, 'locked_by', 120) &&
+      isOptionalString(data, 'created_by_uid', 128) &&
       isOptionalString(data, 'created_at', 64) &&
       isOptionalString(data, 'updated_at', 64);
     }
@@ -830,22 +940,66 @@ service cloud.firestore {
         'institution_id',
         'student_id',
         'studentId',
+        'student_record_id',
+        'student_name',
+        'roll_no',
+        'class_id',
         'exam_id',
+        'subject_id',
+        'subject_name',
         'subject',
+        'written_marks',
+        'mcq_marks',
+        'viva_or_practical',
+        'practical_marks',
+        'marks',
         'marks_obtained',
+        'obtained_marks',
         'total_marks',
+        'full_marks',
+        'max_marks',
+        'pass_marks',
         'grade',
+        'letter_grade',
+        'gpa',
+        'is_absent',
+        'is_locked',
+        'updated_by_uid',
+        'updated_by_role',
+        'metaPayload',
         'created_at',
         'updated_at'
       ]) &&
       isNonEmptyField(data, 'institution_id', 64) &&
       (isNonEmptyField(data, 'student_id', 128) || isNonEmptyField(data, 'studentId', 128)) &&
       isOptionalString(data, 'id', 128) &&
+      isOptionalString(data, 'student_record_id', 128) &&
+      isOptionalString(data, 'student_name', 160) &&
+      isOptionalString(data, 'roll_no', 40) &&
+      isOptionalString(data, 'class_id', 80) &&
       isOptionalString(data, 'exam_id', 128) &&
-      isOptionalString(data, 'subject', 150) &&
-      isOptionalString(data, 'grade', 20) &&
+      isOptionalString(data, 'subject_id', 128) &&
+      isOptionalString(data, 'subject_name', 160) &&
+      isOptionalString(data, 'subject', 160) &&
+      isOptionalNonNegNumber(data, 'written_marks') &&
+      isOptionalNonNegNumber(data, 'mcq_marks') &&
+      isOptionalNonNegNumber(data, 'viva_or_practical') &&
+      isOptionalNonNegNumber(data, 'practical_marks') &&
+      isOptionalNonNegNumber(data, 'marks') &&
       isOptionalNonNegNumber(data, 'marks_obtained') &&
+      isOptionalNonNegNumber(data, 'obtained_marks') &&
       isOptionalNonNegNumber(data, 'total_marks') &&
+      isOptionalNonNegNumber(data, 'full_marks') &&
+      isOptionalNonNegNumber(data, 'max_marks') &&
+      isOptionalNonNegNumber(data, 'pass_marks') &&
+      isOptionalString(data, 'grade', 40) &&
+      isOptionalString(data, 'letter_grade', 40) &&
+      isOptionalNonNegNumber(data, 'gpa') &&
+      (!('gpa' in data) || data.gpa <= 5.0) &&
+      isOptionalBool(data, 'is_absent') &&
+      isOptionalBool(data, 'is_locked') &&
+      isOptionalString(data, 'updated_by_uid', 128) &&
+      isOptionalString(data, 'updated_by_role', 64) &&
       isOptionalString(data, 'created_at', 64) &&
       isOptionalString(data, 'updated_at', 64);
     }
@@ -972,6 +1126,65 @@ service cloud.firestore {
       isOptionalBool(data, 'is_public') &&
       isOptionalString(data, 'created_at', 64) &&
       isOptionalString(data, 'updated_at', 64);
+    }
+
+    function isValidMessagingQuotaDoc(data) {
+      return data.keys().hasOnly([
+        'institution_id',
+        'sms_enabled',
+        'whatsapp_enabled',
+        'sms_total_allocated',
+        'sms_used',
+        'sms_remaining',
+        'whatsapp_total_allocated',
+        'whatsapp_used',
+        'whatsapp_remaining',
+        'updated_at',
+        'updated_by'
+      ]) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      'sms_enabled' in data && data.sms_enabled is bool &&
+      'whatsapp_enabled' in data && data.whatsapp_enabled is bool &&
+      isNonNegNumber(data, 'sms_total_allocated') &&
+      isNonNegNumber(data, 'sms_used') &&
+      isNonNegNumber(data, 'sms_remaining') &&
+      isNonNegNumber(data, 'whatsapp_total_allocated') &&
+      isNonNegNumber(data, 'whatsapp_used') &&
+      isNonNegNumber(data, 'whatsapp_remaining') &&
+      isOptionalString(data, 'updated_at', 64) &&
+      isOptionalString(data, 'updated_by', 128);
+    }
+
+    function isValidMessagingCreditLedgerDoc(data) {
+      return data.keys().hasOnly([
+        'id',
+        'institution_id',
+        'channel',
+        'type',
+        'quantity',
+        'unit_price_bdt',
+        'total_price_bdt',
+        'balance_after',
+        'note',
+        'performed_by',
+        'created_at'
+      ]) &&
+      isNonEmptyField(data, 'id', 128) &&
+      isNonEmptyField(data, 'institution_id', 64) &&
+      isNonEmptyField(data, 'channel', 16) &&
+      data.channel in ['sms', 'whatsapp'] &&
+      isNonEmptyField(data, 'type', 20) &&
+      data.type in ['purchase', 'allocation', 'deduction', 'adjustment'] &&
+      'quantity' in data && (data.quantity is int || data.quantity is float) &&
+      data.quantity != 0 &&
+      data.quantity >= -10000000 &&
+      data.quantity <= 10000000 &&
+      isOptionalNonNegNumber(data, 'unit_price_bdt') &&
+      isOptionalNonNegNumber(data, 'total_price_bdt') &&
+      isNonNegNumber(data, 'balance_after') &&
+      isOptionalString(data, 'note', 400) &&
+      isOptionalString(data, 'performed_by', 128) &&
+      isNonEmptyField(data, 'created_at', 64);
     }
 
     // ==========================================
@@ -1116,6 +1329,8 @@ service cloud.firestore {
           'address',
           'logo_url',
           'banner_url',
+          'id_card_template',
+          'id_card_use_brand_colors',
           'status',
           'created_at',
           'updated_at'
@@ -1132,6 +1347,8 @@ service cloud.firestore {
         isOptionalString(request.resource.data, 'address', 500) &&
         isOptionalString(request.resource.data, 'logo_url', 500) &&
         isOptionalString(request.resource.data, 'banner_url', 500) &&
+        (!('id_card_template' in request.resource.data) || (request.resource.data.id_card_template is string && request.resource.data.id_card_template.size() <= 40 && request.resource.data.id_card_template in ['emerald_arch', 'golden_crescent', 'sunset_coral', 'sapphire_sky', 'aurora_landscape', 'solar_ribbon'])) &&
+        isOptionalBool(request.resource.data, 'id_card_use_brand_colors') &&
         isOptionalString(request.resource.data, 'status', 40) &&
         isOptionalString(request.resource.data, 'created_at', 64) &&
         isOptionalString(request.resource.data, 'updated_at', 64);
@@ -1240,6 +1457,13 @@ service cloud.firestore {
           isSuperAdmin() || (
             isInstitutionAdminRole() &&
             isResourceInSameTenant()
+          ) || (
+            isResourceInSameTenant() &&
+            (
+              request.auth.uid == teacherId ||
+              ('teacher_id' in resource.data && resource.data.teacher_id == request.auth.uid)
+            ) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo_url', 'updated_at'])
           )
         );
 
@@ -1292,6 +1516,14 @@ service cloud.firestore {
           isSuperAdmin() || (
             isInstitutionAdminRole() &&
             isResourceInSameTenant()
+          ) || (
+            isResourceInSameTenant() &&
+            (
+              request.auth.uid == staffId ||
+              ('employee_id' in resource.data && resource.data.employee_id == request.auth.uid) ||
+              ('staff_id' in resource.data && resource.data.staff_id == request.auth.uid)
+            ) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo_url', 'updated_at'])
           )
         );
 
@@ -1416,18 +1648,35 @@ service cloud.firestore {
         isValidId(examId) &&
         isValidExamDoc(request.resource.data) && (
           isSuperAdmin() || (
-            isAcademicStaffRole() &&
-            isSameTenant(request.resource.data.institution_id)
+            isExamControllerRole() &&
+            isSameTenant(request.resource.data.institution_id) &&
+            (
+              isDeleteAuthorityRole() || (
+                request.resource.data.get('status', 'Upcoming') != 'Published' &&
+                request.resource.data.get('approved_by_principal', false) != true
+              )
+            )
           )
         );
 
       allow update: if isSignedIn() &&
         isValidId(examId) &&
         isValidExamDoc(request.resource.data) &&
-        request.resource.data.institution_id == resource.data.institution_id && (
+        request.resource.data.institution_id == resource.data.institution_id &&
+        // Block invalid Published -> Marks Locked downgrade
+        !(resource.data.get('status', '') == 'Published' && request.resource.data.get('status', '') == 'Marks Locked') && (
           isSuperAdmin() || (
-            isAcademicStaffRole() &&
-            isResourceInSameTenant()
+            isExamControllerRole() &&
+            isResourceInSameTenant() && (
+              isDeleteAuthorityRole() || (
+                // Exam controller cannot publish, approve, or unlock a locked/published exam
+                request.resource.data.get('status', '') != 'Published' &&
+                request.resource.data.get('approved_by_principal', false) != true &&
+                resource.data.get('status', '') != 'Marks Locked' &&
+                resource.data.get('status', '') != 'Published' &&
+                resource.data.get('approved_by_principal', false) != true
+              )
+            )
           )
         );
 
@@ -1443,8 +1692,10 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(markId) && (
         isSuperAdmin() || (
           isResourceInSameTenant() && (
-            isExamAcademicRole() ||
-            isOwnStudentDoc()
+            isExamAcademicRole() || (
+              isOwnStudentDoc() &&
+              isExamPublishedDoc(resource.data.get('exam_id', ''))
+            )
           )
         )
       );
@@ -1452,8 +1703,10 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         isSuperAdmin() || (
           isResourceInSameTenant() && (
-            isExamAcademicRole() ||
-            isOwnStudentDoc()
+            isExamAcademicRole() || (
+              isOwnStudentDoc() &&
+              isExamPublishedDoc(resource.data.get('exam_id', ''))
+            )
           )
         )
       );
@@ -1463,7 +1716,10 @@ service cloud.firestore {
         isValidMarkDoc(request.resource.data) && (
           isSuperAdmin() || (
             isExamAcademicRole() &&
-            isSameTenant(request.resource.data.institution_id)
+            isSameTenant(request.resource.data.institution_id) && (
+              isDeleteAuthorityRole() ||
+              !isExamLockedOrPublished(request.resource.data.get('exam_id', ''))
+            )
           )
         );
 
@@ -1473,7 +1729,12 @@ service cloud.firestore {
         request.resource.data.institution_id == resource.data.institution_id && (
           isSuperAdmin() || (
             isExamAcademicRole() &&
-            isResourceInSameTenant()
+            isResourceInSameTenant() && (
+              isDeleteAuthorityRole() || (
+                resource.data.get('is_locked', false) != true &&
+                !isExamLockedOrPublished(resource.data.get('exam_id', ''))
+              )
+            )
           )
         );
 
@@ -1775,7 +2036,56 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 14. Read-Only Connection Probe (/test/connection)
+    // 14. Central Messaging Quotas & Immutable Credit Ledger
+    // ==========================================
+    match /messaging_quotas/{institutionId} {
+      allow get: if isSignedIn() && isValidId(institutionId) && (
+        isSuperAdmin() || (
+          isInstitutionAdminRole() &&
+          isSameTenant(institutionId) &&
+          isResourceInSameTenant()
+        )
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isInstitutionAdminRole() &&
+          isResourceInSameTenant()
+        )
+      );
+      allow create: if isSuperAdmin() &&
+        isValidId(institutionId) &&
+        isValidMessagingQuotaDoc(request.resource.data) &&
+        request.resource.data.institution_id == institutionId;
+      allow update: if isSuperAdmin() &&
+        isValidId(institutionId) &&
+        isValidMessagingQuotaDoc(request.resource.data) &&
+        request.resource.data.institution_id == resource.data.institution_id &&
+        request.resource.data.institution_id == institutionId;
+      allow delete: if false;
+    }
+
+    match /messaging_credit_ledger/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && (
+        isSuperAdmin() || (
+          isInstitutionAdminRole() &&
+          isResourceInSameTenant()
+        )
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() || (
+          isInstitutionAdminRole() &&
+          isResourceInSameTenant()
+        )
+      );
+      allow create: if isSuperAdmin() &&
+        isValidId(entryId) &&
+        isValidMessagingCreditLedgerDoc(request.resource.data) &&
+        request.resource.data.id == entryId;
+      allow update, delete: if false;
+    }
+
+    // ==========================================
+    // 15. Read-Only Connection Probe (/test/connection)
     // ==========================================
     match /test/{docId} {
       allow get: if isValidId(docId) && docId == 'connection';

@@ -6,8 +6,6 @@ import {
   ShieldAlert,
   KeyRound,
   Lock,
-  Eye,
-  Copy,
   RefreshCw,
   QrCode,
   Laptop,
@@ -21,7 +19,6 @@ import { useERP } from '../../../context/ERPContext';
 import { InstitutionSecuritySettings } from '../../../types';
 import {
   getDeviceFingerprint,
-  getSimulatedClientIP,
   generateHMACSecretSalt,
   DEFAULT_INSTITUTION_HMAC_SALT,
 } from '../../../utils/securityCrypto';
@@ -42,10 +39,15 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
     showToast,
   } = useERP();
 
-  const [showSalt, setShowSalt] = useState(false);
   const [isTakingSnapshot, setIsTakingSnapshot] = useState(false);
   const [isUpdatingSecurity, setIsUpdatingSecurity] = useState(false);
   const [showRotateConfirm, setShowRotateConfirm] = useState(false);
+
+  const activeSalt = String(securitySettings?.hmac_secret_salt || '').trim();
+  const isCustomSaltActive = Boolean(activeSalt && activeSalt !== DEFAULT_INSTITUTION_HMAC_SALT);
+  const maskedSaltDisplay = activeSalt
+    ? `HMAC-SHA256 ••••${activeSalt.slice(-4)}`
+    : 'সার্ভার-সুরক্ষিত (সক্রিয়)';
 
   const applySecurityChange = async (
     patch: Partial<InstitutionSecuritySettings>,
@@ -57,7 +59,6 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
     try {
       const ok = await updateSecuritySettings(patch);
       if (ok === false) {
-        showToast('সার্ভারে নিরাপত্তা সেটিংস আপডেট করা যায়নি। অনুমতি বা নেটওয়ার্ক যাচাই করুন।', 'error');
         return false;
       }
       addAuditLog('SETTINGS_CHANGE', 'SECURITY_CONFIG', institution?.id || 'security', auditDetail, {
@@ -175,9 +176,14 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
             </div>
           </div>
 
-          <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2">
-            <Clock className="w-4 h-4 shrink-0 text-amber-600" />
-            <span>লগআউটের ৬০ সেকেন্ড পূর্বে স্ক্রিনে স্পষ্ট কাউন্টডাউন সতর্কতা প্রদর্শন করা হবে।</span>
+          <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 space-y-1">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 shrink-0 text-amber-600" />
+              <span>লগআউটের ৬০ সেকেন্ড পূর্বে স্ক্রিনে স্পষ্ট কাউন্টডাউন সতর্কতা প্রদর্শন করা হবে।</span>
+            </div>
+            <p className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold pl-6">
+              নোট: এই অটো-লগআউট কেবল অ্যাডমিন, অধ্যক্ষ ও অফিস স্টাফদের জন্য প্রযোজ্য। সাধারণ শিক্ষক, শিক্ষার্থী ও অভিভাবক পোর্টালে অটো-লগআউট স্থায়ীভাবে বন্ধ রয়েছে।
+            </p>
           </div>
         </div>
 
@@ -226,7 +232,7 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
                 নীতিমালা প্রয়োগ:
               </div>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                অন্য কোনো ব্রাউজার বা ডিভাইসে লগইন করা মাত্রই পূর্ববর্তী সেশনটি স্বয়ংক্রিয়ভাবে বন্ধ হয়ে যাবে এবং নিরাপত্তা বার্তা প্রদর্শিত হবে।
+                অ্যাডমিন বা স্টাফ অ্যাকাউন্ট অন্য ব্রাউজার/ডিভাইসে লগইন করলে পূর্ববর্তী সেশন বন্ধ হবে। সাধারণ শিক্ষক, শিক্ষার্থী ও অভিভাবক পোর্টাল এই অটো-লগআউটের আওতামুক্ত।
               </p>
             </div>
 
@@ -261,36 +267,20 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
             <label className="block text-[11px] font-bold text-slate-500 uppercase">
               প্রতিষ্ঠানের ডিজিটাল স্বাক্ষর সিক্রেট সল্ট:
             </label>
-            <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
-              <Lock className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                type={showSalt ? 'text' : 'password'}
-                readOnly
-                value={securitySettings?.hmac_secret_salt || DEFAULT_INSTITUTION_HMAC_SALT}
-                className="w-full bg-transparent font-mono text-xs focus:outline-hidden text-slate-800 dark:text-slate-200"
-              />
-              <button
-                type="button"
-                onClick={() => setShowSalt(!showSalt)}
-                className="p-1 text-slate-400 hover:text-slate-600"
-                title={showSalt ? 'লুকান' : 'দেখান'}
-              >
-                <Eye className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(
-                    securitySettings?.hmac_secret_salt || DEFAULT_INSTITUTION_HMAC_SALT
-                  );
-                  showToast('HMAC সিক্রেট সল্ট ক্লিপবোর্ডে কপি করা হয়েছে।', 'info');
-                }}
-                className="p-1 text-slate-400 hover:text-slate-600"
-                title="কপি করুন"
-              >
-                <Copy className="w-4 h-4" />
-              </button>
+            <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                  {maskedSaltDisplay}
+                </span>
+              </div>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 shrink-0">
+                {isCustomSaltActive ? 'কাস্টম কী সক্রিয়' : 'সুরক্ষিত ও মাস্কড'}
+              </span>
             </div>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              নিরাপত্তার স্বার্থে সম্পূর্ণ সিক্রেট কী ব্রাউজারে প্রদর্শন বা লোকাল স্টোরেজে সংরক্ষণ করা হয় না।
+            </p>
           </div>
 
           <div className="flex items-center justify-between pt-1">
@@ -334,11 +324,11 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
 
           {(() => {
             const fp = getDeviceFingerprint();
-            const ip = getSimulatedClientIP();
+            const ip = securitySettings?.client_ip || 'সার্ভার-যাচাইকৃত';
             return (
               <div className="bg-slate-50 dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs">
                 <div className="flex justify-between items-center pb-1.5 border-b border-slate-200 dark:border-slate-800">
-                  <span className="text-slate-500">ক্লায়েন্ট পাবলিক আইপি:</span>
+                  <span className="text-slate-500">ক্লায়েন্ট পাবলিক আইপি (সার্ভার):</span>
                   <span className="font-mono font-bold text-blue-600">{ip}</span>
                 </div>
                 <div className="flex justify-between items-center pb-1.5 border-b border-slate-200 dark:border-slate-800">

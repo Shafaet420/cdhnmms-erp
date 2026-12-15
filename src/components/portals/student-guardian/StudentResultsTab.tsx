@@ -48,9 +48,9 @@ export const StudentResultsTab: React.FC<StudentResultsTabProps> = ({
   const isSelectedExamPublished = Boolean(
     selectedExam && (selectedExam.status === 'Published' || selectedExam.approved_by_principal)
   );
-  const selectedStdMarks = marksheets.filter(
-    (m) => doesMarkMatchStudent(m, student) && (!selectedExamId || m.exam_id === selectedExamId)
-  );
+  const selectedStdMarks = selectedExamId
+    ? marksheets.filter((m) => doesMarkMatchStudent(m, student) && m.exam_id === selectedExamId)
+    : [];
   const canPrintResult = Boolean(isSelectedExamPublished && selectedStdMarks.length > 0);
   const hasDueFees = !isFeeCleared && Number(totalDueAmount || 0) > 0;
 

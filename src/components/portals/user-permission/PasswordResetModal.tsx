@@ -64,7 +64,7 @@ export const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
         resetTargetUser.mobile,
         resetTargetUser.name,
         'Credentials',
-        `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${resetTargetUser.name}, আপনার ${institution.name_bn} একাউন্টের পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে। নতুন পাসওয়ার্ড: ${pass}`
+        `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${resetTargetUser.name}, আপনার ${institution.name_bn} একাউন্টের (আইডি: ${uid}) পাসওয়ার্ড রিসেট করা হয়েছে। অফিস থেকে প্রাপ্ত পাসওয়ার্ড দিয়ে লগইন করে দ্রুত পাসওয়ার্ড পরিবর্তন করুন।`
       );
     }
 

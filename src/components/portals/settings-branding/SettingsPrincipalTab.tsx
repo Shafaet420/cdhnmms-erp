@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Institution, Teacher } from '../../../types';
 import type { BrandingAssetType } from '../../../utils/fileCompression';
+import { isSafeClientUrl } from '../../../utils/urlSanitizer';
 
 interface SettingsPrincipalTabProps {
   institution: Institution;
@@ -34,6 +35,7 @@ interface SettingsPrincipalTabProps {
   formatDataUrlKb: (url: string) => string | null;
   handleFileUpload: (e: React.ChangeEvent<HTMLInputElement>, target: BrandingAssetType) => void;
   handleClearAsset: (target: BrandingAssetType) => void;
+  validationErrors?: Record<string, string>;
 }
 
 export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
@@ -59,12 +61,16 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
   formatDataUrlKb,
   handleFileUpload,
   handleClearAsset,
+  validationErrors = {},
 }) => {
   const photoInputRef = useRef<HTMLInputElement>(null);
   const [quickNameEn, setQuickNameEn] = useState('');
   const [quickMobile, setQuickMobile] = useState('');
   const [quickEmail, setQuickEmail] = useState('');
   const [photoBroken, setPhotoBroken] = useState(false);
+
+  const safePrincipalPhoto =
+    principalPhoto && isSafeClientUrl(principalPhoto, true) ? principalPhoto : '';
 
   useEffect(() => {
     setPhotoBroken(false);
@@ -227,9 +233,9 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
         {/* Left: Photo & Upload */}
         <div className="flex flex-col items-center text-center p-5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
           <div className="w-28 h-32 rounded-xl overflow-hidden border-2 border-emerald-600 shadow-sm mb-3 bg-white">
-            {principalPhoto && !photoBroken ? (
+            {safePrincipalPhoto && !photoBroken ? (
               <img
-                src={principalPhoto}
+                src={safePrincipalPhoto}
                 alt={principalName}
                 className="w-full h-full object-cover"
                 onError={() => setPhotoBroken(true)}
@@ -315,8 +321,17 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
                 value={principalName}
                 onChange={(e) => setPrincipalName(e.target.value)}
                 placeholder={institution.principal_name || 'অধ্যক্ষ / মুহতামিমের পূর্ণ নাম'}
-                className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-slate-900 font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-hidden"
+                className={`w-full p-2.5 rounded-xl border bg-slate-50/70 dark:bg-slate-900 font-bold text-slate-900 dark:text-white focus:ring-2 outline-hidden ${
+                  validationErrors.principal_name
+                    ? 'border-rose-500 dark:border-rose-500 focus:ring-rose-500/20 focus:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-600 focus:ring-emerald-500/20 focus:border-emerald-500'
+                }`}
               />
+              {validationErrors.principal_name && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {validationErrors.principal_name}
+                </p>
+              )}
             </div>
 
             <div>
@@ -329,8 +344,17 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
                 value={principalDesignation}
                 onChange={(e) => setPrincipalDesignation(e.target.value)}
                 placeholder="মুহতামিম / অধ্যক্ষ / প্রধান শিক্ষক / প্রিন্সিপাল"
-                className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-slate-900 font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-hidden"
+                className={`w-full p-2.5 rounded-xl border bg-slate-50/70 dark:bg-slate-900 font-semibold text-slate-900 dark:text-white focus:ring-2 outline-hidden ${
+                  validationErrors.principal_designation
+                    ? 'border-rose-500 dark:border-rose-500 focus:ring-rose-500/20 focus:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-600 focus:ring-emerald-500/20 focus:border-emerald-500'
+                }`}
               />
+              {validationErrors.principal_designation && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {validationErrors.principal_designation}
+                </p>
+              )}
             </div>
           </div>
 

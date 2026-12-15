@@ -5,7 +5,8 @@ import {
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { getStudents, updateStudent } from '../../db/students.ts';
-import { getExams } from '../../db/exams.ts';
+import { getTeachers } from '../../db/teachers.ts';
+import { getExams, getExamMarks } from '../../db/exams.ts';
 import {
   getTenantSettingsBundle,
   mutateTenantSettingsAtomic,
@@ -17,9 +18,12 @@ import {
   EXAM_FINAL_AUTHORITY_ROLES,
   EXAM_MARKS_WRITE_ROLES,
   isExamLockedOrPublishedRecord,
+  isClassAllowedForTeacher,
+  resolveTeacherAssignmentScope,
   sanitizeCustomQuestionItem,
   sanitizeSavedQuestionPaper,
 } from '../examValidators.ts';
+import { doesMarkMatchStudent, resolveFullMarks, resolveObtainedMarks } from '../../utils/examGradingEngine.ts';
 
 function normalizeRollKey(raw: unknown): string {
   const ascii = String(raw || '')
@@ -59,9 +63,10 @@ export function registerExamAdvancedRoutes(app: Express) {
         }
 
         const outcome = await withKeyLock(`promotion:${tenantId}`, async () => {
-          const [tenantStudents, tenantBundle] = await Promise.all([
+          const [tenantStudents, tenantBundle, tenantMarks] = await Promise.all([
             getStudents(tenantId),
             getTenantSettingsBundle(tenantId),
+            getExamMarks(tenantId),
           ]);
 
           const studentByKey = new Map<string, any>();
@@ -181,6 +186,41 @@ export function registerExamAdvancedRoutes(app: Express) {
             }
             batchRollKeys.set(rollCompositeKey, canonicalId);
 
+            // Server-side sanity verification against stored student marks
+            const rawGpa = Number(item.gpa);
+            const rawTotal = Number(item.total_marks);
+            const rawMerit = Number(item.merit_position);
+            if (item.gpa !== undefined && (!Number.isFinite(rawGpa) || rawGpa < 0 || rawGpa > 5)) {
+              return {
+                ok: false as const,
+                status: 400,
+                error: `অবৈধ জিপিএ মান (০.০০–৫.০০ এর মধ্যে হতে হবে): ${meta.name_bn || std.name_bn || studentIdCode}`,
+              };
+            }
+            if (item.total_marks !== undefined && (!Number.isFinite(rawTotal) || rawTotal < 0)) {
+              return {
+                ok: false as const,
+                status: 400,
+                error: `অবৈধ মোট নম্বর: ${meta.name_bn || std.name_bn || studentIdCode}`,
+              };
+            }
+            const stdObj = { id: canonicalId, student_id: studentIdCode };
+            const studentStoredMarks = (tenantMarks || []).filter((m: any) => doesMarkMatchStudent(m, stdObj));
+            let safeTotalMarks = Number.isFinite(rawTotal) ? Math.round(rawTotal * 100) / 100 : undefined;
+            if (safeTotalMarks !== undefined && studentStoredMarks.length > 0) {
+              const maxPossibleSum = studentStoredMarks.reduce(
+                (acc: number, m: any) => acc + resolveFullMarks(undefined, m?.metaPayload || m, 100),
+                0
+              );
+              const actualSum = studentStoredMarks.reduce(
+                (acc: number, m: any) => acc + resolveObtainedMarks(m?.metaPayload || m),
+                0
+              );
+              if (maxPossibleSum > 0 && safeTotalMarks > maxPossibleSum) {
+                safeTotalMarks = Math.round(actualSum * 100) / 100;
+              }
+            }
+
             resolvedPlan.push({
               studentRecord: std,
               canonicalId,
@@ -189,13 +229,10 @@ export function registerExamAdvancedRoutes(app: Express) {
               newRollNo,
               targetSession,
               status,
-              meritPosition: Number.isFinite(Number(item.merit_position))
-                ? Number(item.merit_position)
-                : undefined,
-              totalMarks: Number.isFinite(Number(item.total_marks))
-                ? Number(item.total_marks)
-                : undefined,
-              gpa: Number.isFinite(Number(item.gpa)) ? Number(item.gpa) : undefined,
+              meritPosition:
+                Number.isFinite(rawMerit) && rawMerit >= 0 ? Math.floor(rawMerit) : undefined,
+              totalMarks: safeTotalMarks,
+              gpa: Number.isFinite(rawGpa) ? Math.round(rawGpa * 100) / 100 : undefined,
               basis:
                 item.basis === '4-semester-cumulative'
                   ? '4-semester-cumulative'
@@ -275,6 +312,15 @@ export function registerExamAdvancedRoutes(app: Express) {
                   class_id: oldClassId,
                   roll_no: oldRollNo,
                   session_id: oldSession,
+                  previous_class_id: std.previous_class_id ?? prevMeta.previous_class_id ?? null,
+                  previous_roll_no: std.previous_roll_no ?? prevMeta.previous_roll_no ?? null,
+                  promotion_date: std.promotion_date ?? prevMeta.promotion_date ?? null,
+                  promotion_session: std.promotion_session ?? prevMeta.promotion_session ?? null,
+                  promotion_status: std.promotion_status ?? prevMeta.promotion_status ?? null,
+                  merit_position: std.merit_position ?? prevMeta.merit_position ?? null,
+                  promotion_gpa: std.promotion_gpa ?? prevMeta.promotion_gpa ?? null,
+                  promotion_total_marks: std.promotion_total_marks ?? prevMeta.promotion_total_marks ?? null,
+                  promotion_basis: std.promotion_basis ?? prevMeta.promotion_basis ?? null,
                   meta_payload: std.meta_payload || prevMeta.meta_payload || {},
                 },
               });
@@ -365,9 +411,11 @@ export function registerExamAdvancedRoutes(app: Express) {
         }
 
         const outcome = await withKeyLock(`exam-remarks:${tenantId}:${examId}`, async () => {
-          const [tenantExams, tenantStudents] = await Promise.all([
+          const [tenantExams, tenantStudents, tenantTeachers, tenantBundle] = await Promise.all([
             getExams(tenantId),
             getStudents(tenantId),
+            getTeachers(tenantId),
+            getTenantSettingsBundle(tenantId),
           ]);
           const exam = (tenantExams || []).find((e: any) => {
             const ids = [e?.id, e?.examId, e?.metaPayload?.id].filter(Boolean).map(String);
@@ -384,13 +432,25 @@ export function registerExamAdvancedRoutes(app: Express) {
             };
           }
 
+          const tenantClasses = Array.isArray(tenantBundle?.classes) ? tenantBundle.classes : [];
+          const teacherScope = resolveTeacherAssignmentScope({
+            user: req.user,
+            tenantTeachers: tenantTeachers || [],
+            tenantClasses,
+            tenantSubjects: Array.isArray(tenantBundle?.subjects) ? tenantBundle.subjects : [],
+          });
+
           const validStudentKeys = new Set<string>();
+          const studentByAnyKey = new Map<string, any>();
           (tenantStudents || []).forEach((st: any) => {
             const meta = st?.metaPayload || {};
             [st?.id, meta.id, st?.student_id, st?.studentId, meta.student_id]
               .filter(Boolean)
               .map(String)
-              .forEach((k) => validStudentKeys.add(k));
+              .forEach((k) => {
+                validStudentKeys.add(k);
+                studentByAnyKey.set(k, st);
+              });
           });
 
           const updates: Record<string, string> = {};
@@ -406,6 +466,18 @@ export function registerExamAdvancedRoutes(app: Express) {
                 status: 400,
                 error: `শিক্ষার্থী (${sid}) এই প্রতিষ্ঠানের তালিকাভুক্ত নয়।`,
               };
+            }
+            if (teacherScope.enforced && teacherScope.assignedClassTokens.size > 0) {
+              const matchedSt = studentByAnyKey.get(sid) || (altSid ? studentByAnyKey.get(altSid) : null);
+              const stClassId = String(matchedSt?.class_id || matchedSt?.metaPayload?.class_id || '').trim();
+              const classObj = tenantClasses.find((c: any) => String(c?.id) === stClassId);
+              if (stClassId && !isClassAllowedForTeacher(teacherScope, stClassId, classObj)) {
+                return {
+                  ok: false as const,
+                  status: 403,
+                  error: 'আপনি কেবল আপনার অ্যাসাইন্ড শ্রেণির শিক্ষার্থীদের মন্তব্য সংরক্ষণ করতে পারবেন।',
+                };
+              }
             }
             const cleaned = String(entry?.remark || '').trim().slice(0, 600);
             const keys = [`${examId}::${sid}`];

@@ -12,6 +12,8 @@ import {
   PortalNotification,
   PaymentGatewayConfig,
   SMSGatewayConfig,
+  InstitutionMessagingQuota,
+  TenantMessagingSummary,
 } from '../../types';
 import {
   initialSMSQueue,
@@ -20,6 +22,10 @@ import {
   generateDefaultGatewaysForInstitution,
 } from '../../mock/initialData';
 import { AddAuditLogFn } from './types';
+import {
+  hasActiveServerWebPush,
+  triggerForegroundDeviceNotification,
+} from '../../hooks/useWebPushNotifications';
 
 interface CommunicationGatewayDeps {
   activeInstitutionId: string;
@@ -27,6 +33,7 @@ interface CommunicationGatewayDeps {
   institutions: Institution[];
   isSuperAdminUser: boolean;
   currentUserRole?: string;
+  currentUserId?: string;
   addAuditLog: AddAuditLogFn;
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
@@ -37,6 +44,7 @@ export function useCommunicationGatewayModule({
   institutions,
   isSuperAdminUser,
   currentUserRole,
+  currentUserId,
   addAuditLog,
   showToast,
 }: CommunicationGatewayDeps) {
@@ -45,60 +53,242 @@ export function useCommunicationGatewayModule({
   });
 
   useEffect(() => {
-    const smsToPersist = smsQueue.slice(0, 20);
+    // Keep up to 200 recent SMS logs per tenant (max 400 total) so one tenant never evicts another
+    const countsByTenant: Record<string, number> = {};
+    const smsToPersist: SMSQueueItem[] = [];
+    for (const item of smsQueue) {
+      const tid = item?.institution_id || 'inst-001';
+      const c = countsByTenant[tid] || 0;
+      if (c < 200) {
+        countsByTenant[tid] = c + 1;
+        smsToPersist.push(item);
+        if (smsToPersist.length >= 400) break;
+      }
+    }
     safeStorage.setItem('cdhnms_sms', JSON.stringify(smsToPersist));
   }, [smsQueue]);
 
+  const sanitizePaymentListForLocalCache = useCallback((list: PaymentGatewayConfig[]): PaymentGatewayConfig[] => {
+    return (list || []).map((g) => {
+      const isBanglaQR = String(g.provider || '').toLowerCase() === 'banglaqr';
+      const rawKey = typeof g.app_key === 'string' ? g.app_key.trim() : '';
+      const rawSecret = typeof g.app_secret === 'string' ? g.app_secret.trim() : '';
+      const hasKey = Boolean(g.has_app_key || rawKey.length > 0);
+      const hasSecret = Boolean(g.has_app_secret || rawSecret.length > 0);
+      const keyMasked = isBanglaQR
+        ? rawKey
+        : g.app_key_masked || (rawKey.length > 4 ? `••••${rawKey.slice(-4)}` : rawKey.length > 0 ? '••••' : '');
+      const secretMasked =
+        g.app_secret_masked ||
+        (rawSecret.length > 4 ? `••••${rawSecret.slice(-4)}` : rawSecret.length > 0 ? '••••' : '');
+      const copy: PaymentGatewayConfig = { ...g };
+      delete copy.clear_app_key;
+      delete copy.clear_app_secret;
+      return {
+        ...copy,
+        app_key: isBanglaQR ? rawKey : '',
+        has_app_key: hasKey,
+        app_key_masked: keyMasked,
+        app_secret: '',
+        has_app_secret: hasSecret,
+        app_secret_masked: secretMasked,
+      };
+    });
+  }, []);
+
   const [allPaymentGateways, setAllPaymentGateways] = useState<PaymentGatewayConfig[]>(() => {
+    const stripSecrets = (items: PaymentGatewayConfig[]) =>
+      (items || []).map((g) => {
+        const isBanglaQR = String(g.provider || '').toLowerCase() === 'banglaqr';
+        const rawKey = typeof g.app_key === 'string' ? g.app_key.trim() : '';
+        const rawSecret = typeof g.app_secret === 'string' ? g.app_secret.trim() : '';
+        return {
+          ...g,
+          app_key: isBanglaQR ? rawKey : '',
+          has_app_key: Boolean(g.has_app_key || rawKey.length > 0),
+          app_key_masked: isBanglaQR
+            ? rawKey
+            : g.app_key_masked || (rawKey.length > 4 ? `••••${rawKey.slice(-4)}` : rawKey.length > 0 ? '••••' : ''),
+          app_secret: '',
+          has_app_secret: Boolean(g.has_app_secret || rawSecret.length > 0),
+          app_secret_masked:
+            g.app_secret_masked ||
+            (rawSecret.length > 4 ? `••••${rawSecret.slice(-4)}` : rawSecret.length > 0 ? '••••' : ''),
+        };
+      });
     const saved = safeStorage.getItem('cdhnms_payment_gateways');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
           const hasMultiInst = parsed.some((g: any) => g.institution_id && g.institution_id !== 'inst-001');
-          if (hasMultiInst) return parsed;
+          if (hasMultiInst) return stripSecrets(parsed);
           const inst001Items = parsed.map((g: any) => ({ ...g, institution_id: g.institution_id || 'inst-001' }));
           const others = initialPaymentGateways.filter((g) => g.institution_id !== 'inst-001');
-          return [...inst001Items, ...others];
+          return stripSecrets([...inst001Items, ...others]);
         }
       } catch {}
     }
-    return initialPaymentGateways;
+    return stripSecrets(initialPaymentGateways);
   });
 
+  const sanitizeSmsListForLocalCache = useCallback((list: SMSGatewayConfig[]): SMSGatewayConfig[] => {
+    return (list || []).map((g) => {
+      const rawKey = typeof g.api_key === 'string' ? g.api_key.trim() : '';
+      const hasKey = Boolean(g.has_api_key || rawKey.length > 0);
+      const masked =
+        g.api_key_masked ||
+        (rawKey.length > 4 ? `••••${rawKey.slice(-4)}` : rawKey.length > 0 ? '••••' : '');
+      const copy = { ...g };
+      delete copy.clear_api_key;
+      return {
+        ...copy,
+        api_key: '',
+        has_api_key: hasKey,
+        api_key_masked: masked,
+      };
+    });
+  }, []);
+
   const [smsGatewaysByInst, setSmsGatewaysByInst] = useState<Record<string, SMSGatewayConfig[]>>(() => {
+    const stripRaw = (items: SMSGatewayConfig[]) =>
+      (items || []).map((g) => {
+        const rawKey = typeof g.api_key === 'string' ? g.api_key.trim() : '';
+        return {
+          ...g,
+          api_key: '',
+          has_api_key: Boolean(g.has_api_key || rawKey.length > 0),
+          api_key_masked:
+            g.api_key_masked ||
+            (rawKey.length > 4 ? `••••${rawKey.slice(-4)}` : rawKey.length > 0 ? '••••' : ''),
+        };
+      });
     const savedByInst = safeStorage.getJSON<Record<string, SMSGatewayConfig[]>>('cdhnms_sms_gateways_by_inst', {});
     if (savedByInst && Object.keys(savedByInst).length > 0) {
-      return savedByInst;
+      const cleaned: Record<string, SMSGatewayConfig[]> = {};
+      for (const [k, v] of Object.entries(savedByInst)) {
+        cleaned[k] = Array.isArray(v) ? stripRaw(v) : stripRaw(initialSMSGateways);
+      }
+      return cleaned;
     }
     const legacy = safeStorage.getJSON<SMSGatewayConfig[]>('cdhnms_sms_gateways', initialSMSGateways);
-    return { 'inst-001': Array.isArray(legacy) && legacy.length > 0 ? legacy : initialSMSGateways };
+    return { 'inst-001': stripRaw(Array.isArray(legacy) && legacy.length > 0 ? legacy : initialSMSGateways) };
   });
 
   const currentSmsInstId = activeInstitutionId || institution.id || 'inst-001';
   const smsGateways = useMemo<SMSGatewayConfig[]>(() => {
-    return smsGatewaysByInst[currentSmsInstId] || initialSMSGateways.map((g) => ({ ...g }));
-  }, [smsGatewaysByInst, currentSmsInstId]);
+    return smsGatewaysByInst[currentSmsInstId] || sanitizeSmsListForLocalCache(initialSMSGateways);
+  }, [smsGatewaysByInst, currentSmsInstId, sanitizeSmsListForLocalCache]);
 
   const allPaymentGatewaysRef = useRef(allPaymentGateways);
   allPaymentGatewaysRef.current = allPaymentGateways;
   const smsGatewaysByInstRef = useRef(smsGatewaysByInst);
   smsGatewaysByInstRef.current = smsGatewaysByInst;
 
-  useEffect(() => {
-    safeStorage.setItem('cdhnms_payment_gateways', JSON.stringify(allPaymentGateways));
-  }, [allPaymentGateways]);
+  // Centralized Super Admin SMS & WhatsApp Quota + Purchase Ledger (Read-Only for Tenants)
+  const [messagingSummaryByInst, setMessagingSummaryByInst] = useState<
+    Record<string, TenantMessagingSummary>
+  >(() => safeStorage.getJSON<Record<string, TenantMessagingSummary>>('cdhnms_messaging_summary_by_inst', {}));
+  const [isMessagingQuotaLoading, setIsMessagingQuotaLoading] = useState(false);
+
+  const tenantMessagingSummary = useMemo<TenantMessagingSummary | null>(() => {
+    return messagingSummaryByInst[currentSmsInstId] || null;
+  }, [messagingSummaryByInst, currentSmsInstId]);
+
+  const applyQuotaUpdate = useCallback(
+    (quota: InstitutionMessagingQuota, targetInstId?: string) => {
+      if (!quota) return;
+      const instId = targetInstId || quota.institution_id || currentSmsInstId;
+      setMessagingSummaryByInst((prev) => {
+        const existing = prev[instId];
+        const nextSummary: TenantMessagingSummary = existing
+          ? { ...existing, quota }
+          : {
+              quota,
+              ledger: [],
+              global_sms_enabled: true,
+              global_whatsapp_enabled: true,
+              sms_configured: false,
+              whatsapp_configured: false,
+              sms_provider_label: 'Central Master SMS',
+              whatsapp_sender_label: 'Central WhatsApp Cloud',
+            };
+        const updated = { ...prev, [instId]: nextSummary };
+        safeStorage.setJSON('cdhnms_messaging_summary_by_inst', updated);
+        return updated;
+      });
+    },
+    [currentSmsInstId]
+  );
+
+  const refreshMessagingQuota = useCallback(
+    async (targetInstId?: string): Promise<TenantMessagingSummary | null> => {
+      const instId = targetInstId || activeInstitutionId || institution.id || 'inst-001';
+      setIsMessagingQuotaLoading(true);
+      try {
+        const res = await fetchWithAuthRetry(
+          '/api/messaging/quota',
+          { method: 'GET', headers: getApiHeaders(instId) },
+          instId
+        );
+        if (!res.ok) return null;
+        const json = await res.json().catch(() => null);
+        if (json?.success && json?.data?.quota) {
+          const summary: TenantMessagingSummary = json.data;
+          setMessagingSummaryByInst((prev) => {
+            const updated = { ...prev, [instId]: summary };
+            safeStorage.setJSON('cdhnms_messaging_summary_by_inst', updated);
+            return updated;
+          });
+          return summary;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        setIsMessagingQuotaLoading(false);
+      }
+    },
+    [activeInstitutionId, institution.id]
+  );
 
   useEffect(() => {
-    safeStorage.setItem('cdhnms_sms_gateways_by_inst', JSON.stringify(smsGatewaysByInst));
-    safeStorage.setItem('cdhnms_sms_gateways', JSON.stringify(smsGateways));
-  }, [smsGatewaysByInst, smsGateways]);
+    const handleQuotaEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      const instId = detail?.institution_id || currentSmsInstId;
+      if (detail?.quota) {
+        applyQuotaUpdate(detail.quota, instId);
+      }
+      void refreshMessagingQuota(instId);
+    };
+    window.addEventListener('cdhnms_messaging_quota_updated', handleQuotaEvent);
+    return () => window.removeEventListener('cdhnms_messaging_quota_updated', handleQuotaEvent);
+  }, [currentSmsInstId, applyQuotaUpdate, refreshMessagingQuota]);
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_payment_gateways', JSON.stringify(sanitizePaymentListForLocalCache(allPaymentGateways)));
+  }, [allPaymentGateways, sanitizePaymentListForLocalCache]);
+
+  useEffect(() => {
+    const sanitizedMap: Record<string, SMSGatewayConfig[]> = {};
+    for (const [instKey, list] of Object.entries(smsGatewaysByInst)) {
+      sanitizedMap[instKey] = sanitizeSmsListForLocalCache(list);
+    }
+    safeStorage.setItem('cdhnms_sms_gateways_by_inst', JSON.stringify(sanitizedMap));
+    safeStorage.setItem('cdhnms_sms_gateways', JSON.stringify(sanitizeSmsListForLocalCache(smsGateways)));
+  }, [smsGatewaysByInst, smsGateways, sanitizeSmsListForLocalCache]);
 
   const syncGatewaysToServer = useCallback(
     async (
       targetInstId: string,
       payload: { paymentGateways?: PaymentGatewayConfig[]; smsGateways?: SMSGatewayConfig[] }
-    ): Promise<{ ok: boolean; status?: number; error?: string }> => {
+    ): Promise<{
+      ok: boolean;
+      status?: number;
+      error?: string;
+      paymentGateways?: PaymentGatewayConfig[];
+      smsGateways?: SMSGatewayConfig[];
+    }> => {
       const instId = targetInstId || activeInstitutionId || institution.id || 'inst-001';
       const bodyPayload: Record<string, any> = {};
       if (payload.paymentGateways) {
@@ -121,7 +311,25 @@ export function useCommunicationGatewayModule({
         );
         if (res.ok) {
           invalidateSettingsBundleCache(instId);
-          return { ok: true, status: res.status };
+          let returnedPayment: PaymentGatewayConfig[] | undefined;
+          let returnedSms: SMSGatewayConfig[] | undefined;
+          try {
+            const json = await res.json();
+            if (Array.isArray(json?.data?.paymentGateways)) {
+              returnedPayment = json.data.paymentGateways;
+            }
+            if (Array.isArray(json?.data?.smsGateways)) {
+              returnedSms = json.data.smsGateways;
+            }
+          } catch {
+            // ignore json parse issue
+          }
+          return {
+            ok: true,
+            status: res.status,
+            paymentGateways: returnedPayment,
+            smsGateways: returnedSms,
+          };
         }
         let serverError = 'সার্ভারে গেটওয়ে কনফিগারেশন সংরক্ষণ করা যায়নি।';
         try {
@@ -171,7 +379,16 @@ export function useCommunicationGatewayModule({
                   ...existingLocal,
                   is_enabled: serverGw.is_enabled ?? existingLocal.is_enabled,
                   mode: serverGw.mode || existingLocal.mode,
-                  merchant_id: serverGw.merchant_id || existingLocal.merchant_id,
+                  merchant_id: serverGw.merchant_id !== undefined ? serverGw.merchant_id : existingLocal.merchant_id,
+                  terminal_id: serverGw.terminal_id !== undefined ? serverGw.terminal_id : existingLocal.terminal_id,
+                  bank_name: serverGw.bank_name !== undefined ? serverGw.bank_name : existingLocal.bank_name,
+                  bank_account_no:
+                    serverGw.bank_account_no !== undefined ? serverGw.bank_account_no : existingLocal.bank_account_no,
+                  routing_no: serverGw.routing_no !== undefined ? serverGw.routing_no : existingLocal.routing_no,
+                  merchant_name_bn:
+                    serverGw.merchant_name_bn !== undefined ? serverGw.merchant_name_bn : existingLocal.merchant_name_bn,
+                  merchant_name_en:
+                    serverGw.merchant_name_en !== undefined ? serverGw.merchant_name_en : existingLocal.merchant_name_en,
                   institution_id: instId,
                 };
               }
@@ -184,7 +401,7 @@ export function useCommunicationGatewayModule({
                 institution_id: instId,
               };
             });
-            return [...mergedForInst, ...others];
+            return [...sanitizePaymentListForLocalCache(mergedForInst), ...others];
           });
         }
 
@@ -194,13 +411,44 @@ export function useCommunicationGatewayModule({
             [instId]: bundle.smsGateways,
           }));
         }
+
+        if (isStaffBundle && bundle.messagingSummary?.quota) {
+          setMessagingSummaryByInst((prev) => {
+            const updated = { ...prev, [instId]: bundle.messagingSummary };
+            safeStorage.setJSON('cdhnms_messaging_summary_by_inst', updated);
+            return updated;
+          });
+        }
       })
       .catch(() => {});
+
+    if (isStaffRole) {
+      void refreshMessagingQuota(instId);
+      fetchWithAuthRetry(
+        '/api/messaging/sms/logs?limit=200',
+        { method: 'GET', headers: getApiHeaders(instId) },
+        instId
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          if (!isMounted || !json?.success || !Array.isArray(json.data)) return;
+          const serverLogs = json.data as SMSQueueItem[];
+          setSmsQueue((prev) => {
+            const others = prev.filter((item) => (item.institution_id || 'inst-001') !== instId);
+            const serverIds = new Set(serverLogs.map((l) => l.id));
+            const localOnly = prev.filter(
+              (item) => (item.institution_id || 'inst-001') === instId && !serverIds.has(item.id)
+            );
+            return [...serverLogs, ...localOnly.slice(0, 20), ...others];
+          });
+        })
+        .catch(() => {});
+    }
 
     return () => {
       isMounted = false;
     };
-  }, [activeInstitutionId, institution.id, currentUserRole, isSuperAdminUser]);
+  }, [activeInstitutionId, institution.id, currentUserRole, isSuperAdminUser, refreshMessagingQuota]);
 
   useEffect(() => {
     const handleDatabaseRestored = (e: Event) => {
@@ -232,9 +480,11 @@ export function useCommunicationGatewayModule({
       const filtered = allPaymentGateways.filter((g) => g.institution_id === instId);
       if (filtered.length > 0) return filtered;
       const instObj = institutions.find((i) => i.id === instId) || institution;
-      return generateDefaultGatewaysForInstitution(instId, instObj.name_bn, instObj.name_en, instObj.code);
+      return sanitizePaymentListForLocalCache(
+        generateDefaultGatewaysForInstitution(instId, instObj.name_bn, instObj.name_en, instObj.code)
+      );
     },
-    [activeInstitutionId, institution, institutions, allPaymentGateways]
+    [activeInstitutionId, institution, institutions, allPaymentGateways, sanitizePaymentListForLocalCache]
   );
 
   const paymentGateways = useMemo(
@@ -283,8 +533,9 @@ export function useCommunicationGatewayModule({
         };
         nextList = [...prev, newGw];
       }
-      allPaymentGatewaysRef.current = nextList;
-      setAllPaymentGateways(nextList);
+      const optimisticSanitized = sanitizePaymentListForLocalCache(nextList);
+      allPaymentGatewaysRef.current = optimisticSanitized;
+      setAllPaymentGateways(optimisticSanitized);
 
       const syncRes = await syncGatewaysToServer(instId, { paymentGateways: nextList });
       if (!syncRes.ok) {
@@ -292,6 +543,13 @@ export function useCommunicationGatewayModule({
         setAllPaymentGateways(prev);
         showToast(syncRes.error || `${provider} পেমেন্ট গেটওয়ে সার্ভারে সংরক্ষণ করা যায়নি।`, 'error');
         return false;
+      }
+
+      if (Array.isArray(syncRes.paymentGateways) && syncRes.paymentGateways.length > 0) {
+        const others = allPaymentGatewaysRef.current.filter((g) => (g.institution_id || 'inst-001') !== instId);
+        const syncedList = [...sanitizePaymentListForLocalCache(syncRes.paymentGateways), ...others];
+        allPaymentGatewaysRef.current = syncedList;
+        setAllPaymentGateways(syncedList);
       }
 
       const targetInst = institutions.find((i) => i.id === instId);
@@ -305,15 +563,24 @@ export function useCommunicationGatewayModule({
       showToast(`[${instName}] ${provider} পেমেন্ট গেটওয়ে কনফিগারেশন সার্ভারে সংরক্ষণ করা হয়েছে।`, 'success');
       return true;
     },
-    [isSuperAdminUser, activeInstitutionId, institution.id, institutions, addAuditLog, showToast, syncGatewaysToServer]
+    [
+      isSuperAdminUser,
+      activeInstitutionId,
+      institution.id,
+      institutions,
+      addAuditLog,
+      showToast,
+      syncGatewaysToServer,
+      sanitizePaymentListForLocalCache,
+    ]
   );
 
   const getInstitutionSmsGateways = useCallback(
     (targetInstId?: string): SMSGatewayConfig[] => {
       const instId = targetInstId || activeInstitutionId || institution.id || 'inst-001';
-      return smsGatewaysByInst[instId] || initialSMSGateways.map((g) => ({ ...g }));
+      return smsGatewaysByInst[instId] || sanitizeSmsListForLocalCache(initialSMSGateways);
     },
-    [activeInstitutionId, institution.id, smsGatewaysByInst]
+    [activeInstitutionId, institution.id, smsGatewaysByInst, sanitizeSmsListForLocalCache]
   );
 
   const updateSMSGateway = useCallback(
@@ -326,13 +593,14 @@ export function useCommunicationGatewayModule({
         ? targetInstitutionId || activeInstitutionId || institution.id || 'inst-001'
         : institution.id || activeInstitutionId || 'inst-001';
       const prev = smsGatewaysByInstRef.current;
-      const currentList = prev[instId] || initialSMSGateways.map((g) => ({ ...g }));
-      const next = currentList.map((g) => (g.provider === provider ? { ...g, ...updated } : g));
-      const nextMap = { ...prev, [instId]: next };
-      smsGatewaysByInstRef.current = nextMap;
-      setSmsGatewaysByInst(nextMap);
+      const currentList = prev[instId] || sanitizeSmsListForLocalCache(initialSMSGateways);
+      const payloadList = currentList.map((g) => (g.provider === provider ? { ...g, ...updated } : g));
+      const optimisticSanitized = sanitizeSmsListForLocalCache(payloadList);
+      const optimisticMap = { ...prev, [instId]: optimisticSanitized };
+      smsGatewaysByInstRef.current = optimisticMap;
+      setSmsGatewaysByInst(optimisticMap);
 
-      const syncRes = await syncGatewaysToServer(instId, { smsGateways: next });
+      const syncRes = await syncGatewaysToServer(instId, { smsGateways: payloadList });
       if (!syncRes.ok) {
         smsGatewaysByInstRef.current = prev;
         setSmsGatewaysByInst(prev);
@@ -340,11 +608,17 @@ export function useCommunicationGatewayModule({
         return false;
       }
 
+      if (Array.isArray(syncRes.smsGateways) && syncRes.smsGateways.length > 0) {
+        const syncedMap = { ...smsGatewaysByInstRef.current, [instId]: sanitizeSmsListForLocalCache(syncRes.smsGateways) };
+        smsGatewaysByInstRef.current = syncedMap;
+        setSmsGatewaysByInst(syncedMap);
+      }
+
       addAuditLog('UPDATE', 'GATEWAY_SETTINGS', provider, `${provider} এসএমএস গেটওয়ে সেটিংস পরিবর্তন করা হয়েছে।`);
       showToast(`${provider} এসএমএস গেটওয়ে কনফিগারেশন সার্ভারে সংরক্ষণ করা হয়েছে।`, 'success');
       return true;
     },
-    [isSuperAdminUser, activeInstitutionId, institution.id, addAuditLog, showToast, syncGatewaysToServer]
+    [isSuperAdminUser, activeInstitutionId, institution.id, addAuditLog, showToast, syncGatewaysToServer, sanitizeSmsListForLocalCache]
   );
 
   const setActiveSMSGateway = useCallback(
@@ -353,13 +627,13 @@ export function useCommunicationGatewayModule({
         ? targetInstitutionId || activeInstitutionId || institution.id || 'inst-001'
         : institution.id || activeInstitutionId || 'inst-001';
       const prev = smsGatewaysByInstRef.current;
-      const currentList = prev[instId] || initialSMSGateways.map((g) => ({ ...g }));
+      const currentList = prev[instId] || sanitizeSmsListForLocalCache(initialSMSGateways);
       const next = currentList.map((g) => ({
         ...g,
         is_active_default: g.provider === provider,
         is_enabled: g.provider === provider ? true : g.is_enabled,
       }));
-      const nextMap = { ...prev, [instId]: next };
+      const nextMap = { ...prev, [instId]: sanitizeSmsListForLocalCache(next) };
       smsGatewaysByInstRef.current = nextMap;
       setSmsGatewaysByInst(nextMap);
 
@@ -371,6 +645,12 @@ export function useCommunicationGatewayModule({
         return false;
       }
 
+      if (Array.isArray(syncRes.smsGateways) && syncRes.smsGateways.length > 0) {
+        const syncedMap = { ...smsGatewaysByInstRef.current, [instId]: sanitizeSmsListForLocalCache(syncRes.smsGateways) };
+        smsGatewaysByInstRef.current = syncedMap;
+        setSmsGatewaysByInst(syncedMap);
+      }
+
       addAuditLog(
         'UPDATE',
         'GATEWAY_SETTINGS',
@@ -380,7 +660,7 @@ export function useCommunicationGatewayModule({
       showToast(`${provider}-কে সক্রিয় এসএমএস গেটওয়ে হিসেবে সেট করা হয়েছে।`, 'success');
       return true;
     },
-    [isSuperAdminUser, activeInstitutionId, institution.id, addAuditLog, showToast, syncGatewaysToServer]
+    [isSuperAdminUser, activeInstitutionId, institution.id, addAuditLog, showToast, syncGatewaysToServer, sanitizeSmsListForLocalCache]
   );
 
   const testSMSGatewayConnection = useCallback(
@@ -391,56 +671,56 @@ export function useCommunicationGatewayModule({
       const instList = smsGatewaysByInstRef.current[instId] || smsGateways;
       const target = instList.find((g) => g.provider === provider);
       if (!target) return { success: false, message: 'গেটওয়ে খুঁজে পাওয়া যায়নি', balance: 0 };
-      if (!target.api_key || !target.api_key.trim()) {
-        showToast('অনুগ্রহ করে প্রথমে সঠিক এপিআই কী (API Key) প্রদান করে সংরক্ষণ করুন।', 'warning');
-        return {
-          success: false,
-          message: 'অনুগ্রহ করে প্রথমে সঠিক এপিআই কী (API Key) প্রদান করুন।',
-          balance: Number(target.balance ?? 0),
-        };
+
+      try {
+        const res = await fetchWithAuthRetry(
+          '/api/settings/sms/test',
+          {
+            method: 'POST',
+            headers: getApiHeaders(instId, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ provider }),
+          },
+          instId
+        );
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.success) {
+          const errMsg = String(json?.error || 'গেটওয়ে যাচাই ব্যর্থ হয়েছে। আগে সঠিক API Key সংরক্ষণ করুন।');
+          showToast(errMsg, 'warning');
+          return {
+            success: false,
+            message: errMsg,
+            balance: Number(json?.balance ?? target.balance ?? 0),
+          };
+        }
+
+        if (Array.isArray(json.smsGateways)) {
+          const syncedMap = {
+            ...smsGatewaysByInstRef.current,
+            [instId]: sanitizeSmsListForLocalCache(json.smsGateways),
+          };
+          smsGatewaysByInstRef.current = syncedMap;
+          setSmsGatewaysByInst(syncedMap);
+          invalidateSettingsBundleCache(instId);
+        }
+
+        const existingBalance = Number(json.balance ?? target.balance ?? 0);
+        addAuditLog(
+          'SETTINGS_CHANGE',
+          'GATEWAY_TEST',
+          provider,
+          `${provider} এসএমএস গেটওয়ে সার্ভার-সাইড যাচাই সম্পন্ন। ব্যালেন্স: ৳${existingBalance}`
+        );
+        showToast(
+          `${provider} সার্ভার-সাইড কনফিগারেশন যাচাই সফল! ব্যালেন্স: ৳${existingBalance}`,
+          'success'
+        );
+        return { success: true, message: String(json.message || 'যাচাই সফল!'), balance: existingBalance };
+      } catch {
+        showToast('নেটওয়ার্ক ত্রুটির কারণে SMS গেটওয়ে যাচাই করা যায়নি।', 'error');
+        return { success: false, message: 'নেটওয়ার্ক ত্রুটি', balance: Number(target.balance ?? 0) };
       }
-      if (target.api_endpoint && target.api_endpoint.trim() && !/^https:\/\//i.test(target.api_endpoint.trim())) {
-        showToast('এসএমএস এপিআই এন্ডপয়েন্ট অবশ্যই নিরাপদ https:// লিংক হতে হবে।', 'error');
-        return {
-          success: false,
-          message: 'অবৈধ এপিআই এন্ডপয়েন্ট (https:// আবশ্যক)।',
-          balance: Number(target.balance ?? 0),
-        };
-      }
-
-      await new Promise((r) => setTimeout(r, 450));
-      const existingBalance = Number(target.balance ?? 0);
-
-      const prev = smsGatewaysByInstRef.current;
-      const currentList = prev[instId] || initialSMSGateways.map((g) => ({ ...g }));
-      const next = currentList.map((g) =>
-        g.provider === provider
-          ? {
-              ...g,
-              balance: existingBalance,
-              last_checked: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }),
-              status: 'active' as const,
-            }
-          : g
-      );
-      const nextMap = { ...prev, [instId]: next };
-      smsGatewaysByInstRef.current = nextMap;
-      setSmsGatewaysByInst(nextMap);
-      await syncGatewaysToServer(instId, { smsGateways: next });
-
-      addAuditLog(
-        'SETTINGS_CHANGE',
-        'GATEWAY_TEST',
-        provider,
-        `${provider} এসএমএস গেটওয়ে কনফিগারেশন যাচাই (স্যান্ডবক্স টেস্ট) সম্পন্ন। সংরক্ষিত ব্যালেন্স: ৳${existingBalance}`
-      );
-      showToast(
-        `${provider} কনফিগারেশন যাচাই (স্যান্ডবক্স টেস্ট) সফল! সংরক্ষিত ব্যালেন্স অপরিবর্তিত: ৳${existingBalance}`,
-        'success'
-      );
-      return { success: true, message: 'স্যান্ডবক্স কনফিগারেশন যাচাই সফল!', balance: existingBalance };
     },
-    [isSuperAdminUser, activeInstitutionId, institution.id, smsGateways, addAuditLog, showToast, syncGatewaysToServer]
+    [isSuperAdminUser, activeInstitutionId, institution.id, smsGateways, addAuditLog, showToast, sanitizeSmsListForLocalCache]
   );
 
   const [portalNotifications, setPortalNotifications] = useState<PortalNotification[]>(() => {
@@ -546,35 +826,163 @@ export function useCommunicationGatewayModule({
   }, []);
 
   const myCurrentInstId = activeInstitutionId || institution.id || 'inst-001';
+  const isAuthenticatedUser = Boolean(currentUserRole && currentUserRole !== 'guest');
+  const canPersistNotificationsToServer =
+    isSuperAdminUser ||
+    (isAuthenticatedUser && currentUserRole !== 'student' && currentUserRole !== 'guardian');
+
+  // Hydrate & periodically sync cross-device portal notifications from server
+  useEffect(() => {
+    if (!isAuthenticatedUser) return;
+    let isMounted = true;
+    const instId = myCurrentInstId;
+
+    let hasHydratedOnce = false;
+    const seenServerNotifIds = new Set<string>();
+
+    const syncNotifications = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      try {
+        const res = await fetchWithAuthRetry(
+          '/api/notifications?limit=100',
+          { method: 'GET', headers: getApiHeaders(instId) },
+          instId
+        );
+        if (!res.ok || !isMounted) return;
+        const json = await res.json().catch(() => null);
+        if (!isMounted || !json?.success || !Array.isArray(json.data)) return;
+        const serverItems = json.data as PortalNotification[];
+
+        if (hasHydratedOnce && !hasActiveServerWebPush()) {
+          const freshUnread = serverItems
+            .filter((n) => n?.id && !n.is_read && !seenServerNotifIds.has(n.id))
+            .slice(0, 3);
+          freshUnread.forEach((n) => {
+            triggerForegroundDeviceNotification({
+              id: n.id,
+              title: n.title,
+              message: n.message,
+              actionView:
+                typeof (n.meta as any)?.action_view === 'string'
+                  ? String((n.meta as any).action_view)
+                  : undefined,
+            });
+          });
+        }
+        serverItems.forEach((n) => {
+          if (n?.id) seenServerNotifIds.add(n.id);
+        });
+        hasHydratedOnce = true;
+
+        setPortalNotifications((prev) => {
+          const others = prev.filter((n) => (n.institution_id || 'inst-001') !== instId);
+          const merged = [...serverItems, ...others];
+          safeStorage.setItem('cdhnms_portal_notifications', JSON.stringify(merged.slice(0, 200)));
+          return merged;
+        });
+      } catch {
+        // Keep local cache on offline/network error
+      }
+    };
+
+    void syncNotifications();
+    const interval = window.setInterval(() => {
+      void syncNotifications();
+    }, 30000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncNotifications();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      isMounted = false;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [myCurrentInstId, currentUserRole, currentUserId, isAuthenticatedUser]);
 
   const addPortalNotification = useCallback(
     (notif: Omit<PortalNotification, 'id' | 'timestamp' | 'is_read'>): PortalNotification => {
       const now = new Date();
+      const targetInstId = (notif as any).institution_id || myCurrentInstId;
+      const tempId = `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const newNotif: PortalNotification = {
         ...notif,
-        institution_id: (notif as any).institution_id || myCurrentInstId,
-        id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        institution_id: targetInstId,
+        id: tempId,
         timestamp: now.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }),
         created_at: now.toISOString(),
         is_read: false,
       };
       setPortalNotifications((prev) => {
-        const updated = [newNotif, ...prev.slice(0, 99)];
+        const updated = [newNotif, ...prev.slice(0, 149)];
         safeStorage.setItem('cdhnms_portal_notifications', JSON.stringify(updated));
         return updated;
       });
+
+      if (canPersistNotificationsToServer) {
+        void fetchWithAuthRetry(
+          '/api/notifications',
+          {
+            method: 'POST',
+            headers: getApiHeaders(targetInstId, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              target_portal: notif.target_portal,
+              target_roles: notif.target_roles,
+              recipient_id: notif.recipient_id,
+              recipient_name: notif.recipient_name,
+              recipient_mobile: notif.recipient_mobile,
+              title: notif.title,
+              message: notif.message,
+              category: notif.category,
+              type: notif.type || 'system',
+              meta: notif.meta,
+            }),
+          },
+          targetInstId
+        )
+          .then((res) => (res.ok ? res.json() : null))
+          .then((json) => {
+            if (json?.success && json?.data?.id) {
+              const serverNotif = json.data as PortalNotification;
+              setPortalNotifications((prev) => {
+                const updated = prev.map((n) => (n.id === tempId ? { ...serverNotif, is_read: n.is_read } : n));
+                safeStorage.setItem('cdhnms_portal_notifications', JSON.stringify(updated));
+                return updated;
+              });
+            }
+          })
+          .catch(() => {});
+      }
+
       return newNotif;
     },
-    [myCurrentInstId]
+    [myCurrentInstId, canPersistNotificationsToServer]
   );
 
-  const markPortalNotificationAsRead = useCallback((id: string) => {
-    setPortalNotifications((prev) => {
-      const updated = prev.map((n) => (n.id === id ? { ...n, is_read: true } : n));
-      safeStorage.setItem('cdhnms_portal_notifications', JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
+  const markPortalNotificationAsRead = useCallback(
+    (id: string) => {
+      setPortalNotifications((prev) => {
+        const updated = prev.map((n) => (n.id === id ? { ...n, is_read: true } : n));
+        safeStorage.setItem('cdhnms_portal_notifications', JSON.stringify(updated));
+        return updated;
+      });
+      if (isAuthenticatedUser && id && !id.startsWith('sys-')) {
+        void fetchWithAuthRetry(
+          '/api/notifications/read',
+          {
+            method: 'POST',
+            headers: getApiHeaders(myCurrentInstId, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ id }),
+          },
+          myCurrentInstId
+        ).catch(() => {});
+      }
+    },
+    [isAuthenticatedUser, myCurrentInstId]
+  );
 
   const markAllPortalNotificationsAsRead = useCallback(() => {
     setPortalNotifications((prev) => {
@@ -584,7 +992,18 @@ export function useCommunicationGatewayModule({
       safeStorage.setItem('cdhnms_portal_notifications', JSON.stringify(updated));
       return updated;
     });
-  }, [myCurrentInstId]);
+    if (isAuthenticatedUser) {
+      void fetchWithAuthRetry(
+        '/api/notifications/read',
+        {
+          method: 'POST',
+          headers: getApiHeaders(myCurrentInstId, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({}),
+        },
+        myCurrentInstId
+      ).catch(() => {});
+    }
+  }, [myCurrentInstId, isAuthenticatedUser]);
 
   const clearPortalNotifications = useCallback(() => {
     setPortalNotifications((prev) => {
@@ -592,7 +1011,248 @@ export function useCommunicationGatewayModule({
       safeStorage.setItem('cdhnms_portal_notifications', JSON.stringify(remaining));
       return remaining;
     });
-  }, [myCurrentInstId]);
+    if (isAuthenticatedUser) {
+      void fetchWithAuthRetry(
+        '/api/notifications',
+        {
+          method: 'DELETE',
+          headers: getApiHeaders(myCurrentInstId),
+        },
+        myCurrentInstId
+      ).catch(() => {});
+    }
+  }, [myCurrentInstId, isAuthenticatedUser]);
+
+  const dispatchServerSMS = useCallback(
+    async (params: {
+      to: string;
+      recipient_name?: string;
+      template_type?: SMSQueueItem['template_type'];
+      message: string;
+      silent?: boolean;
+    }): Promise<{
+      success: boolean;
+      error?: string;
+      code?: string;
+      units_used?: number;
+      mode?: 'live_master_api' | 'central_sandbox';
+      quota?: InstitutionMessagingQuota;
+    }> => {
+      const now = new Date();
+      const formatted = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+        now.getDate()
+      ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const smsId = `sms-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      const templateType = params.template_type || 'General';
+      const recipientName = params.recipient_name || 'ব্যবহারকারী';
+
+      try {
+        const res = await fetchWithAuthRetry(
+          '/api/messaging/sms/dispatch',
+          {
+            method: 'POST',
+            headers: getApiHeaders(myCurrentInstId, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              to: params.to,
+              recipient_name: recipientName,
+              template_type: templateType,
+              message: params.message,
+            }),
+          },
+          myCurrentInstId
+        );
+        const json = await res.json().catch(() => ({}));
+        if (json?.quota) {
+          applyQuotaUpdate(json.quota, myCurrentInstId);
+        }
+
+        if (!res.ok || !json?.success) {
+          const errMsg = String(json?.error || 'SMS পাঠানো যায়নি। কোটা বা সার্ভিস স্ট্যাটাস যাচাই করুন।');
+          const failedSms: SMSQueueItem = json?.log || {
+            id: smsId,
+            institution_id: myCurrentInstId,
+            recipient_mobile: params.to,
+            recipient_name: recipientName,
+            template_type: templateType,
+            message: params.message,
+            sent_at: formatted,
+            status: 'Failed',
+            delivery_status: json?.code === 'INSUFFICIENT_QUOTA' ? 'ব্যালেন্স শূন্য' : 'বন্ধ / ব্যর্থ',
+            units_used: 0,
+          };
+          setSmsQueue((prev) => [failedSms, ...prev]);
+          if (!params.silent) {
+            showToast(errMsg, 'warning');
+          }
+          return {
+            success: false,
+            error: errMsg,
+            code: json?.code,
+            quota: json?.quota,
+          };
+        }
+
+        const sentSms: SMSQueueItem = json?.log || {
+          id: smsId,
+          institution_id: myCurrentInstId,
+          recipient_mobile: params.to,
+          recipient_name: recipientName,
+          template_type: templateType,
+          message: params.message,
+          sent_at: formatted,
+          status: 'Sent',
+          delivery_status: json?.delivery_status || 'Delivered',
+          mode: json?.mode,
+          units_used: Number(json?.units_used ?? 0),
+        };
+        setSmsQueue((prev) => [sentSms, ...prev]);
+        addAuditLog(
+          'CREATE',
+          'SMS_GATEWAY',
+          sentSms.id,
+          `এসএমএস পাঠানো হয়েছে -> ${params.to} (${templateType}, ${Number(json?.units_used ?? 0)} ক্রেডিট)`
+        );
+        return {
+          success: true,
+          units_used: Number(json?.units_used ?? 0),
+          mode: json?.mode,
+          quota: json?.quota,
+        };
+      } catch {
+        const errMsg = 'নেটওয়ার্ক ত্রুটির কারণে কেন্দ্রীয় SMS সার্ভারে সংযোগ করা যায়নি।';
+        if (!params.silent) {
+          showToast(errMsg, 'error');
+        }
+        return { success: false, error: errMsg };
+      }
+    },
+    [myCurrentInstId, applyQuotaUpdate, addAuditLog, showToast]
+  );
+
+  const dispatchServerSMSBatch = useCallback(
+    async (params: {
+      items: Array<{
+        to: string;
+        recipient_name?: string;
+        template_type?: SMSQueueItem['template_type'];
+        message: string;
+      }>;
+      silent?: boolean;
+    }): Promise<{
+      success: boolean;
+      sent_count: number;
+      failed_count: number;
+      units_used: number;
+      mode?: 'live_master_api' | 'central_sandbox';
+      error?: string;
+      code?: string;
+      quota?: InstitutionMessagingQuota;
+    }> => {
+      const validItems = (params.items || []).filter(
+        (it) => String(it?.to || '').trim().length >= 8 && String(it?.message || '').trim().length > 0
+      );
+      if (validItems.length === 0) {
+        const errMsg = 'বৈধ মোবাইল নম্বরসহ কোনো প্রাপক পাওয়া যায়নি।';
+        if (!params.silent) showToast(errMsg, 'warning');
+        return { success: false, sent_count: 0, failed_count: 0, units_used: 0, error: errMsg };
+      }
+
+      const CHUNK_SIZE = 500;
+      let totalSent = 0;
+      let totalFailed = 0;
+      let totalUnits = 0;
+      let lastMode: 'live_master_api' | 'central_sandbox' | undefined;
+      let lastQuota: InstitutionMessagingQuota | undefined;
+      let lastError: string | undefined;
+      let lastCode: string | undefined;
+      const collectedLogs: SMSQueueItem[] = [];
+
+      try {
+        for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
+          const chunk = validItems.slice(i, i + CHUNK_SIZE);
+          const res = await fetchWithAuthRetry(
+            '/api/messaging/sms/dispatch-batch',
+            {
+              method: 'POST',
+              headers: getApiHeaders(myCurrentInstId, { 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ items: chunk }),
+            },
+            myCurrentInstId
+          );
+          const json = await res.json().catch(() => ({}));
+          if (json?.quota) {
+            lastQuota = json.quota;
+            applyQuotaUpdate(json.quota, myCurrentInstId);
+          }
+          if (Array.isArray(json?.logs) && json.logs.length > 0) {
+            collectedLogs.push(...json.logs);
+          }
+          if (!res.ok || !json?.success) {
+            lastError = String(json?.error || 'বাল্ক SMS পাঠানো যায়নি। কোটা বা সার্ভিস স্ট্যাটাস যাচাই করুন।');
+            lastCode = json?.code;
+            totalFailed += Number(json?.failed_count ?? chunk.length);
+            if (json?.code === 'INSUFFICIENT_QUOTA' || json?.code === 'MASTER_DISABLED' || json?.code === 'TENANT_DISABLED') {
+              break;
+            }
+          } else {
+            totalSent += Number(json?.sent_count ?? 0);
+            totalFailed += Number(json?.failed_count ?? 0);
+            totalUnits += Number(json?.units_used ?? 0);
+            if (json?.mode) lastMode = json.mode;
+          }
+        }
+
+        if (collectedLogs.length > 0) {
+          setSmsQueue((prev) => {
+            const newIds = new Set(collectedLogs.map((l) => l.id));
+            return [...collectedLogs, ...prev.filter((p) => !newIds.has(p.id))];
+          });
+        }
+
+        if (totalSent > 0) {
+          addAuditLog(
+            'CREATE',
+            'SMS_GATEWAY',
+            `batch-${Date.now()}`,
+            `বাল্ক এসএমএস প্রেরণ: সফল ${totalSent} জন, ব্যর্থ ${totalFailed} জন (${totalUnits} ক্রেডিট)`
+          );
+          return {
+            success: true,
+            sent_count: totalSent,
+            failed_count: totalFailed,
+            units_used: totalUnits,
+            mode: lastMode,
+            quota: lastQuota,
+            ...(lastError ? { error: lastError, code: lastCode } : {}),
+          };
+        }
+
+        const errMsg = lastError || 'কোনো SMS পাঠানো যায়নি।';
+        if (!params.silent) showToast(errMsg, 'warning');
+        return {
+          success: false,
+          sent_count: 0,
+          failed_count: totalFailed || validItems.length,
+          units_used: totalUnits,
+          mode: lastMode,
+          error: errMsg,
+          code: lastCode,
+          quota: lastQuota,
+        };
+      } catch {
+        const errMsg = 'নেটওয়ার্ক ত্রুটির কারণে বাল্ক SMS সার্ভারে সংযোগ করা যায়নি।';
+        if (!params.silent) showToast(errMsg, 'error');
+        return {
+          success: false,
+          sent_count: totalSent,
+          failed_count: validItems.length - totalSent,
+          units_used: totalUnits,
+          error: errMsg,
+        };
+      }
+    },
+    [myCurrentInstId, applyQuotaUpdate, addAuditLog, showToast]
+  );
 
   const sendSMSNotification = useCallback(
     (recipientMobile: string, nameOrMessage: string, templateOrMessage?: any, maybeMessage?: string) => {
@@ -606,27 +1266,14 @@ export function useCommunicationGatewayModule({
         finalTemplate = (templateOrMessage as any) || 'General';
       }
 
-      const now = new Date();
-      const formatted = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-        now.getDate()
-      ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
-      const newSms: SMSQueueItem = {
-        id: `sms-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-        institution_id: myCurrentInstId,
-        recipient_mobile: recipientMobile,
+      void dispatchServerSMS({
+        to: recipientMobile,
         recipient_name: finalName,
         template_type: finalTemplate,
         message: finalMessage,
-        sent_at: formatted,
-        status: 'Sent',
-        delivery_status: 'Delivered',
-      };
-
-      setSmsQueue((prev) => [newSms, ...prev]);
-      addAuditLog('CREATE', 'SMS_GATEWAY', newSms.id, `এসএমএস পাঠানো হয়েছে -> ${recipientMobile} (${finalTemplate})`);
+      });
     },
-    [addAuditLog, myCurrentInstId]
+    [dispatchServerSMS]
   );
 
   const accessibleSmsQueue = useMemo(() => {
@@ -651,6 +1298,12 @@ export function useCommunicationGatewayModule({
     smsLogs: accessibleSmsQueue,
     setSmsQueue,
     sendSMSNotification,
+    dispatchServerSMS,
+    dispatchServerSMSBatch,
+    tenantMessagingSummary,
+    isMessagingQuotaLoading,
+    refreshMessagingQuota,
+    applyQuotaUpdate,
     allPaymentGateways: accessiblePaymentGateways,
     setAllPaymentGateways,
     paymentGateways,

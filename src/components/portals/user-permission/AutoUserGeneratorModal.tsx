@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Printer, Sparkles, X } from 'lucide-react';
 import { printElement } from '../../../utils/printUtils';
+import { useERP } from '../../../context/ERPContext';
 
 interface AutoUserGeneratorModalProps {
   isOpen: boolean;
@@ -24,9 +25,10 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
   staffList,
   students,
   batchResetPasswords,
-  sendSMSNotification,
+  sendSMSNotification: _sendSMSNotification,
   showToast,
 }) => {
+  const { dispatchServerSMSBatch } = useERP();
   const [autoGenTeachers, setAutoGenTeachers] = useState<boolean>(true);
   const [autoGenStaff, setAutoGenStaff] = useState<boolean>(true);
   const [autoGenStudents, setAutoGenStudents] = useState<boolean>(true);
@@ -133,17 +135,26 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
     setGeneratedCredentials(list);
 
     if (sendSMSOnAutoGen) {
-      list.forEach((u) => {
-        if (u.mobile && u.mobile !== '-') {
-          sendSMSNotification(
-            u.mobile,
-            u.name,
-            'Credentials',
-            `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${u.name}, ${institution.name_bn}-এ আপনার লগইন ইউজার আইডি: ${u.id}, ডিফল্ট পাসওয়ার্ড: ${u.pass}। ওয়েবসাইট বা অ্যাপে লগইন করুন।`
-          );
-        }
-      });
-      showToast(`মোট ${list.length} জন ইউজারের একাউন্ট তৈরি ও মোবাইলে পাসওয়ার্ড সহ মেসেজ পাঠানো হয়েছে!`, 'success');
+      const batchItems = list
+        .filter((u) => u.mobile && u.mobile !== '-')
+        .map((u) => ({
+          to: u.mobile,
+          recipient_name: u.name,
+          template_type: 'Credentials',
+          message: `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${u.name}, ${institution.name_bn}-এ আপনার পোর্টাল একাউন্ট তৈরি হয়েছে। লগইন আইডি: ${u.id}। অফিস থেকে প্রদত্ত প্রাথমিক পাসওয়ার্ড দিয়ে লগইন করে দ্রুত পরিবর্তন করুন।`,
+        }));
+      if (batchItems.length > 0) {
+        void dispatchServerSMSBatch({ items: batchItems }).then((res) => {
+          if (res.success) {
+            showToast(
+              `মোট ${list.length} জন ইউজার প্রস্তুত এবং ${res.sent_count} জনের মোবাইলে নিরাপদ আইডি SMS পাঠানো হয়েছে!`,
+              'success'
+            );
+          }
+        });
+      } else {
+        showToast(`মোট ${list.length} জন ইউজারের একাউন্ট সফলভাবে প্রস্তুত হয়েছে!`, 'success');
+      }
     } else {
       showToast(`মোট ${list.length} জন ইউজারের একাউন্ট ও পাসওয়ার্ড সফলভাবে প্রস্তুত ও সিঙ্ক করা হয়েছে!`, 'success');
     }
@@ -339,7 +350,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                       className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4"
                     />
                     <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>প্রস্তুত হওয়া মাত্রই প্রত্যেকের মোবাইল নম্বরে ইউজার আইডি ও পাসওয়ার্ড সহ মেসেজ পাঠিয়ে দিন</span>
+                    <span>প্রস্তুত হওয়া মাত্রই প্রত্যেকের মোবাইল নম্বরে লগইন আইডি ও একাউন্ট সক্রিয়করণ মেসেজ পাঠিয়ে দিন</span>
                   </label>
                 </div>
               </div>

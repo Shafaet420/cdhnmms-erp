@@ -43,6 +43,7 @@ export const PublicResultsTab: React.FC<PublicResultsTabProps> = ({
   const [publicExams, setPublicExams] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [hasSearchedResult, setHasSearchedResult] = useState<boolean>(false);
+  const [searchErrorMessage, setSearchErrorMessage] = useState<string>('');
 
   const currentInstId = institution?.id || 'inst-001';
 
@@ -50,6 +51,7 @@ export const PublicResultsTab: React.FC<PublicResultsTabProps> = ({
     setSearchedStudent(null);
     setRemoteResultData(null);
     setHasSearchedResult(false);
+    setSearchErrorMessage('');
     setResultSelectedExamId('');
     setResultSelectedClassId('all');
 
@@ -89,6 +91,7 @@ export const PublicResultsTab: React.FC<PublicResultsTabProps> = ({
     if (isSearching) return;
 
     setIsSearching(true);
+    setSearchErrorMessage('');
     try {
       const res = await fetch('/api/public/results/lookup', {
         method: 'POST',
@@ -114,6 +117,10 @@ export const PublicResultsTab: React.FC<PublicResultsTabProps> = ({
         } else {
           setSearchedStudent(null);
           setRemoteResultData(null);
+          if (json.ambiguous && json.error) {
+            setSearchErrorMessage(json.error);
+            showToast(json.error, 'warning');
+          }
         }
         setHasSearchedResult(true);
         return;
@@ -123,17 +130,41 @@ export const PublicResultsTab: React.FC<PublicResultsTabProps> = ({
         return;
       }
     } catch {
-      // Offline fallback: strict exact roll/ID/admission_no match only within active tenant
-      const qLower = q.toLowerCase();
-      const found = (students || []).find((s) => {
+      // Offline fallback: strict exact roll/ID/admission_no match with Bengali digit normalization & collision detection
+      const normalizeLookup = (val: unknown) =>
+        String(val || '')
+          .trim()
+          .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+          .toLowerCase();
+      const qNorm = normalizeLookup(q);
+      const qNumeric = /^\d+$/.test(qNorm) ? String(parseInt(qNorm, 10)) : null;
+
+      const matches = (students || []).filter((s) => {
         if ((s.institution_id || 'inst-001') !== currentInstId) return false;
-        const matchRoll = s.roll_no && String(s.roll_no).trim().toLowerCase() === qLower;
-        const matchId = s.student_id && String(s.student_id).trim().toLowerCase() === qLower;
-        const matchAdm = s.admission_no && String(s.admission_no).trim().toLowerCase() === qLower;
         const matchClass = resultSelectedClassId === 'all' || s.class_id === resultSelectedClassId;
-        return (matchRoll || matchId || matchAdm) && matchClass;
+        if (!matchClass) return false;
+        const rNorm = normalizeLookup(s.roll_no);
+        const rNumeric = /^\d+$/.test(rNorm) ? String(parseInt(rNorm, 10)) : null;
+        const matchRoll = Boolean(rNorm && (rNorm === qNorm || (qNumeric && rNumeric === qNumeric)));
+        const matchId = normalizeLookup(s.student_id) === qNorm;
+        const matchAdm = normalizeLookup(s.admission_no) === qNorm;
+        return matchRoll || matchId || matchAdm;
       });
-      setSearchedStudent(found || null);
+
+      const exactIdMatch = matches.find(
+        (s) => normalizeLookup(s.student_id) === qNorm || normalizeLookup(s.admission_no) === qNorm
+      );
+
+      if (exactIdMatch) {
+        setSearchedStudent(exactIdMatch);
+      } else if (matches.length > 1) {
+        const msg = 'একাধিক শ্রেণিতে এই রোল নম্বর পাওয়া গেছে। সঠিক ফলাফল দেখতে অনুগ্রহ করে শ্রেণি নির্বাচন করুন অথবা শিক্ষার্থী আইডি দিন।';
+        setSearchedStudent(null);
+        setSearchErrorMessage(msg);
+        showToast(msg, 'warning');
+      } else {
+        setSearchedStudent(matches[0] || null);
+      }
       setRemoteResultData(null);
       setHasSearchedResult(true);
     } finally {
@@ -265,15 +296,17 @@ export const PublicResultsTab: React.FC<PublicResultsTabProps> = ({
           <div className="p-12 text-center text-slate-400 space-y-3 bg-slate-50 dark:bg-slate-800/40 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700">
             <AlertCircle className="w-12 h-12 mx-auto text-amber-500" />
             <h4 className="font-bold text-base text-slate-800 dark:text-slate-200">
-              কোনো শিক্ষার্থীর ফলাফল খুঁজে পাওয়া যায়নি
+              {searchErrorMessage ? 'সঠিক শ্রেণি নির্বাচন প্রয়োজন' : 'কোনো শিক্ষার্থীর ফলাফল খুঁজে পাওয়া যায়নি'}
             </h4>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              আপনার দেওয়া রোল নম্বর, শিক্ষার্থী আইডি বা শ্রেণি সঠিক আছে কিনা পুনরায় যাচাই করুন। কোনো সমস্যার জন্য {isMadrasa ? 'মাদ্রাসা' : 'প্রতিষ্ঠান'} অফিসে যোগাযোগ করুন।
+              {searchErrorMessage ||
+                `আপনার দেওয়া রোল নম্বর, শিক্ষার্থী আইডি বা শ্রেণি সঠিক আছে কিনা পুনরায় যাচাই করুন। কোনো সমস্যার জন্য ${isMadrasa ? 'মাদ্রাসা' : 'প্রতিষ্ঠান'} অফিসে যোগাযোগ করুন।`}
             </p>
             <button
               type="button"
               onClick={() => {
                 setHasSearchedResult(false);
+                setSearchErrorMessage('');
                 setResultSearchQuery('');
               }}
               className="px-4 py-2 bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs"

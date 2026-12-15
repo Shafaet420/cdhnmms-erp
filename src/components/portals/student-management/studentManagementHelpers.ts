@@ -57,9 +57,20 @@ export const getStudentUnpaidDues = (invoices: any[], student: Student): number 
     .filter(
       (inv) =>
         (inv.student_id === student.id || inv.student_id === student.student_id) &&
-        inv.status !== 'Paid'
+        inv.status !== 'Paid' &&
+        inv.status !== 'Cancelled' &&
+        inv.status !== 'Refunded' &&
+        inv.status !== 'Void'
     )
-    .reduce((sum, inv) => sum + (Number(inv.due_amount ?? inv.total_amount ?? 0) || 0), 0);
+    .reduce((sum, inv) => {
+      if (inv.due_amount !== undefined && inv.due_amount !== null) {
+        return sum + Math.max(0, Number(inv.due_amount) || 0);
+      }
+      const total = Math.max(0, Number(inv.total_amount) || 0);
+      const waiver = Math.max(0, Number(inv.waiver_discount ?? inv.discount_amount ?? 0) || 0);
+      const paid = Math.max(0, Number(inv.paid_amount) || 0);
+      return sum + Math.max(0, total - waiver - paid);
+    }, 0);
 };
 
 const escapeCsvCell = (val: unknown): string =>

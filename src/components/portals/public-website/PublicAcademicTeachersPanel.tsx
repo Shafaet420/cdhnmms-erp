@@ -6,6 +6,7 @@ import {
   GraduationCap,
   Users,
 } from 'lucide-react';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 
 interface PublicAcademicTeachersPanelProps {
   instDepartments: any[];
@@ -143,17 +144,14 @@ export const PublicAcademicTeachersPanel: React.FC<PublicAcademicTeachersPanelPr
             >
               <div>
                 <div className="relative aspect-[4/4.2] sm:aspect-auto sm:h-52 bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  {t.photo_url ? (
-                    <img
-                      src={t.photo_url}
-                      alt={t.name_bn}
-                      className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-emerald-50/70 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400">
-                      <GraduationCap className="w-12 h-12 opacity-60" />
-                    </div>
-                  )}
+                  <EmployeeAvatar
+                    photoUrl={t.photo_url}
+                    gender={t.gender}
+                    name={t.name_bn}
+                    variant="card"
+                    className="w-full h-full border-0"
+                    imgClassName="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                  />
                   <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
                     সক্রিয় অনুষদ
                   </div>

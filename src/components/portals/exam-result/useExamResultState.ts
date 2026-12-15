@@ -10,9 +10,12 @@ import {
   buildMarksSavePayload,
 } from './examMarksEntryHandlers';
 import { getExamPermissions } from '../../../utils/examRoleGuards';
+import { isMadrasaCategory } from '../../../utils/institutionCategory';
+
+const normalizeScopeTok = (v: unknown): string => String(v || '').trim().toLowerCase();
 
 export const useExamResultState = () => {
-  const { institution, setCurrentView, showToast, currentUserRole, currentUserRoles } = useERP();
+  const { institution, setCurrentView, showToast, currentUserRole, currentUserRoles, currentUserDetails } = useERP();
   const permissions = useMemo(
     () => getExamPermissions(currentUserRole, currentUserRoles),
     [currentUserRole, currentUserRoles]
@@ -22,6 +25,7 @@ export const useExamResultState = () => {
     classes,
     subjects,
     students,
+    teachers,
     departments,
     examMarks,
     resultSummaries,
@@ -37,17 +41,7 @@ export const useExamResultState = () => {
     approveAndPublishResults,
   } = useAcademic();
 
-  const isMadrasa =
-    !institution?.category ||
-    [
-      'Qaumi_Madrasa',
-      'Alia_Madrasa',
-      'Noorani_Hafizia',
-      'madrasa_nurani',
-      'madrasa_qawmi',
-      'madrasa_hifz',
-      'islamic_academy',
-    ].includes(institution.category);
+  const isMadrasa = isMadrasaCategory(institution?.category);
 
   const [activeTab, setActiveTab] = useState<ExamResultTab>('marks_entry');
   const [selectedExamId, setSelectedExamId] = useState(exams[0]?.id || '');
@@ -146,6 +140,80 @@ export const useExamResultState = () => {
     return Number.isFinite(raw) && raw > 0 ? Math.min(activeSubjFull, raw) : undefined;
   }, [activeSubject, activeSubjFull]);
 
+  // Teacher assignment scope check (mirrors server-side resolveTeacherAssignmentScope)
+  const teacherScope = useMemo(() => {
+    if (!permissions.canEnterMarks || permissions.canManageExamsAndLock) {
+      return { classAllowed: true, subjectAllowed: true, warning: null as string | null };
+    }
+    const uidCandidates = new Set(
+      [
+        currentUserDetails?.id,
+        (currentUserDetails as any)?.uid,
+        (currentUserDetails as any)?.email,
+        (currentUserDetails as any)?.username,
+        (currentUserDetails as any)?.teacher_id,
+      ]
+        .filter(Boolean)
+        .map(normalizeScopeTok)
+    );
+    if (uidCandidates.size === 0) {
+      return { classAllowed: true, subjectAllowed: true, warning: null as string | null };
+    }
+    const matchedTeacher = (teachers || []).find((t: any) => {
+      const keys = [t?.id, t?.teacher_id, t?.email, t?.mobile].filter(Boolean).map(normalizeScopeTok);
+      return keys.some((k) => uidCandidates.has(k));
+    });
+    if (!matchedTeacher) {
+      return { classAllowed: true, subjectAllowed: true, warning: null as string | null };
+    }
+    const assignedClasses: string[] = Array.isArray((matchedTeacher as any).assigned_classes)
+      ? (matchedTeacher as any).assigned_classes
+      : [];
+    const assignedSubjects: string[] = Array.isArray((matchedTeacher as any).assigned_subjects)
+      ? (matchedTeacher as any).assigned_subjects
+      : [];
+
+    const classTokens = new Set<string>();
+    assignedClasses.map(normalizeScopeTok).filter(Boolean).forEach((tok) => {
+      classTokens.add(tok);
+      classes.forEach((cls: any) => {
+        const cts = [cls?.id, cls?.name, cls?.name_bn, cls?.name_en].map(normalizeScopeTok).filter(Boolean);
+        if (cts.includes(tok)) cts.forEach((c) => classTokens.add(c));
+      });
+    });
+
+    const subjectTokens = new Set<string>();
+    assignedSubjects.map(normalizeScopeTok).filter(Boolean).forEach((tok) => {
+      subjectTokens.add(tok);
+      subjects.forEach((sub: any) => {
+        const sts = [sub?.id, sub?.code, sub?.name_bn, sub?.name_en].map(normalizeScopeTok).filter(Boolean);
+        if (sts.includes(tok)) sts.forEach((s) => subjectTokens.add(s));
+      });
+    });
+
+    const selectedClassObj = classes.find((c: any) => c.id === selectedClassId);
+    const curClassTokens = [selectedClassId, selectedClassObj?.name, selectedClassObj?.name_bn, selectedClassObj?.name_en]
+      .map(normalizeScopeTok)
+      .filter(Boolean);
+    const classAllowed = classTokens.size === 0 || curClassTokens.some((t) => classTokens.has(t));
+
+    const curSubTokens = [selectedSubjectId, activeSubject?.code, activeSubject?.name_bn, activeSubject?.name_en]
+      .map(normalizeScopeTok)
+      .filter(Boolean);
+    const subjectAllowed = subjectTokens.size === 0 || curSubTokens.some((t) => subjectTokens.has(t));
+
+    let warning: string | null = null;
+    if (!classAllowed) {
+      warning = 'এই শ্রেণিতে নম্বর এন্ট্রি করার জন্য আপনি অ্যাসাইন্ড নন। কেবল নির্ধারিত শ্রেণিতে নম্বর এন্ট্রি করা যাবে।';
+    } else if (!subjectAllowed) {
+      warning = 'এই বিষয়ে নম্বর এন্ট্রি করার জন্য আপনি অ্যাসাইন্ড নন। কেবল নির্ধারিত বিষয়ে নম্বর এন্ট্রি করা যাবে।';
+    }
+    return { classAllowed, subjectAllowed, warning };
+  }, [permissions, currentUserDetails, teachers, classes, subjects, selectedClassId, selectedSubjectId, activeSubject]);
+
+  const teacherScopeWarning = teacherScope.warning;
+  const canEnterRemarksForCurrentClass = permissions.canEnterMarks && teacherScope.classAllowed;
+
   const [marksState, setMarksState] = useState<Record<string, MarkEntryRowState>>({});
   const [dirtyMarksMap, setDirtyMarksMap] = useState<Record<string, boolean>>({});
   const [isSavingMarks, setIsSavingMarks] = useState(false);
@@ -210,13 +278,15 @@ export const useExamResultState = () => {
     applyScopeChange(type, value);
   };
 
-  const handleScoreChange = (studentId: string, field: 'written' | 'viva', rawInput: string) => {
-    if (!permissions.canEnterMarks || isExamLocked) return;
+  const handleScoreChange = (studentId: string, field: 'written' | 'mcq' | 'viva', rawInput: string) => {
+    if (!permissions.canEnterMarks || isExamLocked || teacherScopeWarning) return;
     const cleaned = sanitizeDecimalTextInput(rawInput);
-    const currentRow = marksState[studentId] || {
+    const currentRow: MarkEntryRowState = marksState[studentId] || {
       written: 0,
+      mcq: 0,
       viva: 0,
       writtenText: '',
+      mcqText: '',
       vivaText: '',
       is_absent: false,
       hasSavedRecord: false,
@@ -228,9 +298,11 @@ export const useExamResultState = () => {
         ...prev,
         [studentId]: {
           ...currentRow,
-          written: field === 'written' ? 0 : currentRow.written,
-          viva: field === 'viva' ? 0 : currentRow.viva,
+          written: field === 'written' ? 0 : Number(currentRow.written) || 0,
+          mcq: field === 'mcq' ? 0 : Number(currentRow.mcq) || 0,
+          viva: field === 'viva' ? 0 : Number(currentRow.viva) || 0,
           writtenText: field === 'written' ? '' : (currentRow.writtenText ?? ''),
+          mcqText: field === 'mcq' ? '' : (currentRow.mcqText ?? ''),
           vivaText: field === 'viva' ? '' : (currentRow.vivaText ?? ''),
           is_absent: false,
         },
@@ -238,17 +310,25 @@ export const useExamResultState = () => {
       return;
     }
 
-    const parsedVal = Math.max(0, parseNumericInput(cleaned, 0));
-    const otherVal = field === 'written' ? Number(currentRow.viva) || 0 : Number(currentRow.written) || 0;
-    const maxForThisField = Math.max(0, activeSubjFull - otherVal);
+    const parsedVal = Math.max(0, Math.round(parseNumericInput(cleaned, 0) * 100) / 100);
+    const curW = Number(currentRow.written) || 0;
+    const curM = Number(currentRow.mcq) || 0;
+    const curV = Number(currentRow.viva) || 0;
+    const otherVal =
+      field === 'written'
+        ? Math.round((curM + curV) * 100) / 100
+        : field === 'mcq'
+        ? Math.round((curW + curV) * 100) / 100
+        : Math.round((curW + curM) * 100) / 100;
+    const maxForThisField = Math.max(0, Math.round((activeSubjFull - otherVal) * 100) / 100);
 
     let finalNum = parsedVal;
     let finalText = cleaned;
-    if (parsedVal + otherVal > activeSubjFull) {
+    if (Math.round((parsedVal + otherVal) * 100) / 100 > activeSubjFull) {
       finalNum = maxForThisField;
       finalText = String(maxForThisField);
       showToast(
-        `লিখিত ও মৌখিক নম্বরের যোগফল বিষয়ের পূর্ণমান (${toBengaliDigits(activeSubjFull)}) অতিক্রম করতে পারবে না।`,
+        `লিখিত, MCQ ও মৌখিক নম্বরের যোগফল বিষয়ের পূর্ণমান (${toBengaliDigits(activeSubjFull)}) অতিক্রম করতে পারবে না।`,
         'warning'
       );
     }
@@ -258,9 +338,11 @@ export const useExamResultState = () => {
       ...prev,
       [studentId]: {
         ...currentRow,
-        written: field === 'written' ? finalNum : Number(currentRow.written) || 0,
-        viva: field === 'viva' ? finalNum : Number(currentRow.viva) || 0,
+        written: field === 'written' ? finalNum : curW,
+        mcq: field === 'mcq' ? finalNum : curM,
+        viva: field === 'viva' ? finalNum : curV,
         writtenText: field === 'written' ? finalText : (currentRow.writtenText ?? ''),
+        mcqText: field === 'mcq' ? finalText : (currentRow.mcqText ?? ''),
         vivaText: field === 'viva' ? finalText : (currentRow.vivaText ?? ''),
         is_absent: false,
       },
@@ -268,13 +350,15 @@ export const useExamResultState = () => {
   };
 
   const handleToggleAbsent = (studentId: string, isAbsent: boolean) => {
-    if (!permissions.canEnterMarks || isExamLocked) return;
+    if (!permissions.canEnterMarks || isExamLocked || teacherScopeWarning) return;
     setDirtyMarksMap((prev) => ({ ...prev, [studentId]: true }));
     setMarksState((prev) => {
-      const currentRow = prev[studentId] || {
+      const currentRow: MarkEntryRowState = prev[studentId] || {
         written: 0,
+        mcq: 0,
         viva: 0,
         writtenText: '',
+        mcqText: '',
         vivaText: '',
         is_absent: false,
         hasSavedRecord: false,
@@ -284,8 +368,10 @@ export const useExamResultState = () => {
         [studentId]: {
           ...currentRow,
           written: isAbsent ? 0 : currentRow.written,
+          mcq: isAbsent ? 0 : currentRow.mcq,
           viva: isAbsent ? 0 : currentRow.viva,
           writtenText: isAbsent ? '' : (currentRow.writtenText ?? ''),
+          mcqText: isAbsent ? '' : (currentRow.mcqText ?? ''),
           vivaText: isAbsent ? '' : (currentRow.vivaText ?? ''),
           is_absent: isAbsent,
         },
@@ -294,12 +380,12 @@ export const useExamResultState = () => {
   };
 
   const handleAutoFillSampleMarks = () => {
-    if (!permissions.canEnterMarks || isExamLocked) return;
+    if (!permissions.canPublishUnlockDeletePromote || isExamLocked) return;
     setShowAutoFillConfirmModal(true);
   };
 
   const confirmAutoFillSampleMarks = () => {
-    if (!permissions.canEnterMarks || isExamLocked) return;
+    if (!permissions.canPublishUnlockDeletePromote || isExamLocked) return;
     const { next, nextDirty } = buildAutoFillMarksState(classStudents, activeSubjFull, marksState);
     setMarksState(next);
     setDirtyMarksMap(nextDirty);
@@ -311,7 +397,7 @@ export const useExamResultState = () => {
   };
 
   const handleClearMarks = () => {
-    if (!permissions.canEnterMarks || isExamLocked) return;
+    if (!permissions.canEnterMarks || isExamLocked || teacherScopeWarning) return;
     const { next, nextDirty } = buildClearedMarksState(classStudents, marksState);
     setMarksState(next);
     setDirtyMarksMap(nextDirty);
@@ -324,6 +410,10 @@ export const useExamResultState = () => {
       showToast('নম্বর এন্ট্রি বা সংরক্ষণের অনুমতি আপনার নেই।', 'error');
       return false;
     }
+    if (teacherScopeWarning) {
+      showToast(teacherScopeWarning, 'error');
+      return false;
+    }
     if (isExamLocked) {
       showToast('পরীক্ষাটি লক করা রয়েছে। নম্বর সংরক্ষণ করতে প্রথমে পরীক্ষাটি আনলক করুন।', 'error');
       return false;
@@ -333,7 +423,10 @@ export const useExamResultState = () => {
       if (!dirtyMarksMap[s.id]) return false;
       const st = marksState[s.id];
       if (!st) return false;
-      const hasTyped = (st.writtenText ?? '') !== '' || (st.vivaText ?? '') !== '';
+      const hasTyped =
+        (st.writtenText ?? '') !== '' ||
+        (st.mcqText ?? '') !== '' ||
+        (st.vivaText ?? '') !== '';
       return Boolean(st.is_absent || hasTyped || st.hasSavedRecord);
     });
 
@@ -482,5 +575,7 @@ export const useExamResultState = () => {
     handleOpenMarksheet,
     handleOpenEditExam,
     tabulationData,
+    teacherScopeWarning,
+    canEnterRemarksForCurrentClass,
   };
 };

@@ -7,6 +7,7 @@ import { ExamSeatingRoomCard } from './exam-seating/ExamSeatingRoomCard';
 import { ExamSeatingGeneratorModal, SeatingRoomConfigRow } from './exam-seating/ExamSeatingGeneratorModal';
 import { ExamSeatingPrintModal } from './exam-seating/ExamSeatingPrintModal';
 import { getExamPermissions } from '../../utils/examRoleGuards';
+import { isMadrasaCategory } from '../../utils/institutionCategory';
 
 export const ExamSeatingPlanTab: React.FC = () => {
   const { institution, showToast, currentUserRole, currentUserRoles } = useERP();
@@ -20,11 +21,7 @@ export const ExamSeatingPlanTab: React.FC = () => {
     deleteSeatingPlan,
   } = useAcademic();
   const { canManageSeatingPlans } = getExamPermissions(currentUserRole, currentUserRoles);
-  const isMadrasa =
-    !institution.category ||
-    ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(
-      institution.category
-    );
+  const isMadrasa = isMadrasaCategory(institution?.category);
 
   const activeTeachers = useMemo(
     () => teachers.filter((t) => t.status !== 'inactive' && t.status !== 'resigned'),

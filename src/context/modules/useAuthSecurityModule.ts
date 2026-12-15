@@ -14,7 +14,7 @@ import {
   verifyPasswordHash,
   validatePasswordStrength,
 } from '../../utils/securityCrypto';
-import { canDeleteTarget } from '../../utils/deletePermissions';
+import { canDeleteTarget, isAutoLogoutExemptActor } from '../../utils/deletePermissions';
 import { AddAuditLogFn } from './types';
 import { DEFAULT_SYSTEM_USERS, createDefaultUserPasswordsMap } from './defaultSystemUsers';
 
@@ -40,7 +40,10 @@ const removeDeletedCustomUserId = (id: string) => {
   }
 };
 
-export const useAuthBaseState = () => {
+export const useAuthBaseState = (opts?: {
+  showToast?: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+}) => {
+  const showBaseToast = opts?.showToast;
   const [currentUserDetails, setCurrentUserDetailsState] = useState<any>(() => {
     const saved = safeStorage.getItem('cdhnms_user_details');
     if (saved) {
@@ -93,8 +96,7 @@ export const useAuthBaseState = () => {
   const isSuperAdminUser = Boolean(
     currentUserDetails &&
       ((Array.isArray(currentUserDetails.roles) && currentUserDetails.roles.includes('super_admin')) ||
-        currentUserDetails.role === 'super_admin' ||
-        (currentUserDetails.type === 'admin' && currentUserDetails.id === 'admin'))
+        currentUserDetails.role === 'super_admin')
   );
 
   // Security Sanitizer: Prevent persisted role mismatch or privilege escalation
@@ -141,6 +143,12 @@ export const useAuthBaseState = () => {
   const securitySettingsRef = useRef(securitySettings);
   securitySettingsRef.current = securitySettings;
 
+  const stripSecuritySecretsForStorage = (sec: InstitutionSecuritySettings) => {
+    const copy: Record<string, any> = { ...sec };
+    delete copy.hmac_secret_salt;
+    return copy;
+  };
+
   const updateSecuritySettings = useCallback(
     async (updated: Partial<InstitutionSecuritySettings>): Promise<boolean> => {
       const prev = securitySettingsRef.current;
@@ -152,10 +160,14 @@ export const useAuthBaseState = () => {
       const base =
         prev.institution_id === activeInstId
           ? prev
-          : safeStorage.getJSON<InstitutionSecuritySettings>(
-              `cdhnms_security_settings_${activeInstId}`,
-              { ...initialSecuritySettings, institution_id: activeInstId }
-            );
+          : {
+              ...initialSecuritySettings,
+              ...safeStorage.getJSON<Partial<InstitutionSecuritySettings>>(
+                `cdhnms_security_settings_${activeInstId}`,
+                {}
+              ),
+              institution_id: activeInstId,
+            };
       const next: InstitutionSecuritySettings = {
         ...base,
         ...updated,
@@ -163,8 +175,9 @@ export const useAuthBaseState = () => {
       };
       securitySettingsRef.current = next;
       setSecuritySettings(next);
-      safeStorage.setJSON(`cdhnms_security_settings_${activeInstId}`, next);
-      safeStorage.setJSON('cdhnms_security_settings', next);
+      const nextForStorage = stripSecuritySecretsForStorage(next);
+      safeStorage.setJSON(`cdhnms_security_settings_${activeInstId}`, nextForStorage);
+      safeStorage.setJSON('cdhnms_security_settings', nextForStorage);
 
       try {
         const res = await fetchWithAuthRetry(
@@ -176,17 +189,41 @@ export const useAuthBaseState = () => {
           },
           activeInstId
         );
-        if (res.ok) {
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json?.success !== false) {
+          const authoritative =
+            json?.data && typeof json.data === 'object'
+              ? { ...next, ...json.data, institution_id: activeInstId }
+              : next;
+          securitySettingsRef.current = authoritative;
+          setSecuritySettings(authoritative);
+          const authForStorage = stripSecuritySecretsForStorage(authoritative);
+          safeStorage.setJSON(`cdhnms_security_settings_${activeInstId}`, authForStorage);
+          safeStorage.setJSON('cdhnms_security_settings', authForStorage);
           invalidateSettingsBundleCache(activeInstId);
           return true;
         }
+        // Rollback local state on server rejection
+        securitySettingsRef.current = prev;
+        setSecuritySettings(prev);
+        safeStorage.setJSON(`cdhnms_security_settings_${activeInstId}`, stripSecuritySecretsForStorage(base));
+        safeStorage.setJSON('cdhnms_security_settings', stripSecuritySecretsForStorage(prev));
+        showBaseToast?.(
+          String(json?.error || 'সার্ভারে নিরাপত্তা নীতিমালা সংরক্ষণ করা যায়নি।'),
+          'error'
+        );
         return false;
       } catch (err) {
-        console.warn('Security settings server sync fallback:', err);
+        console.warn('Security settings server sync error:', err);
+        securitySettingsRef.current = prev;
+        setSecuritySettings(prev);
+        safeStorage.setJSON(`cdhnms_security_settings_${activeInstId}`, stripSecuritySecretsForStorage(base));
+        safeStorage.setJSON('cdhnms_security_settings', stripSecuritySecretsForStorage(prev));
+        showBaseToast?.('নেটওয়ার্ক ত্রুটির কারণে নিরাপত্তা নীতিমালা সংরক্ষণ করা যায়নি।', 'error');
         return false;
       }
     },
-    []
+    [showBaseToast]
   );
 
   return {
@@ -323,6 +360,34 @@ export const useAuthSecurityModule = ({
     }
     return DEFAULT_SYSTEM_USERS.filter((u) => !deletedIds.has(u.id));
   });
+
+  // Sync newly provisioned initial institution admin from server into local customUsers list
+  useEffect(() => {
+    const handleProvisionedAdmin = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || !detail.id || !detail.username) return;
+      const newUser: User = {
+        id: String(detail.id),
+        username: String(detail.username),
+        name: String(detail.name || 'প্রতিষ্ঠান অ্যাডমিন'),
+        email: detail.email ? String(detail.email) : '',
+        mobile: detail.mobile ? String(detail.mobile) : '',
+        role: 'institution_admin',
+        roles: ['institution_admin'],
+        status: 'active',
+        institution_id: String(detail.institution_id || 'inst-001'),
+        created_at: String(detail.created_at || new Date().toISOString()),
+      };
+      setCustomUsers((prev) => {
+        if (prev.some((u) => u.id === newUser.id)) return prev;
+        const next = [newUser, ...prev];
+        safeStorage.setItem('cdhnms_custom_users', JSON.stringify(next));
+        return next;
+      });
+    };
+    window.addEventListener('cdhnms_provisioned_admin_user', handleProvisionedAdmin);
+    return () => window.removeEventListener('cdhnms_provisioned_admin_user', handleProvisionedAdmin);
+  }, []);
 
   // Automatically sync principal/institution_admin user records & active session with institution.principal_name
   useEffect(() => {
@@ -566,8 +631,7 @@ export const useAuthSecurityModule = ({
       const isSuper = Boolean(
         currentUserDetails &&
           ((Array.isArray(currentUserDetails.roles) && currentUserDetails.roles.includes('super_admin')) ||
-            currentUserDetails.role === 'super_admin' ||
-            (currentUserDetails.type === 'admin' && currentUserDetails.id === 'admin'))
+            currentUserDetails.role === 'super_admin')
       );
 
       if (isSuper) {
@@ -615,9 +679,24 @@ export const useAuthSecurityModule = ({
     [currentUserDetails, addAuditLog, showToast, setCurrentUserRoleState]
   );
 
+  const isAutoLogoutExempt = useMemo(
+    () =>
+      isAutoLogoutExemptActor({
+        currentUserDetails,
+        currentUserRole,
+        currentUserRoles,
+      }),
+    [currentUserDetails, currentUserRole, currentUserRoles]
+  );
+
   // 1. Session Inactivity Auto-Logout Effect (Ref-driven: zero re-renders on mousemove/scroll)
   useEffect(() => {
-    if (!securitySettings.enable_inactivity_timeout) return;
+    if (isAutoLogoutExempt || !securitySettings.enable_inactivity_timeout) {
+      if (isIdleWarningOpenRef.current) {
+        setIsIdleWarningOpen(false);
+      }
+      return;
+    }
     if (!currentUserDetails || (currentUserRole as string) === 'guest') return;
 
     lastActivityRef.current = Date.now();
@@ -665,6 +744,7 @@ export const useAuthSecurityModule = ({
       clearInterval(interval);
     };
   }, [
+    isAutoLogoutExempt,
     currentUserDetails,
     currentUserRole,
     securitySettings.enable_inactivity_timeout,
@@ -677,7 +757,10 @@ export const useAuthSecurityModule = ({
 
   // 2. Concurrent Session Control Effect
   useEffect(() => {
-    if (!securitySettings.enable_concurrent_session_block) return;
+    if (isAutoLogoutExempt || !securitySettings.enable_concurrent_session_block) {
+      setIsConcurrentSessionModalOpen(false);
+      return;
+    }
     if (!currentUserDetails?.id || !currentSessionId) return;
 
     const userId = currentUserDetails.id;
@@ -718,15 +801,25 @@ export const useAuthSecurityModule = ({
       }
     };
 
+    const onSameTabRefresh = (e: Event) => {
+      const detail = (e as CustomEvent<{ uid?: string; sessionToken?: string }>)?.detail;
+      if (detail?.uid === userId && detail?.sessionToken && detail.sessionToken !== currentSessionId) {
+        setCurrentSessionId(detail.sessionToken);
+      }
+    };
+
     window.addEventListener('storage', onStorageChange);
+    window.addEventListener('cdhnms_session_token_refreshed', onSameTabRefresh);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('storage', onStorageChange);
+      window.removeEventListener('cdhnms_session_token_refreshed', onSameTabRefresh);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [
+    isAutoLogoutExempt,
     currentUserDetails?.id,
     currentSessionId,
     securitySettings.enable_concurrent_session_block,

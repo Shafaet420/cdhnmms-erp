@@ -12,6 +12,7 @@ import {
   resolveCallerStudentIds,
 } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 
 function sanitizeDiaryInput(raw: any, tenantId: string, existingId?: string) {
   const cleanStr = (v: unknown, maxLen: number) =>
@@ -67,6 +68,82 @@ export function registerSettingsDiaryRoutes(app: Express) {
           result: merged,
         };
       });
+      const diarySubject = savedEntry?.subject_name || savedEntry?.lesson_topic || 'নতুন পাঠ';
+      const diaryClass = savedEntry?.class_name ? ` (${savedEntry.class_name})` : '';
+      const diaryPreview = (savedEntry?.home_work || savedEntry?.class_work || savedEntry?.lesson_topic || '').slice(0, 110);
+      const diaryTitle = `নতুন দৈনিক ডায়েরি: ${diarySubject}${diaryClass}`;
+      const diaryMessage = diaryPreview
+        ? `${diaryPreview}${diaryPreview.length >= 110 ? '...' : ''}`
+        : `${savedEntry?.teacher_name || 'শিক্ষক'} আজকের ডায়েরি ও বাড়ির কাজ যুক্ত করেছেন।`;
+      const diaryMeta = {
+        date: savedEntry?.date,
+        class_id: savedEntry?.class_id || undefined,
+        class_name: savedEntry?.class_name || undefined,
+        section: savedEntry?.section || undefined,
+        method: 'Daily Diary',
+        action_view: 'student_portal',
+      };
+
+      const targetClassId = String(savedEntry?.class_id || '').trim().toLowerCase();
+      const targetClassName = String(savedEntry?.class_name || '').trim().toLowerCase();
+      const targetSection = String(savedEntry?.section || '').trim().toLowerCase();
+
+      if (targetClassId || targetClassName) {
+        try {
+          const allStudents = await getStudents(tenantId);
+          const matchedStudents = (allStudents || []).filter((s: any) => {
+            const payload = s?.metaPayload && typeof s.metaPayload === 'object' ? s.metaPayload : {};
+            const stStatus = String(s?.status || payload?.status || 'active').toLowerCase();
+            if (stStatus === 'inactive' || stStatus === 'left' || stStatus === 'deleted') return false;
+
+            const sClassId = String(s?.class_id || payload?.class_id || '').trim().toLowerCase();
+            const sClassName = String(s?.class_name || payload?.class_name || '').trim().toLowerCase();
+            const sSection = String(s?.section || payload?.section || '').trim().toLowerCase();
+
+            const classMatches =
+              (targetClassId && sClassId && sClassId === targetClassId) ||
+              (targetClassName && sClassName && sClassName === targetClassName);
+            if (!classMatches) return false;
+            if (targetSection && sSection && sSection !== targetSection) return false;
+            return true;
+          });
+
+          const notifiedIds = new Set<string>();
+          matchedStudents.forEach((std: any) => {
+            const payload = std?.metaPayload && typeof std.metaPayload === 'object' ? std.metaPayload : {};
+            const studentCode = String(std?.student_id || payload?.student_id || '').trim();
+            const internalId = String(std?.id || '').trim();
+            if (studentCode) notifiedIds.add(studentCode);
+            if (internalId) notifiedIds.add(internalId);
+          });
+
+          if (notifiedIds.size > 0) {
+            createServerPortalNotification(tenantId, {
+              institution_id: tenantId,
+              target_portal: 'student_guardian',
+              recipient_ids: Array.from(notifiedIds).slice(0, 500),
+              title: diaryTitle,
+              message: diaryMessage,
+              category: 'diary',
+              type: 'notice',
+              meta: diaryMeta,
+            });
+          }
+        } catch {
+          // Do not broadcast a class-specific diary to unrelated classes on lookup failure
+        }
+      } else {
+        createServerPortalNotification(tenantId, {
+          institution_id: tenantId,
+          target_portal: 'student_guardian',
+          title: diaryTitle,
+          message: diaryMessage,
+          category: 'diary',
+          type: 'notice',
+          meta: diaryMeta,
+        });
+      }
+
       res.status(201).json({
         success: true,
         data: {
@@ -325,6 +402,36 @@ export function registerSettingsDiaryRoutes(app: Express) {
               signed_by_guardians: filteredSigned,
             };
           });
+
+      if (!isStaffCaller) {
+        const matchedDiary = (updated.dailyDiaries || []).find((d: any) => d.id === diaryId);
+        const teacherIdTarget = matchedDiary?.teacher_id ? String(matchedDiary.teacher_id).trim() : undefined;
+        const subjectLabel = matchedDiary?.subject_name || matchedDiary?.lesson_topic || 'দৈনিক ডায়েরি';
+        const actorName = String(req.user?.name || studentKey || 'শিক্ষার্থী');
+        if (action === 'homework' && Boolean(is_completed)) {
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'teacher',
+            ...(teacherIdTarget ? { recipient_id: teacherIdTarget } : {}),
+            title: `ডায়েরি পড়া সম্পন্ন: ${subjectLabel}`,
+            message: `${actorName} (${studentKey}) "${subjectLabel}" বিষয়ের বাড়ির কাজ সম্পন্ন (✓) করেছেন।`,
+            category: 'diary',
+            type: 'system',
+            meta: { method: 'Diary Completion', action_view: 'teacher_portal' },
+          });
+        } else if (action === 'sign' || action === 'batch_sign') {
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'teacher',
+            ...(teacherIdTarget ? { recipient_id: teacherIdTarget } : {}),
+            title: `অভিভাবক ডায়েরি স্বাক্ষর (${subjectLabel})`,
+            message: `${actorName}-এর অভিভাবক দৈনিক ডায়েরি যাচাই ও স্বাক্ষর করেছেন।`,
+            category: 'diary',
+            type: 'system',
+            meta: { method: 'Guardian Sign', action_view: 'teacher_portal' },
+          });
+        }
+      }
 
       res.json({
         success: true,

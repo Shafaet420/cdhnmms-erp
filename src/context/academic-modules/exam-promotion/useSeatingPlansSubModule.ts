@@ -85,19 +85,23 @@ export function useSeatingPlansSubModule({
         }
         invalidateSettingsBundleCache(targetInstId);
       })
-      .catch((err) => console.warn('Seating plans sync fallback:', err));
+      .catch((err) => {
+        console.warn('Seating plans sync failed:', err);
+        setSeatingPlans(prevPlans);
+        safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(prevPlans));
+        showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় সিটিং প্ল্যান সংরক্ষিত হয়নি।', 'error');
+      });
   };
 
   const addSeatingPlan = (plan: ExamSeatingPlan) => {
     const targetInst = plan.institution_id || currentInstId || 'inst-001';
     if (!checkTenantAccess(targetInst, 'তৈরি')) return;
     const enriched = { ...plan, institution_id: targetInst };
-    setSeatingPlans((prev) => {
-      const next = [enriched, ...prev];
-      safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(next));
-      syncSeatingPlansToServer(next, prev, targetInst);
-      return next;
-    });
+    const prevPlans = seatingPlans;
+    const nextPlans = [enriched, ...prevPlans];
+    setSeatingPlans(nextPlans);
+    safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(nextPlans));
+    syncSeatingPlansToServer(nextPlans, prevPlans, targetInst);
     showToast(`রুম ${plan.room_no}-এর সিটিং প্ল্যান তৈরি হয়েছে।`, 'success');
   };
 
@@ -106,12 +110,11 @@ export function useSeatingPlansSubModule({
     if (!target) return;
     if (!checkTenantAccess(target.institution_id, 'মুছে ফেলা')) return;
     const targetInst = target.institution_id || currentInstId || 'inst-001';
-    setSeatingPlans((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(next));
-      syncSeatingPlansToServer(next, prev, targetInst);
-      return next;
-    });
+    const prevPlans = seatingPlans;
+    const nextPlans = prevPlans.filter((p) => p.id !== id);
+    setSeatingPlans(nextPlans);
+    safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(nextPlans));
+    syncSeatingPlansToServer(nextPlans, prevPlans, targetInst);
     showToast('সিটিং প্ল্যান মুছে ফেলা হয়েছে।', 'info');
   };
 
@@ -136,7 +139,7 @@ export function useSeatingPlansSubModule({
     const examObj = exams.find(
       (e) => e.id === examId && (e.institution_id || 'inst-001') === targetInst
     );
-    const examTitle = examObj?.title_bn || examObj?.title || `সাময়িক পরীক্ষা ${institution?.current_session || '২০২৬'}`;
+    const examTitle = examObj?.title_bn || examObj?.title || `সাময়িক পরীক্ষা ${institution?.current_session || new Date().getFullYear()}`;
 
     const parseRollNum = (val?: string) => {
       if (!val) return 0;
@@ -225,15 +228,14 @@ export function useSeatingPlansSubModule({
       }
     });
 
-    setSeatingPlans((prev) => {
-      const remaining = prev.filter(
-        (p) => !(p.exam_id === examId && (p.institution_id || 'inst-001') === targetInst)
-      );
-      const next = [...newPlans, ...remaining];
-      safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(next));
-      syncSeatingPlansToServer(next, prev, targetInst);
-      return next;
-    });
+    const prevPlans = seatingPlans;
+    const remaining = prevPlans.filter(
+      (p) => !(p.exam_id === examId && (p.institution_id || 'inst-001') === targetInst)
+    );
+    const nextPlans = [...newPlans, ...remaining];
+    setSeatingPlans(nextPlans);
+    safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(nextPlans));
+    syncSeatingPlansToServer(nextPlans, prevPlans, targetInst);
 
     const unallocatedCount = eligibleStudents.length - studentIndex;
     addAuditLog(

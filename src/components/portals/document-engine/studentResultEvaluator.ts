@@ -25,8 +25,9 @@ export function evaluateStudentExamResult(params: {
   examMarks: any[];
   resultSummary: any;
   sessionBn: string;
+  isMadrasa?: boolean;
 }): EvaluatedStudentResult {
-  const { student, activeExam, subjects, examMarks, resultSummary, sessionBn } = params;
+  const { student, activeExam, subjects, examMarks, resultSummary, isMadrasa = false } = params;
 
   const isDraftExam = Boolean(
     activeExam && activeExam.status !== 'Published' && !activeExam.approved_by_principal
@@ -58,7 +59,7 @@ export function evaluateStudentExamResult(params: {
       fullMarks: maxM,
       passMarks,
       isAbsent,
-      isMadrasa: false,
+      isMadrasa,
     });
 
     enteredSubjectCount += 1;
@@ -81,8 +82,8 @@ export function evaluateStudentExamResult(params: {
       grade: subEval.letter,
       gpa: subEval.gpa.toFixed(2),
       is_unpublished: false,
-      exam_date: activeExam?.start_date ? toBengaliDigits(activeExam.start_date) : `১২/১০/${sessionBn}`,
-      exam_time: 'সকাল ১০:০০ - ১:০০',
+      exam_date: activeExam?.start_date ? toBengaliDigits(activeExam.start_date) : 'নির্ধারিত নয়',
+      exam_time: 'নির্ধারিত নয়',
     };
   };
 
@@ -104,8 +105,8 @@ export function evaluateStudentExamResult(params: {
       grade: '-',
       gpa: '-',
       is_unpublished: true,
-      exam_date: activeExam?.start_date ? toBengaliDigits(activeExam.start_date) : `${toBengaliDigits(12 + idx)}/১০/${sessionBn}`,
-      exam_time: 'সকাল ১০:০০ - ১:০০',
+      exam_date: activeExam?.start_date ? toBengaliDigits(activeExam.start_date) : 'নির্ধারিত নয়',
+      exam_time: 'নির্ধারিত নয়',
     };
   });
 
@@ -127,7 +128,7 @@ export function evaluateStudentExamResult(params: {
           failCount: calcFailCount,
           absentSubjectCount: calcAbsentCount,
           totalSubjects: enteredSubjectCount,
-          isMadrasa: false,
+          isMadrasa,
         });
 
   const hasPublishedMarks = enteredSubjectCount > 0;

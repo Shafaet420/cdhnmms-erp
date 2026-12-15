@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 
 export const VicePrincipalDashboardView: React.FC = () => {
-  const { setCurrentView, showToast, institution, sendSMSNotification } = useERP();
+  const { setCurrentView, showToast, institution, dispatchServerSMSBatch } = useERP();
   const {
     students = [],
     routines = [],
@@ -48,34 +48,38 @@ export const VicePrincipalDashboardView: React.FC = () => {
       ? `${Math.round((todayPresentCount / todayAllAtt.length) * 100)}% উপস্থিত`
       : `${teachers.length} জন শিক্ষক`;
 
-  const handleSendAbsentAlertSMS = () => {
+  const handleSendAbsentAlertSMS = async () => {
     const absentRecords = attendanceRecords.filter(
       (r) => r.date === todayStr && r.person_type === 'student' && r.status === 'absent'
     );
-    let sentCount = 0;
-    absentRecords.forEach((rec) => {
-      const std = students.find((s) => s.id === rec.person_id || s.student_id === rec.person_id);
-      const mobile = std?.guardian_mobile || std?.mobile;
-      if (std && mobile && sendSMSNotification) {
-        sendSMSNotification(
-          mobile,
-          std.name_bn,
-          'Attendance',
-          `সম্মানিত অভিভাবক, আপনার সন্তান ${std.name_bn} (রোল: ${std.roll_no}) আজ (${todayStr}) ক্লাসে অনুপস্থিত। - ${institution?.name_bn || 'কর্তৃপক্ষ'}`
-        );
-        sentCount++;
-      }
-    });
     if (absentRecords.length === 0) {
       showToast('আজ কোনো অনুপস্থিত শিক্ষার্থীর রেকর্ড পাওয়া যায়নি।', 'info');
       return;
     }
-    showToast(
-      sentCount > 0
-        ? `📢 আজকের ${sentCount} জন অনুপস্থিত শিক্ষার্থীর অভিভাবকদের নিকট স্বয়ংক্রিয় এসএমএস প্রেরিত হয়েছে।`
-        : 'অনুপস্থিত শিক্ষার্থীদের অভিভাবকের বৈধ মোবাইল নম্বর পাওয়া যায়নি।',
-      sentCount > 0 ? 'success' : 'warning'
-    );
+    const batchItems: Array<{ to: string; recipient_name: string; template_type: string; message: string }> = [];
+    absentRecords.forEach((rec) => {
+      const std = students.find((s) => s.id === rec.person_id || s.student_id === rec.person_id);
+      const mobile = (std?.guardian_mobile || std?.mobile || '').trim();
+      if (std && mobile) {
+        batchItems.push({
+          to: mobile,
+          recipient_name: std.name_bn,
+          template_type: 'Attendance',
+          message: `সম্মানিত অভিভাবক, আপনার সন্তান ${std.name_bn} (রোল: ${std.roll_no}) আজ (${todayStr}) ক্লাসে অনুপস্থিত। - ${institution?.name_bn || 'কর্তৃপক্ষ'}`,
+        });
+      }
+    });
+    if (batchItems.length === 0) {
+      showToast('অনুপস্থিত শিক্ষার্থীদের অভিভাবকের বৈধ মোবাইল নম্বর পাওয়া যায়নি।', 'warning');
+      return;
+    }
+    const res = await dispatchServerSMSBatch({ items: batchItems });
+    if (res.success) {
+      showToast(
+        `📢 আজকের ${res.sent_count} জন অনুপস্থিত শিক্ষার্থীর অভিভাবকদের নিকট স্বয়ংক্রিয় এসএমএস প্রেরিত হয়েছে।`,
+        res.failed_count > 0 ? 'warning' : 'success'
+      );
+    }
   };
 
   return (

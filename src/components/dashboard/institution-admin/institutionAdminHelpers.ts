@@ -46,10 +46,14 @@ export function computeMonthlyFinanceSeries(
     { idx: 11, key: 'ডিসে', label: 'ডিসেম্বর', match: ['dec', 'ডিসে', '-12-'] },
   ];
 
+  const isCancelledOrRefunded = (inv: FeeInvoice) =>
+    inv.status === 'Cancelled' || inv.status === 'Refunded' || (inv.status as string) === 'Void';
+
   const computedAll = allMonths.map((m) => {
     const matchedPaid = invoices
       .filter(
         (inv) =>
+          !isCancelledOrRefunded(inv) &&
           (inv.paid_amount || 0) > 0 &&
           m.match.some(
             (k) =>
@@ -78,6 +82,7 @@ export function computeMonthlyFinanceSeries(
     const matchedDue = invoices
       .filter(
         (inv) =>
+          !isCancelledOrRefunded(inv) &&
           inv.status !== 'Paid' &&
           m.match.some((k) => (inv.month || '').toLowerCase().includes(k))
       )
@@ -149,12 +154,21 @@ export function computePendingDueTotal(invoices: FeeInvoice[]): {
   pendingDueInvoices: FeeInvoice[];
   totalDueAmount: number;
 } {
-  const pendingDueInvoices = invoices.filter((i) => i.status !== 'Paid' && (i.due_amount ?? i.total_amount ?? 0) > 0);
-  const totalDueAmount = pendingDueInvoices.reduce((sum, inv) => {
+  const computeDue = (inv: FeeInvoice) => {
     const waiver = Number((inv as any).waiver_discount ?? (inv as any).discount_amount ?? 0);
-    const due = inv.due_amount !== undefined ? inv.due_amount : Math.max(0, (inv.total_amount || 0) - waiver - (inv.paid_amount || 0));
-    return sum + due;
-  }, 0);
+    return inv.due_amount !== undefined
+      ? Math.max(0, Number(inv.due_amount) || 0)
+      : Math.max(0, (inv.total_amount || 0) - waiver - (inv.paid_amount || 0));
+  };
+  const pendingDueInvoices = invoices.filter(
+    (i) =>
+      i.status !== 'Paid' &&
+      i.status !== 'Cancelled' &&
+      i.status !== 'Refunded' &&
+      (i.status as string) !== 'Void' &&
+      computeDue(i) > 0
+  );
+  const totalDueAmount = pendingDueInvoices.reduce((sum, inv) => sum + computeDue(inv), 0);
   return { pendingDueInvoices, totalDueAmount };
 }
 

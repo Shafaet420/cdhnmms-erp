@@ -3,6 +3,9 @@ import crypto from 'crypto';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { extractTenantId, validateTenantAccess, resolveInstitutionStringId } from '../db/tenant.ts';
+import { extractClientIp } from './security.ts';
+import { evaluateTenantAccessPolicy } from '../server/tenantPolicyGuard.ts';
+import { isAutoLogoutExemptRoles } from '../utils/deletePermissions.ts';
 import {
   resolveServerSessionSecret,
   hashPasswordScrypt,
@@ -57,7 +60,8 @@ export function verifyPerformanceMediaSignature(
   return verifySignedMediaQuery(SERVER_SESSION_SECRET, tenantId, fileName, exp, sig);
 }
 
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (Admin/Principal/Staff)
+const PORTAL_EXEMPT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days (General Teacher / Student / Guardian)
 
 export interface ServerSessionRecord {
   sessionId: string;
@@ -606,13 +610,21 @@ export function validateSessionEligibility(params: {
   roles?: string[];
   institution_id?: string;
   knownRecordRole?: string | null;
+  knownRecordRoles?: string[];
   knownSecrets?: string[];
   knownAliases?: string[];
   password?: string;
   passwordHash?: string;
   authProof?: string;
   existingSessionToken?: string;
-}): { valid: boolean; status?: number; error?: string; cleanRole: string; cleanRoles: string[] } {
+}): {
+  valid: boolean;
+  status?: number;
+  error?: string;
+  cleanRole: string;
+  cleanRoles: string[];
+  isAutoLogoutExemptSession?: boolean;
+} {
   const cleanUid = String(params.uid || '').trim();
   const cleanRole = String(params.role || '').trim();
   const cleanInst = resolveInstitutionStringId(params.institution_id || 'inst-001');
@@ -803,6 +815,21 @@ export function validateSessionEligibility(params: {
     ? [cleanRole]
     : [authoritativeRole];
 
+  // Compute whether the account holds ONLY general teacher/student/guardian roles across all authoritative stores
+  const allAuthoritativeAccountRoles: string[] = [
+    authoritativeRole,
+    ...(Array.isArray(params.knownRecordRoles) ? params.knownRecordRoles : []),
+    ...(sysEntry?.role ? [sysEntry.role] : []),
+    ...(customUserEntry?.role ? [customUserEntry.role] : []),
+    ...(Array.isArray(customUserEntry?.roles) ? customUserEntry.roles : []),
+    cleanRole,
+    ...authoritativeRoles,
+  ];
+  const isAutoLogoutExemptSession =
+    !isProtectedRootAccountId(cleanUid) &&
+    !cleanUid.toLowerCase().startsWith('usr-admin-') &&
+    isAutoLogoutExemptRoles(allAuthoritativeAccountRoles);
+
   // Verify credentials or existing valid session token for the same user, role, and tenant
   const existingSession = verifyServerSessionToken(params.existingSessionToken);
   if (
@@ -811,7 +838,7 @@ export function validateSessionEligibility(params: {
     existingSession.role === cleanRole &&
     (existingSession.institution_id === cleanInst || existingSession.is_super_admin)
   ) {
-    return { valid: true, cleanRole, cleanRoles: authoritativeRoles };
+    return { valid: true, cleanRole, cleanRoles: authoritativeRoles, isAutoLogoutExemptSession };
   }
 
   const inputPass = String(params.password || '').trim();
@@ -928,7 +955,7 @@ export function validateSessionEligibility(params: {
     void savePersistedCustomPasswordsAsync(serverCustomPasswordMap);
   }
 
-  return { valid: true, cleanRole, cleanRoles: authoritativeRoles };
+  return { valid: true, cleanRole, cleanRoles: authoritativeRoles, isAutoLogoutExemptSession };
 }
 
 /**
@@ -941,6 +968,7 @@ export function issueServerSession(params: {
   role: string;
   roles?: string[];
   institution_id?: string;
+  allowExtendedPortalTtl?: boolean;
 }): { token: string; session: ServerSessionRecord } {
   const now = Date.now();
   const cleanUid = String(params.uid || 'user').trim();
@@ -948,6 +976,15 @@ export function issueServerSession(params: {
   const cleanRoles = Array.isArray(params.roles) && params.roles.length > 0 ? params.roles : [cleanRole];
   const isSuper = cleanRole === 'super_admin' || cleanRoles.includes('super_admin');
   const cleanInstId = resolveInstitutionStringId(params.institution_id || 'inst-001');
+  const isExemptPortalSession =
+    params.allowExtendedPortalTtl !== false &&
+    !isSuper &&
+    !isProtectedRootAccountId(cleanUid) &&
+    !cleanUid.toLowerCase().startsWith('usr-admin-') &&
+    isAutoLogoutExemptRoles([cleanRole, ...cleanRoles]);
+  const sessionTtlMs = isExemptPortalSession
+    ? PORTAL_EXEMPT_SESSION_TTL_MS
+    : SESSION_TTL_MS;
 
   const sessionId = `sess-${cleanUid}-${now}-${crypto.randomBytes(6).toString('hex')}`;
   const session: ServerSessionRecord = {
@@ -959,7 +996,7 @@ export function issueServerSession(params: {
     institution_id: cleanInstId,
     is_super_admin: isSuper,
     issuedAt: now,
-    expiresAt: now + SESSION_TTL_MS,
+    expiresAt: now + sessionTtlMs,
   };
 
   if (serverSessionMap.size >= MAX_ACTIVE_SESSIONS) {
@@ -1327,6 +1364,22 @@ export const verifyTenantGuard = async (
       if (req.body.institutionId !== undefined) {
         req.body.institutionId = pinnedInstId;
       }
+    }
+  }
+
+  // Enforce live institution suspension, maintenance mode, and IP whitelist for non-super-admins
+  if (!isSuper) {
+    const effectiveTenantId = resolveInstitutionStringId(
+      req.user?.institution_id || targetTenantId || 'inst-001'
+    );
+    const clientIp = extractClientIp(req);
+    const policy = await evaluateTenantAccessPolicy(effectiveTenantId, clientIp, false);
+    if (!policy.allowed) {
+      return res.status(policy.status || 403).json({
+        success: false,
+        code: policy.code,
+        error: policy.error || 'Forbidden: Institution access policy blocked this request',
+      });
     }
   }
 

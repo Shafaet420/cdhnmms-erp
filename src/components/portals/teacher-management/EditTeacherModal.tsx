@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Teacher } from '../../../types';
 import { Edit3, X } from 'lucide-react';
-import { normalizeBdMobile, isValidBdMobile } from '../../../utils/numberValidation';
+import {
+  normalizeBdMobile,
+  isValidBdMobile,
+  isValidNid,
+  normalizeDigitsOnly,
+} from '../../../utils/numberValidation';
+import { ProfilePhotoUploader } from '../../common/ProfilePhotoUploader';
 
 interface EditTeacherModalProps {
   teacher: Teacher;
@@ -35,6 +41,7 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
     blood_group: teacher.blood_group || 'A+',
     nid: teacher.nid || '',
     address: teacher.address || '',
+    photo_url: teacher.photo_url || '',
     assigned_classes: teacher.assigned_classes || [],
     assigned_subjects: teacher.assigned_subjects || [],
     status: (teacher.status || 'active') as Teacher['status'],
@@ -56,6 +63,7 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
       blood_group: teacher.blood_group || 'A+',
       nid: teacher.nid || '',
       address: teacher.address || '',
+      photo_url: teacher.photo_url || '',
       assigned_classes: teacher.assigned_classes || [],
       assigned_subjects: teacher.assigned_subjects || [],
       status: teacher.status || 'active',
@@ -76,6 +84,12 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
       return;
     }
 
+    const cleanedNid = normalizeDigitsOnly(editFormData.nid);
+    if (canEditSensitiveHr && cleanedNid && !isValidNid(cleanedNid)) {
+      showToast('জাতীয় পরিচয়পত্র (NID) ১০, ১৩ অথবা ১৭ ডিজিটের হতে হবে।', 'warning');
+      return;
+    }
+
     const salaryNum = Number(editFormData.salary_amount);
     const expNum = Number(editFormData.experience_years);
     if (!Number.isFinite(salaryNum) || salaryNum < 0 || !Number.isFinite(expNum) || expNum < 0) {
@@ -92,24 +106,29 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
       department: editFormData.department.trim(),
       qualification: editFormData.qualification.trim(),
       experience_years: expNum,
-      ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: editFormData.nid } : {}),
+      ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
       joining_date: editFormData.joining_date,
       mobile: normalizedMobile,
       email: editFormData.email.trim(),
+      gender: editFormData.gender,
+      blood_group: editFormData.blood_group,
+      address: editFormData.address.trim(),
+      photo_url: editFormData.photo_url.trim(),
       status: editFormData.status,
     });
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-      <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in overflow-y-auto">
+      <div className="w-full max-w-xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-6">
         <div className="p-4 bg-slate-100 dark:bg-slate-800 flex items-center justify-between border-b border-slate-200 dark:border-slate-700">
           <h3 className="font-bold text-sm sm:text-base flex items-center gap-2 text-slate-900 dark:text-white">
             <Edit3 className="w-4 h-4 text-emerald-600" />
             <span>শিক্ষকের প্রোফাইল ও তথ্য সম্পাদনা</span>
           </h3>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
           >
@@ -117,7 +136,16 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-xs">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-xs max-h-[78vh] overflow-y-auto">
+          <ProfilePhotoUploader
+            photoUrl={editFormData.photo_url}
+            gender={editFormData.gender}
+            name={editFormData.name_bn || teacher.name_bn}
+            onChange={(nextUrl) => setEditFormData((prev) => ({ ...prev, photo_url: nextUrl }))}
+            showToast={showToast}
+            compact
+          />
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">শিক্ষকের নাম (বাংলায়) *</label>
@@ -178,6 +206,38 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
                 className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
               />
             </div>
+            <div>
+              <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">ইমেইল</label>
+              <input
+                type="email"
+                value={editFormData.email}
+                onChange={(e) => setEditFormData({ ...editFormData, email: e.target.value })}
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">লিঙ্গ (Gender)</label>
+              <select
+                value={editFormData.gender}
+                onChange={(e) => setEditFormData({ ...editFormData, gender: e.target.value as 'Male' | 'Female' })}
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                <option value="Male">পুরুষ (Male)</option>
+                <option value="Female">মহিলা (Female)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">রক্তের গ্রুপ</label>
+              <select
+                value={editFormData.blood_group}
+                onChange={(e) => setEditFormData({ ...editFormData, blood_group: e.target.value })}
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((bg) => (
+                  <option key={bg} value={bg}>{bg}</option>
+                ))}
+              </select>
+            </div>
             {canEditSensitiveHr && (
               <div>
                 <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">মাসিক বেতন (টাকা)</label>
@@ -187,6 +247,18 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
                   value={editFormData.salary_amount}
                   onChange={(e) => setEditFormData({ ...editFormData, salary_amount: Math.max(0, Number(e.target.value) || 0) })}
                   className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
+            )}
+            {canEditSensitiveHr && (
+              <div>
+                <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">জাতীয় পরিচয়পত্র (NID)</label>
+                <input
+                  type="text"
+                  value={editFormData.nid}
+                  onChange={(e) => setEditFormData({ ...editFormData, nid: e.target.value })}
+                  placeholder="১০ / ১৩ / ১৭ ডিজিট"
+                  className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
                 />
               </div>
             )}
@@ -221,6 +293,16 @@ export const EditTeacherModal: React.FC<EditTeacherModalProps> = ({
                 <option value="inactive">নিষ্ক্রিয় (Inactive)</option>
                 <option value="resigned">অব্যাহতিপ্রাপ্ত (Resigned)</option>
               </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">বর্তমান ঠিকানা</label>
+              <input
+                type="text"
+                value={editFormData.address}
+                onChange={(e) => setEditFormData({ ...editFormData, address: e.target.value })}
+                placeholder="গ্রাম/মহল্লা, উপজেলা, জেলা"
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
             </div>
           </div>
 

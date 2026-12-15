@@ -3,6 +3,9 @@ import {
   verifyTenantGuard,
   requireRoles,
   verifyServerSessionToken,
+  registerServerCustomUser,
+  setServerUserPasswordHash,
+  isProtectedRootAccountId,
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { extractSessionCookie } from '../../middleware/authCrypto.ts';
@@ -20,6 +23,7 @@ import {
 import { getTrustedRequestHost, stripWwwPrefix, validateSubdomainSlug } from '../domainService.ts';
 import { ADMIN_INSTITUTION_ROLES, isSafeMediaUrl } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
+import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 
 function sessionHasAdminDomainVisibility(session: any): boolean {
   if (!session) return false;
@@ -263,6 +267,8 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
         'theme_color_primary',
         'secondary_color',
         'accent_color',
+        'id_card_template',
+        'id_card_use_brand_colors',
         'current_session',
         'hijri_session',
         'semester_mode',
@@ -383,6 +389,93 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
           continue;
         }
 
+        if (key === 'id_card_template') {
+          const validTemplates = new Set([
+            'emerald_arch',
+            'golden_crescent',
+            'sunset_coral',
+            'sapphire_sky',
+            'aurora_landscape',
+            'solar_ribbon',
+          ]);
+          const tpl = typeof value === 'string' ? value.trim() : '';
+          if (!validTemplates.has(tpl)) {
+            return res.status(400).json({
+              success: false,
+              error: 'অবৈধ আইডি কার্ড টেম্পলেট নির্বাচন করা হয়েছে।',
+            });
+          }
+          sanitizedPayload[key] = tpl;
+          continue;
+        }
+
+        if (key === 'id_card_use_brand_colors') {
+          sanitizedPayload[key] = Boolean(value);
+          continue;
+        }
+
+        if (key === 'status') {
+          const st = String(value || '').trim().toLowerCase();
+          if (st !== 'active' && st !== 'suspended') {
+            return res.status(400).json({
+              success: false,
+              error: 'অবৈধ স্ট্যাটাস। কেবল active অথবা suspended অনুমোদিত।',
+            });
+          }
+          if (st === 'suspended') {
+            const allInsts = await getInstitutions();
+            const otherActiveCount = allInsts.filter(
+              (i) =>
+                resolveInstitutionStringId(i.id) !== targetInstId &&
+                String(i.status || 'active').toLowerCase() === 'active'
+            ).length;
+            if (otherActiveCount === 0) {
+              return res.status(400).json({
+                success: false,
+                error: 'সিস্টেমের সর্বশেষ সক্রিয় প্রতিষ্ঠানটি স্থগিত (Suspend) করা যাবে না।',
+              });
+            }
+          }
+          sanitizedPayload.status = st;
+          continue;
+        }
+
+        if (key === 'subscription_plan') {
+          const plan = String(value || '').trim().slice(0, 48);
+          if (!plan) continue;
+          sanitizedPayload.subscription_plan = plan;
+          continue;
+        }
+
+        if (key === 'subscription_status') {
+          const subStatus = String(value || '').trim().toLowerCase();
+          if (!['active', 'trial', 'expired', 'suspended'].includes(subStatus)) {
+            return res.status(400).json({
+              success: false,
+              error: 'অবৈধ সাবস্ক্রিপশন স্ট্যাটাস।',
+            });
+          }
+          sanitizedPayload.subscription_status = subStatus;
+          continue;
+        }
+
+        if (key === 'ai_quota_limit' || key === 'sms_balance') {
+          const num = Number(value);
+          if (!Number.isFinite(num) || num < 0 || num > 10_000_000) {
+            return res.status(400).json({
+              success: false,
+              error: `অবৈধ সংখ্যাসূচক মান (${key})।`,
+            });
+          }
+          sanitizedPayload[key] = Math.round(num);
+          continue;
+        }
+
+        if (key === 'is_verified') {
+          sanitizedPayload.is_verified = Boolean(value);
+          continue;
+        }
+
         if (typeof value === 'string') {
           const maxLen = maxLengths[key] ?? 240;
           sanitizedPayload[key] = value.trim().slice(0, maxLen);
@@ -396,13 +489,30 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       }
 
       const updated = await updateInstitutionDb(targetInstId, sanitizedPayload);
+
+      const changedFields = Object.keys(sanitizedPayload).filter((k) => k !== 'id');
+      if (changedFields.length > 0) {
+        const isSuspendAction = sanitizedPayload.status === 'suspended';
+        await appendServerAuditLog(req, {
+          institution_id: targetInstId,
+          action_type: 'UPDATE',
+          module: 'Institution Governance',
+          target_id: targetInstId,
+          severity: isSuspendAction ? 'high' : 'medium',
+          compliance_tag: isSuspendAction ? 'INSTITUTION_SUSPENDED' : 'INSTITUTION_UPDATED',
+          details: `প্রতিষ্ঠান (${updated?.name_bn || targetInstId}) হালনাগাদ: ${changedFields.join(', ')}${
+            sanitizedPayload.status ? ` (স্ট্যাটাস: ${sanitizedPayload.status})` : ''
+          }`,
+        });
+      }
+
       res.json({ success: true, data: sanitizeInstitutionForApi(updated, true) });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });
     }
   });
 
-  app.post('/api/institutions', verifyTenantGuard, requireRoles(['super_admin']), async (req, res) => {
+  app.post('/api/institutions', verifyTenantGuard, requireRoles(['super_admin']), async (req: AuthRequest, res) => {
     try {
       const raw = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
       const nameBn = typeof raw.name_bn === 'string' ? raw.name_bn.trim().slice(0, 200) : '';
@@ -413,19 +523,154 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       if (raw.logo_url !== undefined && raw.logo_url !== '' && !isSafeMediaUrl(raw.logo_url, true)) {
         return res.status(400).json({ success: false, error: 'অবৈধ লোগো URL।' });
       }
+      if (raw.signature_url !== undefined && raw.signature_url !== '' && !isSafeMediaUrl(raw.signature_url, true)) {
+        return res.status(400).json({ success: false, error: 'অবৈধ স্বাক্ষর URL।' });
+      }
+      if (raw.seal_url !== undefined && raw.seal_url !== '' && !isSafeMediaUrl(raw.seal_url, true)) {
+        return res.status(400).json({ success: false, error: 'অবৈধ সিল URL।' });
+      }
       if (raw.theme_color !== undefined && raw.theme_color !== '' && !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(raw.theme_color).trim())) {
         return res.status(400).json({ success: false, error: 'অবৈধ থিম কালার কোড।' });
       }
-      const payload = { ...raw };
-      delete payload._tenant_settings_sync;
-      delete payload._website_config_sync;
 
-      if (payload.subdomain && String(payload.subdomain).trim()) {
-        const subCheck = validateSubdomainSlug(String(payload.subdomain));
+      // Validate optional initial institution_admin credentials before creating the institution
+      let pendingInitialAdmin: {
+        username: string;
+        password: string;
+        name: string;
+        email?: string;
+        mobile?: string;
+      } | null = null;
+
+      if (raw.initial_admin && typeof raw.initial_admin === 'object' && !Array.isArray(raw.initial_admin)) {
+        const adminUsername = String(raw.initial_admin.username || '').trim();
+        const adminPassword = String(raw.initial_admin.password || '').trim();
+        if (adminUsername || adminPassword) {
+          if (!/^[a-zA-Z0-9._@-]{3,40}$/.test(adminUsername)) {
+            return res.status(400).json({
+              success: false,
+              error: 'অ্যাডমিন ইউজারনেম ৩ থেকে ৪০ অক্ষরের ইংরেজি অক্ষর, সংখ্যা বা . _ @ - হতে হবে।',
+            });
+          }
+          if (isProtectedRootAccountId(adminUsername)) {
+            return res.status(400).json({
+              success: false,
+              error: 'এই ইউজারনেমটি সিস্টেমের জন্য সংরক্ষিত; অনুগ্রহ করে অন্য ইউজারনেম দিন।',
+            });
+          }
+          if (adminPassword.length < 6 || adminPassword.length > 128) {
+            return res.status(400).json({
+              success: false,
+              error: 'অ্যাডমিন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+            });
+          }
+          pendingInitialAdmin = {
+            username: adminUsername,
+            password: adminPassword,
+            name: String(raw.initial_admin.name || raw.principal_name || 'প্রতিষ্ঠান অ্যাডমিন').trim().slice(0, 120),
+            email: typeof raw.initial_admin.email === 'string' && raw.initial_admin.email.trim()
+              ? raw.initial_admin.email.trim().slice(0, 120)
+              : undefined,
+            mobile: typeof raw.initial_admin.mobile === 'string' && raw.initial_admin.mobile.trim()
+              ? raw.initial_admin.mobile.trim().slice(0, 40)
+              : undefined,
+          };
+        }
+      }
+
+      // Explicit field allowlist to prevent mass-assignment
+      const createAllowedStringKeys: Array<[string, number]> = [
+        ['name_ar', 200],
+        ['code', 40],
+        ['category', 60],
+        ['institution_type', 60],
+        ['type', 60],
+        ['established_year', 16],
+        ['address_bn', 500],
+        ['address_en', 500],
+        ['address', 500],
+        ['phone', 40],
+        ['email', 120],
+        ['principal_name', 120],
+        ['principal_designation', 120],
+        ['principal_speech', 1500],
+        ['eiin_or_reg_no', 60],
+        ['eiin', 60],
+        ['logo_url', 210_000],
+        ['signature_url', 210_000],
+        ['seal_url', 210_000],
+        ['primary_brand_color', 16],
+        ['theme_color', 16],
+        ['theme_color_primary', 16],
+        ['secondary_color', 16],
+        ['accent_color', 16],
+        ['current_session', 40],
+        ['hijri_session', 40],
+        ['motto', 300],
+        ['motto_bn', 300],
+        ['footer_text', 500],
+        ['subscription_plan', 48],
+      ];
+
+      const existing = await getInstitutions();
+
+      const payload: Record<string, any> = {
+        name_bn: nameBn || nameEn,
+        name_en: nameEn || nameBn,
+        status: raw.status === 'suspended' ? 'suspended' : 'active',
+        is_verified: Boolean(raw.is_verified),
+      };
+
+      // Preserve client-proposed ID only if safe format AND guaranteed not to collide with an existing institution
+      const requestedId = typeof raw.id === 'string' ? raw.id.trim() : '';
+      if (
+        /^inst-[a-zA-Z0-9_-]{3,32}$/.test(requestedId) &&
+        !existing.some((i) => String(i.id || '').toLowerCase() === requestedId.toLowerCase())
+      ) {
+        payload.id = requestedId;
+      }
+
+      for (const [field, maxLen] of createAllowedStringKeys) {
+        if (typeof raw[field] === 'string' && raw[field].trim()) {
+          payload[field] = raw[field].trim().slice(0, maxLen);
+        }
+      }
+
+      if (typeof raw.website === 'string' && raw.website.trim()) {
+        const site = raw.website.trim();
+        if (!/[\x00-\x1f\x7f\s]/.test(site) && !/^(javascript|vbscript|data):/i.test(site)) {
+          payload.website = site.slice(0, 260);
+        }
+      }
+      if (raw.semester_mode === '2-semester' || raw.semester_mode === '3-semester' || raw.semester_mode === '4-semester') {
+        payload.semester_mode = raw.semester_mode;
+      }
+      const validIdTemplates = new Set([
+        'emerald_arch',
+        'golden_crescent',
+        'sunset_coral',
+        'sapphire_sky',
+        'aurora_landscape',
+        'solar_ribbon',
+      ]);
+      const requestedIdTpl = typeof raw.id_card_template === 'string' ? raw.id_card_template.trim() : '';
+      payload.id_card_template = validIdTemplates.has(requestedIdTpl) ? requestedIdTpl : 'emerald_arch';
+      payload.id_card_use_brand_colors = Boolean(raw.id_card_use_brand_colors);
+      if (raw.ai_quota_limit !== undefined && Number.isFinite(Number(raw.ai_quota_limit))) {
+        payload.ai_quota_limit = Math.max(0, Math.min(10_000_000, Math.round(Number(raw.ai_quota_limit))));
+      }
+      if (raw.sms_balance !== undefined && Number.isFinite(Number(raw.sms_balance))) {
+        payload.sms_balance = Math.max(0, Math.min(10_000_000, Math.round(Number(raw.sms_balance))));
+      }
+      if (typeof raw.subscription_status === 'string' && ['active', 'trial', 'expired', 'suspended'].includes(raw.subscription_status)) {
+        payload.subscription_status = raw.subscription_status;
+      }
+
+      if (raw.subdomain && String(raw.subdomain).trim()) {
+        const subCheck = validateSubdomainSlug(String(raw.subdomain));
         if (!subCheck.ok) {
           return res.status(400).json({ success: false, error: subCheck.error });
         }
-        const existing = await getInstitutions();
         if (existing.some((i) => String(i.subdomain || '').toLowerCase() === subCheck.slug)) {
           return res.status(409).json({
             success: false,
@@ -436,7 +681,67 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       }
 
       const created = await createInstitutionDb(payload);
-      res.json({ success: true, data: sanitizeInstitutionForApi(created, true) });
+
+      let provisionedAdmin: {
+        id: string;
+        username: string;
+        name: string;
+        email?: string;
+        mobile?: string;
+        role: 'institution_admin';
+        roles: ['institution_admin'];
+        institution_id: string;
+        created_at: string;
+      } | null = null;
+
+      if (pendingInitialAdmin && created?.id) {
+        const adminId = `usr-admin-${created.id}-${Date.now().toString(36)}`;
+        const effectiveEmail = pendingInitialAdmin.email || payload.email;
+        const effectiveMobile = pendingInitialAdmin.mobile || payload.phone;
+
+        registerServerCustomUser({
+          id: adminId,
+          username: pendingInitialAdmin.username,
+          email: effectiveEmail,
+          mobile: effectiveMobile,
+          role: 'institution_admin',
+          roles: ['institution_admin'],
+          institution_id: created.id,
+        });
+        setServerUserPasswordHash(adminId, pendingInitialAdmin.password, created.id, [
+          pendingInitialAdmin.username,
+          effectiveEmail,
+          effectiveMobile,
+        ]);
+
+        provisionedAdmin = {
+          id: adminId,
+          username: pendingInitialAdmin.username,
+          name: pendingInitialAdmin.name,
+          email: effectiveEmail,
+          mobile: effectiveMobile,
+          role: 'institution_admin',
+          roles: ['institution_admin'],
+          institution_id: created.id,
+          created_at: new Date().toISOString(),
+        };
+      }
+
+      await appendServerAuditLog(req, {
+        institution_id: created?.id || 'inst-001',
+        action_type: 'CREATE',
+        module: 'Institution Governance',
+        target_id: String(created?.id || ''),
+        severity: 'high',
+        compliance_tag: 'INSTITUTION_CREATED',
+        details: `নতুন প্রতিষ্ঠান তৈরি করা হয়েছে: ${created?.name_bn || payload.name_bn} (ID: ${created?.id}, Subdomain: ${created?.subdomain || 'N/A'}${provisionedAdmin ? `, Initial Admin: ${provisionedAdmin.username}` : ''})`,
+      });
+
+      res.json({
+        success: true,
+        data: sanitizeInstitutionForApi(created, true),
+        ...(provisionedAdmin ? { provisioned_admin: provisionedAdmin } : {}),
+      });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });
     }

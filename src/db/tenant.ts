@@ -30,7 +30,7 @@ const SAFE_TENANT_CODE_REGEX = /^inst-[a-zA-Z0-9_-]{1,32}$/;
 let lastDbTenantSyncAt = 0;
 const DB_TENANT_SYNC_COOLDOWN_MS = 60_000;
 
-function registerDynamicTenantCode(strKey: string, explicitNumId?: number): number {
+export function registerDynamicTenantCode(strKey: string, explicitNumId?: number): number {
   if (INST_ID_MAP[strKey]) {
     return INST_ID_MAP[strKey];
   }

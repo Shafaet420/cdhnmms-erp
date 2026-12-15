@@ -16,6 +16,8 @@ export const OfficialPayslipModal: React.FC<OfficialPayslipModalProps> = ({
   isMadrasa,
   onClose,
 }) => {
+  const isPaid = record.status === 'Paid';
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white dark:bg-slate-800 rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-6">
@@ -66,8 +68,15 @@ export const OfficialPayslipModal: React.FC<OfficialPayslipModalProps> = ({
               {institution.address_bn || institution.address} | ইআইআইএন/রেজি: {institution.eiin_or_reg_no || institution.eiin || institution.code || 'প্রযোজ্য নয়'}
             </p>
             <div className="inline-block mt-2 px-4 py-1 rounded-full bg-emerald-800 text-white text-xs font-bold tracking-wider uppercase">
-              মাসিক বেতন বিবরণী ও পে-স্লিপ (SALARY PAYSLIP)
+              {isPaid
+                ? 'মাসিক বেতন বিবরণী ও পে-স্লিপ (SALARY PAYSLIP)'
+                : 'খসড়া বেতন বিবরণী — অপরিশোধিত (DRAFT PAYSLIP)'}
             </div>
+            {!isPaid && (
+              <div className="mt-2 px-3 py-1.5 bg-amber-50 border border-amber-400 text-amber-900 text-[11px] font-bold rounded-lg">
+                অপেক্ষমাণ / খসড়া কপি (UNPAID DRAFT) — বেতন এখনো পরিশোধ করা হয়নি।
+              </div>
+            )}
           </div>
 
           {/* Employee Meta Details */}
@@ -99,16 +108,16 @@ export const OfficialPayslipModal: React.FC<OfficialPayslipModalProps> = ({
               </p>
               <p>
                 <span className="text-slate-500 font-semibold">পরিশোধের মাধ্যম:</span>{' '}
-                <strong>{record.payment_method}</strong>
+                <strong>{isPaid ? (record.payment_method || 'ক্যাশ') : 'অপেক্ষমাণ'}</strong>
               </p>
               <p>
                 <span className="text-slate-500 font-semibold">তারিখ:</span>{' '}
-                <span>{record.payment_date}</span>
+                <span>{isPaid ? (record.payment_date || '—') : 'অপরিশোধিত'}</span>
               </p>
               <p>
                 <span className="text-slate-500 font-semibold">স্ট্যাটাস:</span>{' '}
-                <span className={`font-bold ${record.status === 'Paid' ? 'text-emerald-700' : 'text-amber-600'}`}>
-                  {record.status === 'Paid' ? '✓ পরিশোধিত' : '⏳ অপেক্ষমাণ'}
+                <span className={`font-bold ${isPaid ? 'text-emerald-700' : 'text-amber-600'}`}>
+                  {isPaid ? '✓ পরিশোধিত' : '⏳ অপেক্ষমাণ'}
                 </span>
               </p>
               {record.voucher_no && (

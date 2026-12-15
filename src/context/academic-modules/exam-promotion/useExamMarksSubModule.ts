@@ -32,19 +32,21 @@ export function useExamMarksSubModule({
     if (!Array.isArray(newMarksList) || newMarksList.length === 0) {
       return { success: false, synced: false, count: 0, error: 'সংরক্ষণের জন্য কোনো পরিবর্তিত নম্বর পাওয়া যায়নি।' };
     }
-    const firstExamId = newMarksList[0]?.exam_id;
     const targetInstId = newMarksList[0]?.institution_id || currentInstId || 'inst-001';
-    if (!checkTenantAccess(targetInstId, 'নম্বর সংরক্ষণ')) {
-      return { success: false, synced: false, count: 0, error: 'অনুমতি নেই।' };
-    }
-    const targetExam = exams.find(
-      (e) => e.id === firstExamId && (e.institution_id || 'inst-001') === targetInstId
-    );
-    if (targetExam?.status === 'Marks Locked' || targetExam?.status === 'Published') {
-      if (!options?.silentToast) {
-        showToast('এই পরীক্ষার ফলাফল লকড বা প্রকাশিত আছে। নম্বর পরিবর্তনের আগে আনলক করুন।', 'warning');
+    for (const item of newMarksList) {
+      const itemInstId = item?.institution_id || targetInstId;
+      if (!checkTenantAccess(itemInstId, 'নম্বর সংরক্ষণ')) {
+        return { success: false, synced: false, count: 0, error: 'অনুমতি নেই।' };
       }
-      return { success: false, synced: false, count: 0, error: 'পরীক্ষাটি লকড বা প্রকাশিত আছে।' };
+      const itemExam = exams.find(
+        (e) => e.id === item?.exam_id && (e.institution_id || 'inst-001') === itemInstId
+      );
+      if (itemExam?.status === 'Marks Locked' || itemExam?.status === 'Published') {
+        if (!options?.silentToast) {
+          showToast('এই পরীক্ষার ফলাফল লকড বা প্রকাশিত আছে। নম্বর পরিবর্তনের আগে আনলক করুন।', 'warning');
+        }
+        return { success: false, synced: false, count: 0, error: 'পরীক্ষাটি লকড বা প্রকাশিত আছে।' };
+      }
     }
 
     const processed = newMarksList.map((item) => ({
@@ -117,8 +119,8 @@ export function useExamMarksSubModule({
             ? 'নম্বর সংরক্ষণের অনুমতি নেই বা সেশন মেয়াদোত্তীর্ণ হয়েছে।'
             : 'সার্ভারে নম্বর সংরক্ষণ ব্যর্থ হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
 
-        // Rollback optimistic local state on 4xx validation/permission rejection
-        if (res.status >= 400 && res.status < 500 && previousSnapshot) {
+        // Rollback optimistic local state on any server error (4xx or 5xx)
+        if (previousSnapshot) {
           const rollback = previousSnapshot;
           setExamMarks(rollback);
           safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(rollback));
@@ -166,11 +168,16 @@ export function useExamMarksSubModule({
       return { success: true, synced: true, count: processed.length };
     } catch (err: any) {
       console.warn('Exam marks API sync failed:', err);
-      const errMsg = 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে। নম্বরগুলো লোকাল ক্যাশে আছে—নেটওয়ার্ক ঠিক হলে আবার সেভ করুন।';
-      if (!options?.silentToast) {
-        showToast(errMsg, 'warning');
+      if (previousSnapshot) {
+        const rollback = previousSnapshot;
+        setExamMarks(rollback);
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(rollback));
       }
-      return { success: false, synced: false, count: processed.length, error: errMsg };
+      const errMsg = 'সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় নম্বর সংরক্ষিত হয়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।';
+      if (!options?.silentToast) {
+        showToast(errMsg, 'error');
+      }
+      return { success: false, synced: false, count: 0, error: errMsg };
     }
   };
 
@@ -210,19 +217,28 @@ export function useExamMarksSubModule({
       );
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        if (res.status >= 400 && res.status < 500) {
-          setExamMarks(prevSnapshot);
-          safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevSnapshot));
-        }
-        showToast(errJson?.error || 'নম্বরপত্র হালনাগাদের অনুমতি নেই বা তথ্য সঠিক নয়।', 'error');
+        setExamMarks(prevSnapshot);
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevSnapshot));
+        showToast(errJson?.error || 'নম্বরপত্র হালনাগাদ করা যায়নি।', 'error');
         return false;
+      }
+      const okJson = await res.json().catch(() => null);
+      if (Array.isArray(okJson?.data) && okJson.data.length > 0) {
+        const srv = okJson.data[0];
+        setExamMarks((prev) => {
+          const updated = prev.map((m) => (m.id === record.id ? { ...m, ...srv } : m));
+          safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(updated));
+          return updated;
+        });
       }
       invalidateSettingsBundleCache(targetInst);
       showToast('নম্বরপত্র সফলভাবে হালনাগাদ করা হয়েছে।', 'success');
       return true;
     } catch (err) {
-      console.warn('Marksheet update sync fallback:', err);
-      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।', 'warning');
+      console.warn('Marksheet update sync failed:', err);
+      setExamMarks(prevSnapshot);
+      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevSnapshot));
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরিবর্তন রোলব্যাক করা হয়েছে।', 'error');
       return false;
     }
   };

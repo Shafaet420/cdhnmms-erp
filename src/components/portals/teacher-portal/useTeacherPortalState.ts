@@ -22,7 +22,7 @@ export function useTeacherPortalState() {
     setTeacherPortalTab,
     setCurrentView,
   } = useERP();
-  const { teachers, attendanceRecords, classes, routines = [] } = useAcademic();
+  const { teachers, updateTeacher, attendanceRecords, classes, routines = [] } = useAcademic();
   const { payrollRecords = [] } = useFinance();
 
   const activeInstId = institution?.id || 'inst-001';
@@ -117,6 +117,11 @@ export function useTeacherPortalState() {
     (a) => String(a.status || '').toLowerCase() === 'leave'
   ).length;
 
+  const handleUpdateTeacherPhoto = (nextPhotoUrl: string) => {
+    if (!teacher) return;
+    updateTeacher(teacher.id, { photo_url: nextPhotoUrl.trim() });
+  };
+
   return {
     institution,
     isMadrasa,
@@ -143,5 +148,6 @@ export function useTeacherPortalState() {
     absentCount,
     lateCount,
     leaveCount,
+    handleUpdateTeacherPhoto,
   };
 }

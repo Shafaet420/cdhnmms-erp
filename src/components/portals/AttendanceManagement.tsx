@@ -38,7 +38,7 @@ import { AttendanceDailyMarkingTab } from './attendance-management/AttendanceDai
 
 export const AttendanceManagement: React.FC = () => {
   const {
-    sendSMSNotification,
+    dispatchServerSMSBatch,
     showToast,
     playBiometricBeep,
     portalNotifications,
@@ -412,7 +412,7 @@ export const AttendanceManagement: React.FC = () => {
       'islamic_academy',
     ].includes(institution.category);
 
-  const handleSendAbsentSMS = () => {
+  const handleSendAbsentSMS = async () => {
     if (!canWriteCurrentTab) {
       showToast('অনুপস্থিতি SMS পাঠানোর অনুমতি আপনার নেই।', 'error');
       return;
@@ -425,8 +425,8 @@ export const AttendanceManagement: React.FC = () => {
 
     const datePhrase = selectedDate === todayBD ? 'আজ' : `${selectedDate} তারিখে`;
     const greeting = isMadrasa ? 'আসসালামু আলাইকুম' : 'শুভেচ্ছা জানবেন';
-    let sentCount = 0;
     let skippedCount = 0;
+    const batchItems: Array<{ to: string; recipient_name: string; template_type: string; message: string }> = [];
 
     absentPeople.forEach((p: any) => {
       const phone = (personType === 'student' ? p.guardian_mobile || p.mobile : p.mobile || '').trim();
@@ -434,34 +434,31 @@ export const AttendanceManagement: React.FC = () => {
         skippedCount++;
         return;
       }
-      sentCount++;
-      if (personType === 'student') {
-        sendSMSNotification(
-          phone,
-          p.name_bn,
-          'Attendance',
-          `${greeting}, আপনার সন্তান ${p.name_bn} (রোল: ${p.roll_no}) ${datePhrase} প্রতিষ্ঠানে অনুপস্থিত রয়েছে। - ${institution.name_bn}`
-        );
-      } else {
-        sendSMSNotification(
-          phone,
-          p.name_bn,
-          'Attendance',
-          `${greeting}, ${p.name_bn}, আপনি ${datePhrase} প্রতিষ্ঠানে অনুপস্থিত হিসেবে চিহ্নিত হয়েছেন। - ${institution.name_bn} কর্তৃপক্ষ`
-        );
-      }
+      const message =
+        personType === 'student'
+          ? `${greeting}, আপনার সন্তান ${p.name_bn} (রোল: ${p.roll_no}) ${datePhrase} প্রতিষ্ঠানে অনুপস্থিত রয়েছে। - ${institution.name_bn}`
+          : `${greeting}, ${p.name_bn}, আপনি ${datePhrase} প্রতিষ্ঠানে অনুপস্থিত হিসেবে চিহ্নিত হয়েছেন। - ${institution.name_bn} কর্তৃপক্ষ`;
+      batchItems.push({
+        to: phone,
+        recipient_name: p.name_bn,
+        template_type: 'Attendance',
+        message,
+      });
     });
 
-    if (sentCount === 0) {
+    if (batchItems.length === 0) {
       showToast('অনুপস্থিত সদস্যদের কোনো বৈধ মোবাইল নম্বর পাওয়া যায়নি।', 'warning');
       return;
     }
-    showToast(
-      skippedCount > 0
-        ? `${sentCount} জনকে SMS পাঠানো হয়েছে (${skippedCount} জনের নম্বর না থাকায় বাদ পড়েছে)।`
-        : `${sentCount} জনকে সফলভাবে SMS পাঠানো হয়েছে।`,
-      'success'
-    );
+
+    const res = await dispatchServerSMSBatch({ items: batchItems });
+    if (res.success) {
+      const skipSuffix = skippedCount > 0 ? ` (${skippedCount} জনের নম্বর না থাকায় বাদ পড়েছে)` : '';
+      showToast(
+        `${res.sent_count} জনকে সফলভাবে SMS পাঠানো হয়েছে${res.failed_count > 0 ? ` (${res.failed_count} টি ব্যর্থ)` : ''}${skipSuffix}।`,
+        res.failed_count > 0 ? 'warning' : 'success'
+      );
+    }
   };
 
   return (

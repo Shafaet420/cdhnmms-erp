@@ -23,6 +23,7 @@ import { useSeatingPlansSubModule } from './exam-promotion/useSeatingPlansSubMod
 import { useExamMarksSubModule } from './exam-promotion/useExamMarksSubModule';
 import { useExamLifecycleSubModule } from './exam-promotion/useExamLifecycleSubModule';
 import { usePromotionEngineSubModule } from './exam-promotion/usePromotionEngineSubModule';
+import { isMadrasaCategory } from '../../utils/institutionCategory';
 
 interface UseExamPromotionParams {
   currentInstId: string;
@@ -98,9 +99,10 @@ export function useExamPromotionModule({
   const [manualResultSummaries, setResultSummaries] =
     useState<StudentResultSummary[]>(initialResultSummaries);
 
+  const isMadrasa = isMadrasaCategory(institution?.category);
   const resultSummaries = useMemo<StudentResultSummary[]>(
-    () => computeResultSummaries(examMarks, students, manualResultSummaries, subjects),
-    [examMarks, students, manualResultSummaries, subjects]
+    () => computeResultSummaries(examMarks, students, manualResultSummaries, subjects, isMadrasa),
+    [examMarks, students, manualResultSummaries, subjects, isMadrasa]
   );
 
   const remarksMod = useExamRemarksSubModule({
@@ -140,6 +142,8 @@ export function useExamPromotionModule({
     setExamMarks,
     seatingPlans: seatingMod.seatingPlans,
     setSeatingPlans: seatingMod.setSeatingPlans,
+    examRemarks: remarksMod.examRemarks,
+    removeExamRemarksLocally: remarksMod.removeExamRemarksLocally,
     checkTenantAccess,
     showToast,
     addAuditLog,
@@ -158,10 +162,15 @@ export function useExamPromotionModule({
   });
 
   const { setSeatingPlans } = seatingMod;
+  const { mergeExamRemarksLocally, removeExamRemarksLocally } = remarksMod;
 
   useEffect(() => {
     safeStorage.setItem('cdhnms_exams', JSON.stringify(exams));
   }, [exams]);
+
+  useEffect(() => {
+    safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(examMarks));
+  }, [examMarks]);
 
   useEffect(() => {
     const handleRestore = async (e: any) => {
@@ -170,63 +179,78 @@ export function useExamPromotionModule({
       const targetInstId =
         item.institution_id || item.item_data?.institution_id || currentInstId || 'inst-001';
       if (item.item_type === 'exam' && item.item_data) {
-        const { _deleted_marks, _deleted_seating_plans, ...examData } = item.item_data;
+        const { _deleted_marks, _deleted_seating_plans, _deleted_remarks, ...examData } = item.item_data;
+        const marksToRestore = Array.isArray(_deleted_marks) ? _deleted_marks : [];
+        const plansToRestore = Array.isArray(_deleted_seating_plans) ? _deleted_seating_plans : [];
+        const remarksToRestore =
+          _deleted_remarks && typeof _deleted_remarks === 'object' && !Array.isArray(_deleted_remarks)
+            ? (_deleted_remarks as Record<string, string>)
+            : {};
+
+        const restoredMarkIds = new Set(marksToRestore.map((m: any) => m?.id).filter(Boolean));
+        const restoredPlanIds = new Set(plansToRestore.map((p: any) => p?.id).filter(Boolean));
+
         setExams((prev) => {
           if (prev.some((ex) => ex.id === examData.id)) return prev;
           return [examData, ...prev];
         });
-        if (Array.isArray(_deleted_marks) && _deleted_marks.length > 0) {
+        if (marksToRestore.length > 0) {
           setExamMarks((prev) => {
-            const next = [..._deleted_marks, ...prev];
-            safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(next));
-            return next;
+            const existingIds = new Set(prev.map((m) => m.id));
+            const uniqueMarks = marksToRestore.filter((m: any) => !existingIds.has(m.id));
+            return [...uniqueMarks, ...prev];
           });
         }
-        if (Array.isArray(_deleted_seating_plans) && _deleted_seating_plans.length > 0) {
+        if (plansToRestore.length > 0) {
           setSeatingPlans((prev) => {
             const existingIds = new Set(prev.map((p) => p.id));
-            const uniquePlans = _deleted_seating_plans.filter((p: any) => !existingIds.has(p.id));
-            const next = [...uniquePlans, ...prev];
-            safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(next));
-            const tenantPlans = next.filter((p) => (p.institution_id || 'inst-001') === targetInstId);
-            fetchWithAuthRetry(
-              '/api/settings/collections',
-              {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ seatingPlans: tenantPlans }),
-              },
-              targetInstId
-            )
-              .then(() => invalidateSettingsBundleCache(targetInstId))
-              .catch((err) => console.warn('Seating plans restore sync fallback:', err));
-            return next;
+            const uniquePlans = plansToRestore.filter((p: any) => !existingIds.has(p.id));
+            return [...uniquePlans, ...prev];
           });
         }
+        if (Object.keys(remarksToRestore).length > 0) {
+          mergeExamRemarksLocally(remarksToRestore, targetInstId);
+        }
+
+        const rollbackLocalRestore = () => {
+          setExams((prev) => prev.filter((ex) => ex.id !== examData.id));
+          if (restoredMarkIds.size > 0) {
+            setExamMarks((prev) => prev.filter((m) => !restoredMarkIds.has(m.id)));
+          }
+          if (restoredPlanIds.size > 0) {
+            setSeatingPlans((prev) => prev.filter((p) => !restoredPlanIds.has(p.id)));
+          }
+          if (examData.id) {
+            removeExamRemarksLocally(examData.id, targetInstId);
+          }
+        };
+
         try {
-          await fetchWithAuthRetry(
-            '/api/exams',
+          const res = await fetchWithAuthRetry(
+            '/api/exams/restore',
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ...examData, institution_id: targetInstId }),
+              body: JSON.stringify({
+                exam: { ...examData, institution_id: targetInstId },
+                marks: marksToRestore,
+                seating_plans: plansToRestore,
+                remarks: remarksToRestore,
+              }),
             },
             targetInstId
           );
-          if (Array.isArray(_deleted_marks) && _deleted_marks.length > 0) {
-            await fetchWithAuthRetry(
-              '/api/exams/marks/bulk',
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(_deleted_marks),
-              },
-              targetInstId
-            );
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => null);
+            rollbackLocalRestore();
+            showToast(errJson?.error || 'সার্ভারে পরীক্ষা পুনরুদ্ধার করতে সমস্যা হয়েছে।', 'error');
+            return;
           }
           invalidateSettingsBundleCache(targetInstId);
         } catch (err) {
-          console.warn('Exam restore API sync fallback:', err);
+          console.warn('Exam atomic restore sync failed:', err);
+          rollbackLocalRestore();
+          showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরীক্ষা পুনরুদ্ধার বাতিল করা হয়েছে।', 'error');
         }
       }
     };

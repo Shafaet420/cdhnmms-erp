@@ -225,6 +225,13 @@ export const ensureServerSessionToken = async (
         if (data?.success && data.sessionToken) {
           safeStorage.setItem('cdhnms_current_session_token', data.sessionToken);
           safeStorage.setItem(`cdhnms_active_session_${uid}`, data.sessionToken);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('cdhnms_session_token_refreshed', {
+                detail: { uid, sessionToken: data.sessionToken },
+              })
+            );
+          }
           invalidateSettingsBundleCache(targetInst);
           return data.sessionToken as string;
         }

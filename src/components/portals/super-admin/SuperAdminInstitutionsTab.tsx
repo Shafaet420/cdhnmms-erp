@@ -1,10 +1,23 @@
-import React, { useState } from 'react';
-import { Building2, Check, CheckCircle2, Copy, Edit3, Globe, MapPin, Plus, X } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import {
+  Building2,
+  Check,
+  CheckCircle2,
+  Copy,
+  Edit3,
+  Globe,
+  MapPin,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { getCategoryLabel, MADRASA_CATEGORIES } from './superAdminHelpers';
-import { isSafeClientUrl } from '../../../utils/urlSanitizer';
 import { useERP } from '../../../context/ERPContext';
 import { fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { SuperAdminDomainQueuePanel } from './SuperAdminDomainQueuePanel';
+import { InstitutionLogoBadge } from '../../common/InstitutionLogoBadge';
+import { TypedConfirmModal } from '../../common/TypedConfirmModal';
 
 interface SuperAdminInstitutionsTabProps {
   institution: any;
@@ -15,7 +28,7 @@ interface SuperAdminInstitutionsTabProps {
   getPublicLink?: (instId: string) => string;
   copyPublicLink?: (instId: string) => void;
   switchInstitution: (instId: string) => void;
-  updateInstitutionStatus: (instId: string, status: 'active' | 'suspended') => void;
+  updateInstitutionStatus: (instId: string, status: 'active' | 'suspended') => Promise<boolean> | void;
   setCurrentView: (view: any) => void;
   onOpenCreateModal: () => void;
 }
@@ -33,13 +46,47 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
   setCurrentView,
   onOpenCreateModal,
 }) => {
-  const { platformDomainConfig, applyServerInstitutionUpdate, showToast } = useERP();
+  const { platformDomainConfig, applyServerInstitutionUpdate, updateInstitution, showToast } = useERP();
   const baseDomain = platformDomainConfig?.base_domain || 'cdhnm.top';
 
-  const [confirmSuspendId, setConfirmSuspendId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'madrasa' | 'school'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+
+  const [suspendTarget, setSuspendTarget] = useState<any | null>(null);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+
   const [editingSubdomainInstId, setEditingSubdomainInstId] = useState<string | null>(null);
   const [subdomainDraft, setSubdomainDraft] = useState('');
   const [savingSubdomain, setSavingSubdomain] = useState(false);
+
+  const [editingPlanInstId, setEditingPlanInstId] = useState<string | null>(null);
+  const [planDraft, setPlanDraft] = useState({
+    subscription_plan: 'standard',
+    subscription_status: 'active',
+    ai_quota_limit: '500',
+    sms_balance: '0',
+    is_verified: true,
+  });
+  const [savingPlan, setSavingPlan] = useState(false);
+
+  const filteredInstitutions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return institutions.filter((inst) => {
+      if (statusFilter !== 'all' && (inst.status || 'active') !== statusFilter) return false;
+      const isMadrasa = MADRASA_CATEGORIES.includes(inst.category);
+      if (categoryFilter === 'madrasa' && !isMadrasa) return false;
+      if (categoryFilter === 'school' && isMadrasa) return false;
+      if (!q) return true;
+      return (
+        String(inst.name_bn || '').toLowerCase().includes(q) ||
+        String(inst.name_en || '').toLowerCase().includes(q) ||
+        String(inst.code || '').toLowerCase().includes(q) ||
+        String(inst.subdomain || '').toLowerCase().includes(q) ||
+        String(inst.domain || '').toLowerCase().includes(q)
+      );
+    });
+  }, [institutions, searchQuery, categoryFilter, statusFilter]);
 
   const handleSaveSubdomain = async (instId: string) => {
     setSavingSubdomain(true);
@@ -68,6 +115,61 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
       showToast('সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।', 'error');
     } finally {
       setSavingSubdomain(false);
+    }
+  };
+
+  const handleOpenPlanEditor = (inst: any) => {
+    setEditingPlanInstId(inst.id);
+    setPlanDraft({
+      subscription_plan: String(inst.subscription_plan || 'standard'),
+      subscription_status: String(inst.subscription_status || 'active'),
+      ai_quota_limit: String(inst.ai_quota_limit ?? 500),
+      sms_balance: String(inst.sms_balance ?? 0),
+      is_verified: Boolean(inst.is_verified ?? true),
+    });
+  };
+
+  const handleSavePlan = async (instId: string) => {
+    setSavingPlan(true);
+    try {
+      const ok = await updateInstitution({
+        id: instId,
+        subscription_plan: planDraft.subscription_plan,
+        subscription_status: planDraft.subscription_status,
+        ai_quota_limit: Math.max(0, Number(planDraft.ai_quota_limit) || 0),
+        sms_balance: Math.max(0, Number(planDraft.sms_balance) || 0),
+        is_verified: planDraft.is_verified,
+      } as any);
+      if (ok) {
+        setEditingPlanInstId(null);
+        showToast('প্রতিষ্ঠানের প্ল্যান ও কোটা সফলভাবে হালনাগাদ হয়েছে।', 'success');
+      } else {
+        showToast('সার্ভারে প্ল্যান ও কোটা সংরক্ষণ করা যায়নি।', 'error');
+      }
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
+  const handleConfirmSuspend = async () => {
+    if (!suspendTarget) return;
+    setStatusBusyId(suspendTarget.id);
+    try {
+      const ok = await updateInstitutionStatus(suspendTarget.id, 'suspended');
+      if (ok !== false) {
+        setSuspendTarget(null);
+      }
+    } finally {
+      setStatusBusyId(null);
+    }
+  };
+
+  const handleActivate = async (instId: string) => {
+    setStatusBusyId(instId);
+    try {
+      await updateInstitutionStatus(instId, 'active');
+    } finally {
+      setStatusBusyId(null);
     }
   };
 
@@ -109,33 +211,70 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
             </p>
             <p className="text-[10px] font-mono text-slate-500 mt-0.5">{institution?.code || ''}</p>
           </div>
-          <div
-            className="w-12 h-12 rounded-xl text-white flex items-center justify-center font-bold text-base shadow-sm shrink-0"
-            style={{ backgroundColor: institution?.theme_color || '#047857' }}
-          >
-            {(institution?.name_bn || 'প').charAt(0)}
-          </div>
+          <InstitutionLogoBadge
+            logoUrl={institution?.logo_url}
+            name={institution?.name_bn}
+            themeColor={institution?.theme_color}
+            sizeClass="w-12 h-12"
+            roundedClass="rounded-xl"
+            textClass="text-base"
+          />
         </div>
       </div>
 
-      {/* Institution List Header */}
-      <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h3 className="font-bold text-slate-800 dark:text-white flex items-center gap-2">
-            <Building2 className="w-5 h-5 text-emerald-600" />
-            শিক্ষা প্রতিষ্ঠান তালিকা ও ক্লাউড টেন্যান্ট কন্ট্রোল (Multi-Tenant Management)
-          </h3>
-          <p className="text-xs text-slate-500 mt-1">
-            নূরানী, কওমি, হিফজ মাদ্রাসা, স্কুল, কলেজ, কিন্ডারগার্টেন ও টেকনিক্যাল ইনস্টিটিউট সাপোর্ট
-          </p>
+      {/* Institution List Header + Search & Filters */}
+      <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div>
+            <h3 className="font-bold text-slate-800 dark:text-white flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-emerald-600" />
+              শিক্ষা প্রতিষ্ঠান তালিকা ও ক্লাউড টেন্যান্ট কন্ট্রোল (Multi-Tenant Management)
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              নূরানী, কওমি, হিফজ মাদ্রাসা, স্কুল, কলেজ, কিন্ডারগার্টেন ও টেকনিক্যাল ইনস্টিটিউট সাপোর্ট
+            </p>
+          </div>
+          <button
+            onClick={onOpenCreateModal}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            নতুন প্রতিষ্ঠান নিবন্ধন করুন
+          </button>
         </div>
-        <button
-          onClick={onOpenCreateModal}
-          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          নতুন প্রতিষ্ঠান নিবন্ধন করুন
-        </button>
+
+        <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-700/60">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="প্রতিষ্ঠানের নাম, কোড, সাব-ডোমেইন বা ডোমেইন দিয়ে খুঁজুন..."
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value as any)}
+              className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 cursor-pointer"
+            >
+              <option value="all">সকল ক্যাটাগরি</option>
+              <option value="madrasa">মাদ্রাসা (নূরানী/কওমি/হিফজ)</option>
+              <option value="school">স্কুল ও অন্যান্য</option>
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as any)}
+              className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 cursor-pointer"
+            >
+              <option value="all">সকল স্ট্যাটাস ({institutions.length})</option>
+              <option value="active">সক্রিয়</option>
+              <option value="suspended">স্থগিত</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       {/* Centralized Custom Domain Governance Queue */}
@@ -143,7 +282,7 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
 
       {/* Institutions Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {institutions.map((inst) => {
+        {filteredInstitutions.map((inst) => {
           const isActive = inst.id === institution.id;
           const instStudents = allStudents.filter((s) => (s.institution_id || 'inst-001') === inst.id);
           const instTeachers = allTeachers.filter((t) => (t.institution_id || 'inst-001') === inst.id);
@@ -160,23 +299,14 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
-                  <div
-                    className="w-12 h-12 rounded-xl flex items-center justify-center text-white font-bold text-lg shrink-0 overflow-hidden shadow-xs"
-                    style={{ backgroundColor: inst.theme_color || '#047857' }}
-                  >
-                    {inst.logo_url && isSafeClientUrl(inst.logo_url, false) ? (
-                      <img
-                        src={inst.logo_url}
-                        alt={inst?.name_bn || 'Logo'}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          (e.target as HTMLElement).style.display = 'none';
-                        }}
-                      />
-                    ) : (
-                      (inst?.name_bn || 'প').charAt(0)
-                    )}
-                  </div>
+                  <InstitutionLogoBadge
+                    logoUrl={inst.logo_url}
+                    name={inst.name_bn}
+                    themeColor={inst.theme_color}
+                    sizeClass="w-12 h-12"
+                    roundedClass="rounded-xl"
+                    textClass="text-lg"
+                  />
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h4 className="font-bold text-slate-900 dark:text-white text-sm">{inst.name_bn}</h4>
@@ -225,10 +355,109 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
                   <span className="text-slate-700 dark:text-slate-300 truncate block">{inst.principal_name}</span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[10px]">সেশন</span>
-                  <strong className="font-mono text-slate-800 dark:text-slate-200">{inst.current_session}</strong>
+                  <span className="text-slate-400 block text-[10px]">প্ল্যান ও কোটা</span>
+                  <div className="flex items-center gap-1.5">
+                    <strong className="font-mono text-indigo-700 dark:text-indigo-400 uppercase">
+                      {inst.subscription_plan || 'Standard'}
+                    </strong>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editingPlanInstId === inst.id
+                          ? setEditingPlanInstId(null)
+                          : handleOpenPlanEditor(inst)
+                      }
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                      title="প্ল্যান ও কোটা সম্পাদনা করুন"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
               </div>
+
+              {/* Inline Super Admin Plan & Quota Governance Editor */}
+              {editingPlanInstId === inst.id && (
+                <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-indigo-900 dark:text-indigo-200">প্ল্যান ও কোটা কনফিগারেশন</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPlanInstId(null)}
+                      className="text-slate-500 hover:text-slate-800"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">প্ল্যান</label>
+                      <select
+                        value={planDraft.subscription_plan}
+                        onChange={(e) => setPlanDraft({ ...planDraft, subscription_plan: e.target.value })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
+                      >
+                        <option value="free">Free</option>
+                        <option value="starter">Starter</option>
+                        <option value="standard">Standard</option>
+                        <option value="pro">Pro</option>
+                        <option value="enterprise">Enterprise</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">সাবস্ক্রিপশন স্ট্যাটাস</label>
+                      <select
+                        value={planDraft.subscription_status}
+                        onChange={(e) => setPlanDraft({ ...planDraft, subscription_status: e.target.value })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
+                      >
+                        <option value="active">Active</option>
+                        <option value="trial">Trial</option>
+                        <option value="expired">Expired</option>
+                        <option value="suspended">Suspended</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">AI কোটা লিমিট</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={planDraft.ai_quota_limit}
+                        onChange={(e) => setPlanDraft({ ...planDraft, ai_quota_limit: e.target.value })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">SMS ব্যালেন্স</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={planDraft.sms_balance}
+                        onChange={(e) => setPlanDraft({ ...planDraft, sms_balance: e.target.value })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300 font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={planDraft.is_verified}
+                        onChange={(e) => setPlanDraft({ ...planDraft, is_verified: e.target.checked })}
+                      />
+                      ভেরিফাইড প্রতিষ্ঠান
+                    </label>
+                    <button
+                      type="button"
+                      disabled={savingPlan}
+                      onClick={() => handleSavePlan(inst.id)}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {savingPlan ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Headcounts */}
               <div className="grid grid-cols-3 gap-1.5 p-2 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-150 dark:border-slate-700/80 text-center my-1.5">
@@ -342,6 +571,7 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
+                      type="button"
                       onClick={() => (copyPublicLink ? copyPublicLink(inst.id) : null)}
                       className="px-2.5 py-1 text-xs font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg flex items-center gap-1 shadow-2xs cursor-pointer"
                       title="এই প্রতিষ্ঠানের স্বতন্ত্র লিংক কপি করুন"
@@ -350,6 +580,7 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
                       কপি
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         switchInstitution(inst.id);
                         setCurrentView('public_website');
@@ -367,35 +598,22 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
               <div className="flex items-center justify-between gap-2 pt-1">
                 <div className="flex items-center gap-2">
                   <button
+                    type="button"
+                    disabled={statusBusyId === inst.id}
                     onClick={() => {
                       if (inst.status === 'active') {
-                        if (confirmSuspendId !== inst.id) {
-                          setConfirmSuspendId(inst.id);
-                          return;
-                        }
-                        setConfirmSuspendId(null);
-                        updateInstitutionStatus(inst.id, 'suspended');
+                        setSuspendTarget(inst);
                       } else {
-                        setConfirmSuspendId(null);
-                        updateInstitutionStatus(inst.id, 'active');
+                        void handleActivate(inst.id);
                       }
                     }}
-                    onBlur={() => {
-                      if (confirmSuspendId === inst.id) setConfirmSuspendId(null);
-                    }}
-                    className={`text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                    className={`text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
                       inst.status === 'active'
-                        ? confirmSuspendId === inst.id
-                          ? 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700'
-                          : 'border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:hover:bg-rose-950'
+                        ? 'border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:hover:bg-rose-950'
                         : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50 dark:border-emerald-800 dark:hover:bg-emerald-950'
                     }`}
                   >
-                    {inst.status === 'active'
-                      ? confirmSuspendId === inst.id
-                        ? 'নিশ্চিত স্থগিত করুন?'
-                        : 'স্থগিত করুন'
-                      : 'সক্রিয় করুন'}
+                    {inst.status === 'active' ? 'স্থগিত করুন' : 'সক্রিয় করুন'}
                   </button>
                 </div>
 
@@ -406,8 +624,9 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
                   </div>
                 ) : (
                   <button
+                    type="button"
                     onClick={() => switchInstitution(inst.id)}
-                    className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors"
+                    className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                   >
                     <span>এই প্রতিষ্ঠানে সুইচ করুন</span>
                   </button>
@@ -416,7 +635,31 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
             </div>
           );
         })}
+
+        {filteredInstitutions.length === 0 && (
+          <div className="col-span-full p-8 text-center bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 text-slate-500">
+            <Building2 className="w-8 h-8 mx-auto text-slate-400 mb-2 opacity-50" />
+            <p className="text-sm font-semibold">ফিল্টারের সাথে মিলে এমন কোনো প্রতিষ্ঠান পাওয়া যায়নি</p>
+          </div>
+        )}
       </div>
+
+      <TypedConfirmModal
+        isOpen={Boolean(suspendTarget)}
+        title="প্রতিষ্ঠান স্থগিত (Suspend) নিশ্চিতকরণ"
+        description={`আপনি "${suspendTarget?.name_bn || ''}" প্রতিষ্ঠানটি সাময়িকভাবে স্থগিত করতে যাচ্ছেন। স্থগিত অবস্থায় এই প্রতিষ্ঠানের কোনো ইউজার লগইন বা API ব্যবহার করতে পারবে না।`}
+        warningBullets={[
+          'সুপার অ্যাডমিন এক্সেস সর্বদা সচল থাকবে।',
+          'সর্বশেষ সক্রিয় প্রতিষ্ঠানটি সার্ভার স্বয়ংক্রিয়ভাবে সুরক্ষিত রাখবে।',
+          'এই অ্যাকশনটি স্থায়ী সার্ভার অডিট লগে সংরক্ষিত হবে।',
+        ]}
+        confirmPhrase="SUSPEND"
+        confirmButtonLabel="প্রতিষ্ঠান স্থগিত করুন"
+        variant="danger"
+        isProcessing={Boolean(suspendTarget && statusBusyId === suspendTarget.id)}
+        onConfirm={handleConfirmSuspend}
+        onClose={() => setSuspendTarget(null)}
+      />
     </div>
   );
 };

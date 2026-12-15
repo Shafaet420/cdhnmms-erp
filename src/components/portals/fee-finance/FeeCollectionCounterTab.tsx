@@ -13,7 +13,12 @@ import {
 } from 'lucide-react';
 import { FeeInvoice, FeeStructure } from '../../../types';
 import { toDialablePhoneNumber } from '../../../utils/phoneUtils';
-import { PaymentMethodType, getInvoiceDueAmount } from './feeFinanceHelpers';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
+import {
+  PaymentMethodType,
+  getInvoiceDueAmount,
+  isInvoicePendingVerification,
+} from './feeFinanceHelpers';
 
 interface FeeCollectionCounterTabProps {
   institution: any;
@@ -45,6 +50,7 @@ interface FeeCollectionCounterTabProps {
   handleStartCollectDue: (inv: FeeInvoice) => void;
   handleOpenReceipt: (inv: FeeInvoice) => void;
   onNavigateStructures: () => void;
+  hasWriteAuthority?: boolean;
 }
 
 export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = ({
@@ -77,6 +83,7 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
   handleStartCollectDue,
   handleOpenReceipt,
   onNavigateStructures,
+  hasWriteAuthority = true,
 }) => {
   const maxPayable = Math.max(0, selectedGrossTotal - discountAmount);
   const remainingDue = Math.max(0, maxPayable - paidAmount);
@@ -150,49 +157,62 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
                 <div className="space-y-1.5 pt-1">
                   {existingMonthInvoices.map((inv) => {
                     const invDue = getInvoiceDueAmount(inv);
+                    const isPendingVer = isInvoicePendingVerification(inv);
                     return (
                       <div
                         key={inv.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-900/60 text-[11px]"
+                        className="px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-900/60 text-[11px] space-y-1"
                       >
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                            {inv.invoice_no}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                              inv.status === 'Paid'
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-                            }`}
-                          >
-                            {inv.status === 'Paid'
-                              ? 'পরিশোধিত'
-                              : `বকেয়া ৳${invDue.toLocaleString()}`}
-                          </span>
-                          <span className="text-slate-500">
-                            আদায়: ৳{(inv.paid_amount || 0).toLocaleString()} / ৳{(inv.total_amount || 0).toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {invDue > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                              {inv.invoice_no}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                inv.status === 'Paid'
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                  : isPendingVer
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                  : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                              }`}
+                            >
+                              {inv.status === 'Paid'
+                                ? 'পরিশোধিত'
+                                : isPendingVer
+                                ? 'অনলাইন পেমেন্ট যাচাইাধীন'
+                                : `বকেয়া ৳${invDue.toLocaleString()}`}
+                            </span>
+                            <span className="text-slate-500">
+                              আদায়: ৳{(inv.paid_amount || 0).toLocaleString()} / ৳{(inv.total_amount || 0).toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {invDue > 0 && hasWriteAuthority && !isPendingVer && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartCollectDue(inv)}
+                                className="px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] cursor-pointer"
+                              >
+                                বকেয়া আদায়
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => handleStartCollectDue(inv)}
-                              className="px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] cursor-pointer"
+                              onClick={() => handleOpenReceipt(inv)}
+                              className="px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
                             >
-                              বকেয়া আদায়
+                              <Printer className="w-3 h-3" />
+                              <span>রশিদ</span>
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleOpenReceipt(inv)}
-                            className="px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
-                          >
-                            <Printer className="w-3 h-3" />
-                            <span>রশিদ</span>
-                          </button>
+                          </div>
                         </div>
+                        {isPendingVer && (
+                          <p className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                            অভিভাবকের অনলাইন পেমেন্ট
+                            {inv.pending_payment?.transaction_id ? ` (TrxID: ${inv.pending_payment.transaction_id})` : ''} যাচাইাধীন আছে — নগদ আদায়ের আগে "রশিদ ও লেজার" ট্যাবে যাচাই করুন।
+                          </p>
+                        )}
                       </div>
                     );
                   })}
@@ -278,7 +298,7 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
                   <option value="Cash">ক্যাশ / নগদ কাউন্টার</option>
                   <option value="bKash">bKash মার্চেন্ট</option>
                   <option value="Nagad">Nagad ওয়ালেট</option>
-                  <option value="Bank">ব্যাংক ডিপোজিট</option>
+                  <option value="Bank Transfer">ব্যাংক ডিপোজিট / ট্রান্সফার</option>
                 </select>
               </div>
 
@@ -350,6 +370,11 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
               </div>
             </div>
 
+            {!hasWriteAuthority ? (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold text-center">
+                শুধুমাত্র হিসাবরক্ষক বা প্রতিষ্ঠান প্রশাসক ফি আদায় ও নতুন রশিদ ইস্যু করতে পারবেন (রিড-অনলি মোড)।
+              </div>
+            ) : (
             <div className="flex flex-col sm:flex-row gap-2">
               <button
                 type="submit"
@@ -378,10 +403,14 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
                           amount: f.amount,
                         }))
                       : [{ head_id: 'ft-01', head_name: `মাসিক বেতন ও ফি (${selectedMonth})`, amount: selectedGrossTotal }];
+                  const previewInvoiceNo = `REC-${sessionYearEn}-${Date.now().toString().slice(-4)}-${Math.random()
+                    .toString(36)
+                    .substring(2, 4)
+                    .toUpperCase()}`;
                   setQrModalInvoice({
                     id: `temp-${Date.now()}`,
                     institution_id: currentStudent.institution_id || institution?.id || 'inst-001',
-                    invoice_no: `REC-${Date.now().toString().slice(-4)}`,
+                    invoice_no: previewInvoiceNo,
                     student_id: currentStudent.student_id,
                     student_name: currentStudent.name_bn,
                     class_id: currentStudent.class_id,
@@ -393,10 +422,10 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
                     waiver_discount: discountAmount > 0 ? discountAmount : undefined,
                     paid_amount: 0,
                     due_amount: Math.min(paidAmount, maxPayable) || paidAmount,
-                    payment_method: 'Bangla QR',
-                    payment_date: new Date().toISOString().split('T')[0],
+                    payment_method: 'BanglaQR',
+                    payment_date: '',
                     status: 'Unpaid',
-                    qr_token: `QR-BQR-${Date.now()}`,
+                    qr_token: `QR-REC-${previewInvoiceNo}-VERIFIED`,
                   });
                 }}
                 className="px-4 py-3 bg-slate-900 hover:bg-black text-white dark:bg-slate-700 dark:hover:bg-slate-600 font-bold text-xs rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
@@ -406,6 +435,7 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
                 <span>বাংলা কিউআর দেখান</span>
               </button>
             </div>
+            )}
           </form>
         )}
       </div>
@@ -415,17 +445,11 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
         <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-3 text-xs flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-3 pb-3 border-b">
-              <img
-                src={
-                  currentStudent.photo_url ||
-                  'https://images.unsplash.com/photo-1543332164-6e82f355badc?w=200&auto=format&fit=crop&q=80'
-                }
-                alt={currentStudent.name_bn}
-                className="w-12 h-12 rounded-xl object-cover border"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src =
-                    'https://images.unsplash.com/photo-1543332164-6e82f355badc?w=200&auto=format&fit=crop&q=80';
-                }}
+              <EmployeeAvatar
+                photoUrl={currentStudent.photo_url}
+                gender={currentStudent.gender}
+                name={currentStudent.name_bn}
+                className="w-12 h-12"
               />
               <div className="flex-1 min-w-0">
                 <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">{currentStudent.name_bn}</h4>
@@ -435,7 +459,7 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
 
             <div className="space-y-2 pt-3 text-slate-600 dark:text-slate-300">
               <p>
-                শ্রেণি: <strong>{currentClassObj?.name_bn || classes[0]?.name_bn || 'প্রযোজ্য শ্রেণি'}</strong>
+                শ্রেণি: <strong>{currentClassObj?.name_bn || 'প্রযোজ্য শ্রেণি'}</strong>
               </p>
               <p>
                 রোল নম্বর: <strong>{currentStudent.roll_no}</strong>
@@ -474,14 +498,16 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
                   <p className="text-slate-500 italic">কোনো ছাড় নির্ধারিত নেই (পূর্ণ ফি প্রদেয়)</p>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => handleOpenScholarshipModal(currentStudent)}
-                  className="mt-1 w-full py-1.5 px-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[10px] transition-colors flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Award size={12} />
-                  <span>স্কলারশিপ / ছাড় নির্ধারণ বা পরিবর্তন</span>
-                </button>
+                {hasWriteAuthority && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenScholarshipModal(currentStudent)}
+                    className="mt-1 w-full py-1.5 px-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[10px] transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Award size={12} />
+                    <span>স্কলারশিপ / ছাড় নির্ধারণ বা পরিবর্তন</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

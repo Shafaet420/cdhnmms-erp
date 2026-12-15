@@ -26,9 +26,9 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
   onClose,
 }) => {
   const [customForm, setCustomForm] = useState({
-    person_id: teachers[0]?.teacher_id || staffList[0]?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    person_id: teachers[0]?.teacher_id || staffList[0]?.employee_id || '',
     month: selectedMonth,
-    basic_salary: teachers[0]?.salary_amount || staffList[0]?.salary_amount || 20000,
+    basic_salary: Number(teachers[0]?.salary_amount || staffList[0]?.salary_amount || 0),
     housing_allowance: 2000,
     medical_allowance: 1000,
     special_bonus: 0,
@@ -50,9 +50,9 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
       }
       return {
         ...prev,
-        person_id: teachers[0]?.teacher_id || staffList[0]?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+        person_id: teachers[0]?.teacher_id || staffList[0]?.employee_id || '',
         month: monthOptions.includes(prev.month) ? prev.month : selectedMonth,
-        basic_salary: teachers[0]?.salary_amount || staffList[0]?.salary_amount || 20000,
+        basic_salary: Number(teachers[0]?.salary_amount || staffList[0]?.salary_amount || 0),
       };
     });
   }, [institution.id, teachers, staffList, selectedMonth, monthOptions]);
@@ -111,7 +111,7 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
       provident_fund: Number(customForm.provident_fund),
       net_salary: computedNetSalary,
       payment_method: 'Cash',
-      payment_date: new Date().toISOString().split('T')[0],
+      payment_date: '',
       status: 'Pending',
       remarks: customForm.remarks || `${customForm.month} এর কাস্টম বেতন এন্ট্রি`,
     });
@@ -222,6 +222,7 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
               </label>
               <input
                 type="number"
+                min={0}
                 value={customForm.housing_allowance}
                 onChange={(e) =>
                   setCustomForm({
@@ -241,6 +242,7 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
               </label>
               <input
                 type="number"
+                min={0}
                 value={customForm.medical_allowance}
                 onChange={(e) =>
                   setCustomForm({
@@ -257,6 +259,7 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
               </label>
               <input
                 type="number"
+                min={0}
                 value={customForm.special_bonus}
                 onChange={(e) =>
                   setCustomForm({
@@ -276,6 +279,7 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
               </label>
               <input
                 type="number"
+                min={0}
                 value={customForm.provident_fund}
                 onChange={(e) =>
                   setCustomForm({
@@ -292,6 +296,7 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
               </label>
               <input
                 type="number"
+                min={0}
                 value={customForm.attendance_deduction}
                 onChange={(e) =>
                   setCustomForm({

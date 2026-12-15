@@ -22,6 +22,7 @@ export const AdmissionManagement: React.FC = () => {
     currentUserDetails,
     currentUserRole,
     currentUserRoles,
+    applyQuotaUpdate,
   } = useERP();
   const { admissions, classes, departments, students, updateAdmissionWorkflow } = useAcademic();
   const { invoices } = useFinance();
@@ -212,11 +213,20 @@ export const AdmissionManagement: React.FC = () => {
             );
 
             const data = await res.json().catch(() => null);
+            if (data?.quota) {
+              applyQuotaUpdate(data.quota, activeInstitutionId || institution?.id);
+            }
             if (res.ok && data?.success) {
-              showToast(data.simulated ? 'WhatsApp API Config Missing - Notification Simulated' : 'WhatsApp Notification Sent Successfully!', 'success');
+              const isSandbox = data.mode === 'central_sandbox' || Boolean(data.simulated);
+              showToast(
+                isSandbox
+                  ? 'হোয়াটসঅ্যাপ নোটিফিকেশন প্রেরণ সম্পন্ন (কেন্দ্রীয় স্যান্ডবক্স মোড)'
+                  : 'হোয়াটসঅ্যাপ নোটিফিকেশন সফলভাবে পাঠানো হয়েছে!',
+                'success'
+              );
             } else {
               console.error('WhatsApp Error:', data?.error || res.status);
-              showToast(data?.error || 'Failed to send WhatsApp notification', 'error');
+              showToast(data?.error || 'হোয়াটসঅ্যাপ নোটিফিকেশন পাঠানো যায়নি', 'error');
             }
           }
         } catch (err) {

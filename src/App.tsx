@@ -13,6 +13,7 @@ import { ConcurrentSessionModal } from './components/common/ConcurrentSessionMod
 import { AccessDeniedShield } from './components/common/AccessDeniedShield';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { OfflineIndicator } from './components/common/PWAInstallButton';
+import { PushNotificationBanner } from './components/common/PushNotificationBanner';
 import {
   getPortalComponent,
   preloadPortalView,
@@ -76,19 +77,62 @@ const MainLayout: React.FC = () => {
       setIsQRVerifyOpen(true);
     }
 
+    const resolveSafeViewForCurrentUser = (rawView: string): string | null => {
+      const normalized =
+        rawView === 'performance_hub'
+          ? 'student_performance'
+          : rawView === 'diary'
+          ? 'academics'
+          : rawView === 'notices'
+          ? 'notice_board'
+          : rawView;
+
+      if (normalized === 'public_website') return 'public_website';
+      if (
+        Object.prototype.hasOwnProperty.call(CLIENT_VIEW_ALLOWED_ROLES, normalized) &&
+        isUserAuthorizedForView(normalized, currentUserRole, currentUserRoles, currentUserDetails)
+      ) {
+        return normalized;
+      }
+      if (currentUserRole === 'student' || currentUserRole === 'guardian') return 'student_portal';
+      if (currentUserRole === 'teacher') return 'teacher_portal';
+      if (currentUserRole && String(currentUserRole) !== 'guest') return 'dashboard';
+      return null;
+    };
+
     const viewParam = params.get('view');
     if (viewParam && viewParam.trim()) {
-      const normalizedView = viewParam.trim();
-      if (
-        normalizedView === 'public_website' ||
-        Object.prototype.hasOwnProperty.call(CLIENT_VIEW_ALLOWED_ROLES, normalizedView)
-      ) {
-        setCurrentView(normalizedView as any);
+      const safeTarget = resolveSafeViewForCurrentUser(viewParam.trim());
+      if (safeTarget) {
+        setCurrentView(safeTarget as any);
+        try {
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.delete('view');
+          window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+        } catch {}
       }
     }
 
-    return () => window.removeEventListener('open_qr_verify_modal', handleOpenQR);
-  }, [setCurrentView]);
+    const handleSWMessage = (event: MessageEvent) => {
+      const data = event?.data;
+      if (data && data.type === 'ERP_NOTIFICATION_CLICK' && typeof data.actionView === 'string') {
+        const safeTarget = resolveSafeViewForCurrentUser(data.actionView.trim());
+        if (safeTarget) {
+          setCurrentView(safeTarget as any);
+        }
+      }
+    };
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSWMessage);
+    }
+
+    return () => {
+      window.removeEventListener('open_qr_verify_modal', handleOpenQR);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSWMessage);
+      }
+    };
+  }, [setCurrentView, currentUserRole, currentUserRoles, currentUserDetails]);
 
   // Global Command Palette Shortcut (Ctrl+K / Cmd+K)
   useEffect(() => {
@@ -102,9 +146,12 @@ const MainLayout: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Validate Firestore connectivity once on startup
+  // Validate Firestore connectivity once after initial paint so it does not compete with startup asset fetches
   useEffect(() => {
-    void validateFirestoreConnection();
+    const timer = window.setTimeout(() => {
+      void validateFirestoreConnection();
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // Preload active view and gently prefetch only high-frequency portals authorized for currentUserRole
@@ -139,6 +186,7 @@ const MainLayout: React.FC = () => {
 
   const getFontClass = () => {
     switch(institution.brand_typography) {
+      case 'english':
       case 'sans-serif': return 'font-sans';
       case 'serif': return 'font-serif';
       case 'inter': return 'font-inter';
@@ -201,6 +249,7 @@ const MainLayout: React.FC = () => {
           )}
 
           <div className="max-w-7xl mx-auto min-w-0 w-full">
+            <PushNotificationBanner />
             <div className="h-full min-w-0">
               <Suspense fallback={null}>
                 <div key={currentView} className="animate-in fade-in duration-150 h-full min-w-0">

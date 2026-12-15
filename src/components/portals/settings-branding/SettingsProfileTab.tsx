@@ -173,10 +173,36 @@ export const SettingsProfileTab: React.FC<SettingsProfileTabProps> = ({
             <option value="madrasa_qawmi">কওমী মাদ্রাসা (Qawmi Madrasa)</option>
             <option value="madrasa_hifz">তাহফিজুল কুরআন মাদ্রাসা (Hifz Madrasa)</option>
             <option value="school_primary">প্রাথমিক বিদ্যালয় (Primary School)</option>
-            <option value="school_high">উচ্চ বিদ্যালয় ও কলেজ (High School)</option>
+            <option value="school_high">উচ্চ বিদ্যালয় (High School)</option>
+            <option value="college">কলেজ (College)</option>
             <option value="kindergarten">কিন্ডারগার্টেন ও কেজি স্কুল (Kindergarten)</option>
             <option value="islamic_academy">ইসলামিক একাডেমি (Islamic Academy)</option>
             <option value="technical_institute">কারিগরি ও টেকনিক্যাল ইনস্টিটিউট</option>
+            {(() => {
+              const rawCategory = String(category ?? '');
+              const standardCategories = [
+                'madrasa_nurani',
+                'madrasa_qawmi',
+                'madrasa_hifz',
+                'school_primary',
+                'school_high',
+                'college',
+                'kindergarten',
+                'islamic_academy',
+                'technical_institute',
+              ];
+              if (!rawCategory || standardCategories.includes(rawCategory)) return null;
+              const legacyLabels: Record<string, string> = {
+                Noorani_Hafizia: 'নূরানী ও হিফজ মাদ্রাসা (লিগ্যাসি)',
+                Qaumi_Madrasa: 'কওমী মাদ্রাসা (লিগ্যাসি)',
+                Alia_Madrasa: 'আলিয়া মাদ্রাসা (Alia Madrasa)',
+                School: 'জেনারেল স্কুল (School)',
+                College: 'কলেজ (College)',
+                Kindergarten: 'কিন্ডারগার্টেন (Kindergarten)',
+                Coaching: 'কোচিং সেন্টার (Coaching)',
+              };
+              return <option value={rawCategory}>{legacyLabels[rawCategory] ?? rawCategory}</option>;
+            })()}
           </select>
         </div>
 
@@ -240,8 +266,13 @@ export const SettingsProfileTab: React.FC<SettingsProfileTabProps> = ({
             value={addressBn}
             onChange={(e) => setAddressBn(e.target.value)}
             placeholder="গ্রাম, ডাকঘর, উপজেলা, জেলা"
-            className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-hidden"
+            className={`w-full p-2.5 rounded-xl border bg-slate-50/70 dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 outline-hidden ${errClass('address_bn')}`}
           />
+          {validationErrors.address_bn && (
+            <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+              {validationErrors.address_bn}
+            </p>
+          )}
         </div>
 
         <div className="sm:col-span-3">

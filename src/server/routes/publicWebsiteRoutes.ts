@@ -22,6 +22,7 @@ import {
 } from '../../utils/examGradingEngine.ts';
 import { isExamPublishedRecord } from '../examValidators.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 
 interface PublicInquiryRecord {
   id: string;
@@ -102,14 +103,47 @@ function computeMeritPosition(
   tenantSubjects: any[],
   isMadrasa: boolean
 ): number {
+  const targetClassId = String(targetStudent.class_id || '');
   const classmates = (allStudents || []).filter(
-    (s) => String(s.class_id || '') === String(targetStudent.class_id || '')
+    (s) => String(s.class_id || '') === targetClassId
   );
+  const requiredSubjectsCount = (tenantSubjects || []).filter(
+    (sub: any) => !sub?.class_id || sub.class_id === 'all' || String(sub.class_id) === targetClassId
+  ).length;
+
+  // Pre-filter marks for this exam once and bucket by student_id / student_record_id (O(N + M))
+  const examMarksOnly = (normalizedMarks || []).filter((m) =>
+    examCandidateIds.has(String(m.exam_id || ''))
+  );
+  const marksByKey = new Map<string, any[]>();
+  const addBucket = (key: string, mark: any) => {
+    if (!key) return;
+    const arr = marksByKey.get(key);
+    if (arr) arr.push(mark);
+    else marksByKey.set(key, [mark]);
+  };
+  for (const m of examMarksOnly) {
+    if (m.student_id) addBucket(String(m.student_id), m);
+    if (m.student_record_id && String(m.student_record_id) !== String(m.student_id || '')) {
+      addBucket(String(m.student_record_id), m);
+    }
+  }
+
   const ranked = classmates
     .map((cm) => {
-      const cmMarks = (normalizedMarks || []).filter(
-        (m) => examCandidateIds.has(String(m.exam_id || '')) && doesMarkMatchStudent(m, cm)
-      );
+      const seenMarkIds = new Set<string>();
+      const cmMarks: any[] = [];
+      for (const key of [String(cm.student_id || ''), String(cm.id || '')]) {
+        const list = marksByKey.get(key);
+        if (!list) continue;
+        for (const m of list) {
+          const mid = String(m.id || `${m.exam_id}:${m.subject_id}`);
+          if (!seenMarkIds.has(mid) && doesMarkMatchStudent(m, cm)) {
+            seenMarkIds.add(mid);
+            cmMarks.push(m);
+          }
+        }
+      }
       if (cmMarks.length === 0) {
         return {
           id: String(cm.id),
@@ -117,17 +151,25 @@ function computeMeritPosition(
           rollNo: String(cm.roll_no || '9999'),
           isPassed: false,
           hasMarks: false,
+          isFullyEvaluated: false,
           gpa: 0,
           totalObtained: -1,
         };
       }
-      const agg = evaluateStudentMarksAggregate({ marks: cmMarks, subjects: tenantSubjects, isMadrasa });
+      const agg = evaluateStudentMarksAggregate({
+        marks: cmMarks,
+        subjects: tenantSubjects,
+        isMadrasa,
+      });
+      const isFullyEvaluated =
+        requiredSubjectsCount > 0 ? agg.enteredCount >= requiredSubjectsCount : agg.enteredCount > 0;
       return {
         id: String(cm.id),
         studentId: String(cm.student_id || cm.id),
         rollNo: String(cm.roll_no || '9999'),
         isPassed: agg.isPassed,
         hasMarks: agg.enteredCount > 0,
+        isFullyEvaluated,
         gpa: agg.gpa,
         totalObtained: agg.totalObtained,
       };
@@ -185,6 +227,16 @@ export function registerPublicWebsiteRoutes(app: Express) {
       }
       await savePublicRequestsAsync();
 
+      createServerPortalNotification(tenantId, {
+        institution_id: tenantId,
+        target_portal: 'admin',
+        target_roles: ['super_admin', 'institution_admin', 'principal', 'admission_officer'],
+        title: `ওয়েবসাইট অনুসন্ধান: ${record.subject}`,
+        message: `প্রেরক: ${record.name} (${record.mobile}) — ${record.message.slice(0, 180)}`,
+        category: 'general',
+        type: 'system',
+      });
+
       return res.json({
         success: true,
         data: { id: record.id, created_at: record.created_at },
@@ -238,6 +290,15 @@ export function registerPublicWebsiteRoutes(app: Express) {
         publicStore.passwordResetRequests = publicStore.passwordResetRequests.slice(0, 500);
       }
       await savePublicRequestsAsync();
+
+      createServerPortalNotification(tenantId, {
+        institution_id: tenantId,
+        target_portal: 'admin',
+        target_roles: ['super_admin', 'institution_admin', 'principal'],
+        title: `পাসওয়ার্ড রিসেট আবেদন (${record.user_id})`,
+        message: `ইউজার আইডি: ${record.user_id} • যোগাযোগ: ${record.contact}`,
+        type: 'system',
+      });
 
       // Always return a generic response so callers cannot enumerate valid account IDs
       return res.json({
@@ -327,7 +388,7 @@ export function registerPublicWebsiteRoutes(app: Express) {
         .filter((s: any) => s.institution_id === tenantId);
 
       // Exact match only (no fuzzy name search to prevent scraping/PII harvesting)
-      const matchedStudent = scopedStudents.find((s: any) => {
+      const matchedStudents = scopedStudents.filter((s: any) => {
         if (classId && classId !== 'all' && String(s.class_id || '') !== classId) {
           return false;
         }
@@ -344,9 +405,34 @@ export function registerPublicWebsiteRoutes(app: Express) {
         );
       });
 
-      if (!matchedStudent) {
+      if (matchedStudents.length === 0) {
         return res.json({ success: true, found: false });
       }
+      if (matchedStudents.length > 1) {
+        // Prefer an exact unique student_id or admission_no match if present; otherwise report roll collision
+        const exactIdMatch = matchedStudents.find((s: any) => {
+          const sid = normalizeBanglaDigits(String(s.student_id || '')).trim().toLowerCase();
+          const adm = normalizeBanglaDigits(String(s.admission_no || '')).trim().toLowerCase();
+          return (sid && sid === queryLower) || (adm && adm === queryLower);
+        });
+        if (!exactIdMatch) {
+          return res.json({
+            success: true,
+            found: false,
+            ambiguous: true,
+            matchedCount: matchedStudents.length,
+            error: 'একাধিক শ্রেণিতে এই রোল নম্বর পাওয়া গেছে। সঠিক ফলাফল দেখতে শ্রেণি নির্বাচন করুন অথবা স্টুডেন্ট আইডি দিয়ে খুঁজুন।',
+          });
+        }
+      }
+      const matchedStudent =
+        matchedStudents.length === 1
+          ? matchedStudents[0]
+          : matchedStudents.find((s: any) => {
+              const sid = normalizeBanglaDigits(String(s.student_id || '')).trim().toLowerCase();
+              const adm = normalizeBanglaDigits(String(s.admission_no || '')).trim().toLowerCase();
+              return (sid && sid === queryLower) || (adm && adm === queryLower);
+            }) || matchedStudents[0];
 
       const publishedExams = (tenantExams || [])
         .map((raw: any) => {
@@ -450,6 +536,7 @@ export function registerPublicWebsiteRoutes(app: Express) {
           subject_name: m.subject_name,
           max_marks: m.max_marks,
           written_marks: m.written_marks,
+          mcq_marks: m.mcq_marks ?? 0,
           viva_or_practical: m.viva_or_practical,
           total_marks: m.total_marks,
           obtained_marks: m.obtained_marks,

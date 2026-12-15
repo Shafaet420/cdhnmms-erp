@@ -43,10 +43,10 @@ export const FeeCashbookTab: React.FC<FeeCashbookTabProps> = ({
       if (typeFilter === 'Refund' && !isContraOrRefund(t)) return false;
       if (methodFilter !== 'all' && (t.payment_method || 'Cash') !== methodFilter) return false;
       const txDate = String(t.date || '').slice(0, 10);
-      if (fromDate && txDate && txDate < fromDate) return false;
-      if (toDate && txDate && txDate > toDate) return false;
+      if (fromDate && (!txDate || txDate < fromDate)) return false;
+      if (toDate && (!txDate || txDate > toDate)) return false;
       if (q) {
-        const hay = `${t.voucher_no || ''} ${t.category_head || ''} ${t.description || ''} ${t.handled_by || ''} ${t.reference_invoice_no || ''}`.toLowerCase();
+        const hay = `${t.voucher_no || ''} ${t.category_head || ''} ${t.description || ''} ${t.handled_by || ''} ${t.reference_invoice_no || ''} ${t.student_id || ''} ${t.student_name || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -216,7 +216,7 @@ export const FeeCashbookTab: React.FC<FeeCashbookTabProps> = ({
               setSearchQuery(e.target.value);
               setPage(1);
             }}
-            placeholder="ভাউচার, খাত, রশিদ বা বিবরণ..."
+            placeholder="ভাউচার, খাত, রশিদ, আইডি বা বিবরণ..."
             className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 focus:outline-emerald-600"
           />
         </div>

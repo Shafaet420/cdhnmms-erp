@@ -25,7 +25,7 @@ import { ProxyDutySheetTab } from './teacher-proxy/ProxyDutySheetTab';
 import { CLIENT_EXAM_CONTROLLER_ROLES, hasAnyRole } from '../../utils/examRoleGuards';
 
 export const TeacherProxyEnginePortal: React.FC = () => {
-  const { institution, showToast, sendSMSNotification, currentUserRole, currentUserRoles } = useERP();
+  const { institution, showToast, dispatchServerSMSBatch, currentUserRole, currentUserRoles } = useERP();
   const { teachers = [], routines = [], classes = [], subjects = [], attendanceRecords = [] } = useAcademic();
   const canManageProxy = useMemo(
     () => hasAnyRole(currentUserRole, currentUserRoles, [...CLIENT_EXAM_CONTROLLER_ROLES, 'academic_coordinator']),
@@ -319,7 +319,7 @@ export const TeacherProxyEnginePortal: React.FC = () => {
     showToast(`বিকল্প শিক্ষক হিসেবে ${subTeacher.name_bn} বরাদ্দ করা হয়েছে`, 'success');
   };
 
-  const handleSendAllAlerts = () => {
+  const handleSendAllAlerts = async () => {
     if (!canManageProxy) {
       showToast('বিকল্প শিক্ষকদের SMS পাঠানোর অনুমতি আপনার নেই।', 'warning');
       return;
@@ -329,31 +329,42 @@ export const TeacherProxyEnginePortal: React.FC = () => {
       return;
     }
     setIsSendingAlerts(true);
-
-    if (alertTimerRef.current) clearTimeout(alertTimerRef.current);
-    alertTimerRef.current = setTimeout(() => {
-      let sentSmsCount = 0;
+    try {
+      const batchItems: Array<{ to: string; recipient_name: string; template_type: string; message: string }> = [];
       tenantAssignments.forEach((assign) => {
         const subTeacher = activeTeachers.find((t) => t.id === assign.substitute_teacher_id);
         const phone = (subTeacher?.mobile || '').trim();
         if (subTeacher && phone) {
-          sentSmsCount++;
-          const msg = `আসসালামু আলাইকুম ${subTeacher.name_bn}, আজ ${institution.name_bn}-এ ${assign.period_time} (${assign.class_name})-এ বিকল্প ক্লাস হিসেবে আপনার দায়িত্ব নির্ধারণ করা হয়েছে। বিষয়: ${assign.subject_name}, কক্ষ: ${assign.room_number}।`;
-          sendSMSNotification(phone, subTeacher.name_bn, 'Proxy Class Alert', msg);
+          batchItems.push({
+            to: phone,
+            recipient_name: subTeacher.name_bn,
+            template_type: 'Proxy Class Alert',
+            message: `আসসালামু আলাইকুম ${subTeacher.name_bn}, আজ ${institution.name_bn}-এ ${assign.period_time} (${assign.class_name})-এ বিকল্প ক্লাস হিসেবে আপনার দায়িত্ব নির্ধারণ করা হয়েছে। বিষয়: ${assign.subject_name}, কক্ষ: ${assign.room_number}।`,
+          });
         }
       });
 
-      setAssignments((prev) =>
-        prev.map((a) => (isCurrentTenantDayAssignment(a) ? { ...a, status: 'Notified' as const } : a))
-      );
+      if (batchItems.length === 0) {
+        setAssignments((prev) =>
+          prev.map((a) => (isCurrentTenantDayAssignment(a) ? { ...a, status: 'Notified' as const } : a))
+        );
+        showToast('বিকল্প শিক্ষকদের স্ট্যাটাস অবহিত হিসেবে হালনাগাদ হয়েছে (মোবাইল নম্বর পাওয়া যায়নি)।', 'info');
+        return;
+      }
+
+      const res = await dispatchServerSMSBatch({ items: batchItems });
+      if (res.success) {
+        setAssignments((prev) =>
+          prev.map((a) => (isCurrentTenantDayAssignment(a) ? { ...a, status: 'Notified' as const } : a))
+        );
+        showToast(
+          `মোট ${res.sent_count} জন বিকল্প শিক্ষকের মোবাইলে নোটিফিকেশন পাঠানো হয়েছে${res.failed_count > 0 ? ` (${res.failed_count} টি ব্যর্থ)` : ''}!`,
+          res.failed_count > 0 ? 'warning' : 'success'
+        );
+      }
+    } finally {
       setIsSendingAlerts(false);
-      showToast(
-        sentSmsCount > 0
-          ? `মোট ${sentSmsCount} জন বিকল্প শিক্ষকের মোবাইলে নোটিফিকেশন পাঠানো হয়েছে!`
-          : 'বিকল্প শিক্ষকদের স্ট্যাটাস অবহিত হিসেবে হালনাগাদ হয়েছে (মোবাইল নম্বর পাওয়া যায়নি)।',
-        sentSmsCount > 0 ? 'success' : 'info'
-      );
-    }, 700);
+    }
   };
 
   return (

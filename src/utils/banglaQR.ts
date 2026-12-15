@@ -51,11 +51,29 @@ export function generateBanglaQRPayload(options: BanglaQRPayloadOptions): string
     isDynamic = false,
   } = options;
 
+  // Sanitize TLV values to printable ASCII (EMVCo spec requires 1-byte ASCII chars and max 99 length)
+  const toAsciiEmv = (raw: string | undefined, fallback: string, maxLen: number): string => {
+    const cleaned = String(raw ?? '')
+      .replace(/[^\x20-\x7E]/g, '')
+      .trim()
+      .slice(0, Math.min(maxLen, 99));
+    return cleaned || fallback;
+  };
+
   // Format Helper: Tag + Length + Value
   const formatTLV = (tag: string, value: string): string => {
-    const len = value.length.toString().padStart(2, '0');
-    return `${tag}${len}${value}`;
+    const safeVal = value.slice(0, 99);
+    const len = safeVal.length.toString().padStart(2, '0');
+    return `${tag}${len}${safeVal}`;
   };
+
+  const safeMerchantId = toAsciiEmv(merchantId, 'BANGLA-QR-INST', 50);
+  const safeTerminalId = toAsciiEmv(terminalId, '', 25);
+  const safeCategoryCode = toAsciiEmv(categoryCode, '8211', 4);
+  const safeCurrencyCode = toAsciiEmv(currencyCode, '050', 3);
+  const safeMerchantName = toAsciiEmv(String(merchantName || '').replace(/[^\w\s-]/g, ''), 'INSTITUTION', 25);
+  const safeCity = toAsciiEmv(city, 'Dhaka', 15);
+  const safeReferenceNo = toAsciiEmv(referenceNo, '', 25);
 
   // 00: Payload Format Indicator ("01")
   let payload = formatTLV('00', '01');
@@ -66,17 +84,17 @@ export function generateBanglaQRPayload(options: BanglaQRPayloadOptions): string
   // 26: Merchant Account Information (Bangladesh Bank Bangla QR National ID)
   // Subtags: 00 = GUID ("com.bb.banglaqr"), 01 = Merchant ID
   const subGUID = formatTLV('00', 'com.bb.banglaqr');
-  const subMID = formatTLV('01', merchantId);
+  const subMID = formatTLV('01', safeMerchantId);
   payload += formatTLV('26', `${subGUID}${subMID}`);
 
   // 52: Merchant Category Code (MCC)
-  payload += formatTLV('52', categoryCode);
+  payload += formatTLV('52', safeCategoryCode);
 
   // 53: Transaction Currency ("050" = BDT)
-  payload += formatTLV('53', currencyCode);
+  payload += formatTLV('53', safeCurrencyCode);
 
   // 54: Transaction Amount (if specified)
-  if (amount && amount > 0) {
+  if (amount && Number.isFinite(amount) && amount > 0) {
     payload += formatTLV('54', amount.toFixed(2));
   }
 
@@ -84,16 +102,15 @@ export function generateBanglaQRPayload(options: BanglaQRPayloadOptions): string
   payload += formatTLV('58', 'BD');
 
   // 59: Merchant Name (Max 25 chars ASCII)
-  const cleanName = merchantName.replace(/[^\w\s-]/g, '').slice(0, 25) || 'CDHNMS';
-  payload += formatTLV('59', cleanName);
+  payload += formatTLV('59', safeMerchantName);
 
-  // 60: Merchant City
-  payload += formatTLV('60', city.slice(0, 15));
+  // 60: Merchant City (Max 15 chars ASCII)
+  payload += formatTLV('60', safeCity);
 
   // 62: Additional Data Field (Reference / Terminal)
   let sub62 = '';
-  if (terminalId) sub62 += formatTLV('07', terminalId);
-  if (referenceNo) sub62 += formatTLV('01', referenceNo.slice(0, 25));
+  if (safeTerminalId) sub62 += formatTLV('07', safeTerminalId);
+  if (safeReferenceNo) sub62 += formatTLV('01', safeReferenceNo);
   if (sub62) {
     payload += formatTLV('62', sub62);
   }
@@ -110,7 +127,7 @@ export function generateBanglaQRPayload(options: BanglaQRPayloadOptions): string
 function computeCRC16(str: string): string {
   let crc = 0xffff;
   for (let c = 0; c < str.length; c++) {
-    crc ^= str.charCodeAt(c) << 8;
+    crc ^= (str.charCodeAt(c) & 0xff) << 8;
     for (let i = 0; i < 8; i++) {
       if ((crc & 0x8000) !== 0) {
         crc = (crc << 1) ^ 0x1021;

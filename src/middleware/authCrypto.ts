@@ -115,13 +115,22 @@ function isSecureRequest(req?: Request): boolean {
 /**
  * Sets an HttpOnly signed session cookie compatible with AI Studio cross-site preview iframes.
  */
-export function setSessionCookie(res: Response, token: string, req?: Request): void {
+export function setSessionCookie(
+  res: Response,
+  token: string,
+  req?: Request,
+  maxAgeSec: number = SESSION_COOKIE_MAX_AGE_SEC
+): void {
   const secure = isSecureRequest(req);
+  const safeMaxAge =
+    Number.isFinite(maxAgeSec) && maxAgeSec >= 60
+      ? Math.floor(maxAgeSec)
+      : SESSION_COOKIE_MAX_AGE_SEC;
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
-    `Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`,
+    `Max-Age=${safeMaxAge}`,
   ];
   if (secure) {
     parts.push('Secure', 'SameSite=None', 'Partitioned');

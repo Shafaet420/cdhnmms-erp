@@ -211,7 +211,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
         createMobile,
         createNameBn,
         'Credentials',
-        `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। ইউজার আইডি: ${username}, পাসওয়ার্ড: ${pass}`
+        `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। লগইন আইডি: ${username}। অফিস থেকে প্রদত্ত প্রাথমিক পাসওয়ার্ড দিয়ে লগইন করে দ্রুত পরিবর্তন করুন।`
       );
     }
 
@@ -424,7 +424,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
             />
             <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
               <Send className="w-3.5 h-3.5 text-emerald-600" />
-              <span>তৈরি শেষে ইউজারের মোবাইলে আইডি ও পাসওয়ার্ড এসএমএস করুন</span>
+              <span>তৈরি শেষে ইউজারের মোবাইলে একাউন্ট সক্রিয়করণ ও আইডি এসএমএস করুন</span>
             </div>
           </label>
         </div>

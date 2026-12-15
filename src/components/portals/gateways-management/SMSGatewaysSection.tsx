@@ -1,51 +1,129 @@
-import React, { useState, useEffect } from 'react';
-import { Institution, SMSGatewayConfig } from '../../../types';
-import { RefreshCw, Send, Save } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Institution,
+  TenantMessagingSummary,
+  InstitutionMessagingQuota,
+  SMSQueueItem,
+} from '../../../types';
+import {
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  MessageSquare,
+  MessageCircle,
+  Lock,
+  History,
+  AlertTriangle,
+  ExternalLink,
+} from 'lucide-react';
 
 interface SMSGatewaysSectionProps {
-  smsGateways: SMSGatewayConfig[];
-  editingSMS: Record<string, Partial<SMSGatewayConfig>>;
-  activeSMSGateway: SMSGatewayConfig;
   selectedInstitution: Institution;
   effectiveInstId: string;
-  testingProvider: string | null;
-  onSMSChange: (provider: string, field: keyof SMSGatewayConfig, value: any) => void;
-  onSaveSMS: (provider: string) => void;
-  onSetDefaultSMS: (provider: string, instId: string) => void;
-  onTestSMSConnection: (provider: string) => void;
-  onSendSMSNotification: (mobile: string, recipient: string, template: any, message: string) => void;
-  showToast: (msg: string, type?: any) => void;
+  isSuperAdmin?: boolean;
+  canManage?: boolean;
+  messagingSummary: TenantMessagingSummary | null;
+  isQuotaLoading?: boolean;
+  onRefreshQuota: (instId?: string) => Promise<TenantMessagingSummary | null>;
+  onDispatchTestSMS: (params: {
+    to: string;
+    recipient_name?: string;
+    template_type?: SMSQueueItem['template_type'];
+    message: string;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    units_used?: number;
+    quota?: InstitutionMessagingQuota;
+  }>;
+  onOpenSuperAdminConsole?: () => void;
+  showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
 export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
-  smsGateways,
-  editingSMS,
-  activeSMSGateway,
   selectedInstitution,
   effectiveInstId,
-  testingProvider,
-  onSMSChange,
-  onSaveSMS,
-  onSetDefaultSMS,
-  onTestSMSConnection,
-  onSendSMSNotification,
+  isSuperAdmin = false,
+  canManage = true,
+  messagingSummary,
+  isQuotaLoading = false,
+  onRefreshQuota,
+  onDispatchTestSMS,
+  onOpenSuperAdminConsole,
   showToast,
 }) => {
+  const [channelFilter, setChannelFilter] = useState<'all' | 'sms' | 'whatsapp'>('all');
   const [testSmsMobile, setTestSmsMobile] = useState(selectedInstitution.phone || '');
   const [testSmsMessage, setTestSmsMessage] = useState(
-    `আসসালামু আলাইকুম, এটি ${selectedInstitution.name_bn}-এর লাইভ এসএমএস গেটওয়ে টেস্ট বার্তা।`
+    `আসসালামু আলাইকুম, এটি ${selectedInstitution.name_bn}-এর পরীক্ষামূলক এসএমএস বার্তা।`
   );
   const [isSendingTestSms, setIsSendingTestSms] = useState(false);
 
   useEffect(() => {
     setTestSmsMobile(selectedInstitution.phone || '');
     setTestSmsMessage(
-      `আসসালামু আলাইকুম, এটি ${selectedInstitution.name_bn}-এর লাইভ এসএমএস গেটওয়ে টেস্ট বার্তা।`
+      `আসসালামু আলাইকুম, এটি ${selectedInstitution.name_bn}-এর পরীক্ষামূলক এসএমএস বার্তা।`
     );
-  }, [selectedInstitution.id, selectedInstitution.phone, selectedInstitution.name_bn]);
+    void onRefreshQuota(effectiveInstId);
+  }, [effectiveInstId, selectedInstitution.phone, selectedInstitution.name_bn, onRefreshQuota]);
 
-  const handleSendTestSMS = (e: React.FormEvent) => {
+  const quota = messagingSummary?.quota;
+  const globalSmsOn = messagingSummary?.global_sms_enabled ?? true;
+  const globalWaOn = messagingSummary?.global_whatsapp_enabled ?? true;
+  const smsEnabled = Boolean(globalSmsOn && (quota?.sms_enabled ?? false));
+  const waEnabled = Boolean(globalWaOn && (quota?.whatsapp_enabled ?? false));
+  const smsRemaining = Number(quota?.sms_remaining ?? 0);
+  const smsTotal = Number(quota?.sms_total_allocated ?? 0);
+  const smsUsed = Number(quota?.sms_used ?? 0);
+  const waRemaining = Number(quota?.whatsapp_remaining ?? 0);
+  const waTotal = Number(quota?.whatsapp_total_allocated ?? 0);
+  const waUsed = Number(quota?.whatsapp_used ?? 0);
+
+  const ledger = useMemo(() => {
+    const items = messagingSummary?.ledger || [];
+    if (channelFilter === 'all') return items;
+    return items.filter((entry) => entry.channel === channelFilter);
+  }, [messagingSummary?.ledger, channelFilter]);
+
+  const canSendTestNow = canManage && smsEnabled && smsRemaining > 0;
+
+  const formatDateBn = (iso?: string) => {
+    if (!iso) return '—';
+    try {
+      return new Date(iso).toLocaleString('bn-BD', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const ledgerTypeLabel = (type: string) => {
+    if (type === 'purchase') return 'প্যাক ক্রয়';
+    if (type === 'allocation') return 'ফ্রি বরাদ্দ';
+    if (type === 'deduction') return 'কোটা কর্তন';
+    return 'সমন্বয়';
+  };
+
+  const handleSendTestSMS = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManage) {
+      showToast('টেস্ট এসএমএস পাঠানোর অনুমতি শুধুমাত্র প্রশাসকের।', 'error');
+      return;
+    }
+    if (!smsEnabled) {
+      showToast('আপনার প্রতিষ্ঠানের জন্য SMS সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে।', 'warning');
+      return;
+    }
+    if (smsRemaining <= 0) {
+      showToast('পর্যাপ্ত SMS ব্যালেন্স নেই। নতুন প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।', 'warning');
+      return;
+    }
     const cleanMobile = testSmsMobile.trim();
     const cleanMsg = testSmsMessage.trim();
     if (!cleanMobile || !/^[0-9+\-\s]{7,20}$/.test(cleanMobile)) {
@@ -57,226 +135,293 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
       return;
     }
     setIsSendingTestSms(true);
-    setTimeout(() => {
-      onSendSMSNotification(cleanMobile, 'টেস্ট গ্রাহক', 'System Test', cleanMsg);
+    try {
+      const res = await onDispatchTestSMS({
+        to: cleanMobile,
+        recipient_name: 'টেস্ট গ্রাহক',
+        template_type: 'General',
+        message: cleanMsg,
+      });
+      if (res.success) {
+        showToast(
+          `${cleanMobile} নম্বরে টেস্ট এসএমএস পাঠানো হয়েছে (${res.units_used || 1} ক্রেডিট ব্যবহৃত)।`,
+          'success'
+        );
+      }
+    } finally {
       setIsSendingTestSms(false);
-      showToast(`টেস্ট এসএমএস সফলভাবে ${cleanMobile} নম্বরে পাঠানো হয়েছে!`, 'success');
-    }, 800);
+    }
   };
 
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {smsGateways.map((gw) => {
-          const currentValues: SMSGatewayConfig = {
-            ...gw,
-            ...(editingSMS[gw.provider] || {}),
-          };
+    <div className="space-y-5">
+      {/* Centralized Policy Notice */}
+      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
+            <Lock className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              কেন্দ্রীয় বাল্ক SMS ও WhatsApp ব্যালেন্স (শুধুমাত্র দেখার জন্য)
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              সকল প্রতিষ্ঠানের SMS ও WhatsApp API কেন্দ্রীয়ভাবে সুপার এডমিন পরিচালনা করেন। এখান থেকে আপনার প্রতিষ্ঠানের অবশিষ্ট ব্যালেন্স এবং সুপার এডমিন থেকে নেওয়া/কেনা প্যাকের হিসাব দেখতে পারবেন।
+            </p>
+          </div>
+        </div>
 
-          const isDefault = gw.is_active_default;
-
-          return (
-            <div
-              key={gw.provider}
-              className={`bg-white dark:bg-slate-800 rounded-3xl border p-6 shadow-xs flex flex-col justify-between transition-all ${
-                isDefault
-                  ? 'border-emerald-500 dark:border-emerald-600 ring-2 ring-emerald-500/20'
-                  : 'border-slate-200 dark:border-slate-700'
-              }`}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void onRefreshQuota(effectiveInstId)}
+            disabled={isQuotaLoading}
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isQuotaLoading ? 'animate-spin' : ''}`} />
+            ব্যালেন্স রিফ্রেশ
+          </button>
+          {isSuperAdmin && onOpenSuperAdminConsole && (
+            <button
+              type="button"
+              onClick={onOpenSuperAdminConsole}
+              className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <div className="space-y-5">
-                {/* Header */}
-                <div className="flex items-start justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-700 text-white flex items-center justify-center font-black text-sm shadow-xs">
-                      SMS
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          {gw.title_bn}
-                        </h3>
-                        {isDefault && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300">
-                            ডিফল্ট গেটওয়ে
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {gw.provider} Telecom Direct Routing
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col items-end gap-1">
-                    {!isDefault && (
-                      <button
-                        type="button"
-                        onClick={() => onSetDefaultSMS(gw.provider, effectiveInstId)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold border border-emerald-300 dark:border-emerald-800 transition-colors"
-                      >
-                        ডিফল্ট করুন
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Live Balance Banner */}
-                <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 rounded-2xl border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">
-                      বর্তমান ব্যালেন্স ও কোটা
-                    </span>
-                    <div className="text-xl font-black text-emerald-950 dark:text-white font-mono mt-0.5">
-                      ৳{(Number(currentValues.balance) || 0).toFixed(2)}{' '}
-                      <span className="text-xs font-normal text-emerald-700 dark:text-emerald-400">
-                        (প্রায় {Math.round((Number(currentValues.balance) || 0) / 0.35)} টি এসএমএস)
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
-                      সর্বশেষ চেক: {currentValues.last_checked || 'এখনই'}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onTestSMSConnection(gw.provider)}
-                    disabled={testingProvider === gw.provider}
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold shadow-2xs border border-emerald-200 dark:border-emerald-700 flex items-center gap-1.5 hover:bg-emerald-50 transition-colors cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${
-                        testingProvider === gw.provider ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>ব্যালেন্স রিফ্রেশ</span>
-                  </button>
-                </div>
-
-                {/* Inputs */}
-                <div className="space-y-3 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      এপিআই কী (API Key / Auth Token):
-                    </label>
-                    <input
-                      type="password"
-                      value={currentValues.api_key}
-                      onChange={(e) => onSMSChange(gw.provider, 'api_key', e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        অনুমোদিত প্রেরক আইডি (Sender ID):
-                      </label>
-                      <input
-                        type="text"
-                        value={currentValues.sender_id}
-                        onChange={(e) => onSMSChange(gw.provider, 'sender_id', e.target.value)}
-                        className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-bold"
-                        placeholder={`e.g. ${selectedInstitution.code || 'INST'}`}
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        এসএমএস রেট (প্রতি মেসেজ):
-                      </label>
-                      <input
-                        type="text"
-                        readOnly
-                        value="৳০.৩৫ / SMS (নন-মাস্কিং)"
-                        className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900/70 text-slate-500 font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      এপিআই এন্ডপয়েন্ট (API Endpoint):
-                    </label>
-                    <input
-                      type="text"
-                      value={currentValues.api_endpoint}
-                      onChange={(e) => onSMSChange(gw.provider, 'api_endpoint', e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-[11px]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Actions */}
-              <div className="flex items-center gap-2 pt-5 mt-5 border-t border-slate-100 dark:border-slate-700">
-                <button
-                  type="button"
-                  onClick={() => onSaveSMS(gw.provider)}
-                  className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>সেটিংস সংরক্ষণ</span>
-                </button>
-              </div>
-            </div>
-          );
-        })}
+              <ExternalLink className="w-3.5 h-3.5" />
+              সুপার এডমিন API ও কোটা কন্ট্রোল
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Test SMS Quick Broadcast Console */}
-      <div className="bg-white dark:bg-slate-800 p-6 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-700">
-          <div className="flex items-center gap-2.5">
-            <Send className="w-5 h-5 text-emerald-600" />
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              তাৎক্ষণিক টেস্ট এসএমএস কনসোল (Live SMS Dispatch Test)
+      {/* 4-Column Read-Only Balance Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
+            <span>বর্তমান বাকি SMS</span>
+            <MessageSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+            {smsRemaining.toLocaleString('en-US')}
+          </div>
+          <div className="mt-1.5 text-[11px] font-semibold">
+            {!globalSmsOn ? (
+              <span className="text-rose-600 dark:text-rose-400">কেন্দ্রীয় সার্ভিস বন্ধ</span>
+            ) : !quota?.sms_enabled ? (
+              <span className="text-rose-600 dark:text-rose-400">সুপার এডমিন কর্তৃক বন্ধ</span>
+            ) : smsRemaining <= 0 ? (
+              <span className="text-amber-600 dark:text-amber-400">ব্যালেন্স শেষ — রিচার্জ প্রয়োজন</span>
+            ) : (
+              <span className="text-emerald-700 dark:text-emerald-400">সার্ভিস সচল আছে</span>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
+            <span>মোট কেনা / বরাদ্দ SMS</span>
+            <ShieldCheck className="w-4 h-4 text-slate-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+            {smsTotal.toLocaleString('en-US')}
+          </div>
+          <p className="mt-1.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+            মোট ব্যবহৃত: {smsUsed.toLocaleString('en-US')} টি
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
+            <span>বর্তমান বাকি WhatsApp</span>
+            <MessageCircle className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+            {waRemaining.toLocaleString('en-US')}
+          </div>
+          <div className="mt-1.5 text-[11px] font-semibold">
+            {!globalWaOn ? (
+              <span className="text-rose-600 dark:text-rose-400">কেন্দ্রীয় সার্ভিস বন্ধ</span>
+            ) : !quota?.whatsapp_enabled ? (
+              <span className="text-slate-500 dark:text-slate-400">সুপার এডমিন কর্তৃক বন্ধ</span>
+            ) : waRemaining <= 0 ? (
+              <span className="text-amber-600 dark:text-amber-400">ব্যালেন্স শেষ</span>
+            ) : (
+              <span className="text-teal-700 dark:text-teal-400">সার্ভিস সচল আছে</span>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
+            <span>মোট কেনা / বরাদ্দ WhatsApp</span>
+            <ShieldCheck className="w-4 h-4 text-slate-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+            {waTotal.toLocaleString('en-US')}
+          </div>
+          <p className="mt-1.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+            মোট ব্যবহৃত: {waUsed.toLocaleString('en-US')} টি
+          </p>
+        </div>
+      </div>
+
+      {/* Purchase & Allocation History Table (Own Institution Only) */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-emerald-600" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              সুপার এডমিন থেকে নেওয়া ও কেনা SMS / WhatsApp হিস্ট্রি
             </h3>
           </div>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            সক্রিয় গেটওয়ে:{' '}
-            <strong className="text-emerald-600 font-bold">
-              {activeSMSGateway.title_bn}
-            </strong>
+          <div className="flex items-center gap-1.5">
+            {[
+              { id: 'all', label: 'সব' },
+              { id: 'sms', label: 'SMS' },
+              { id: 'whatsapp', label: 'WhatsApp' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setChannelFilter(tab.id as any)}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
+                  channelFilter === tab.id
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 text-slate-600 dark:text-slate-300">
+                <th className="py-3 px-4 font-semibold">তারিখ ও সময়</th>
+                <th className="py-3 px-4 font-semibold">চ্যানেল ও ধরন</th>
+                <th className="py-3 px-4 font-semibold text-right">পরিমাণ</th>
+                <th className="py-3 px-4 font-semibold text-right">মূল্য (৳)</th>
+                <th className="py-3 px-4 font-semibold text-right">পরবর্তী ব্যালেন্স</th>
+                <th className="py-3 px-4 font-semibold">বিবরণ / নোট</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {ledger.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-slate-500">
+                    এখনো কোনো SMS বা WhatsApp ক্রয়/বরাদ্দ রেকর্ড পাওয়া যায়নি।
+                  </td>
+                </tr>
+              ) : (
+                ledger.map((entry) => {
+                  const isNeg = entry.quantity < 0;
+                  return (
+                    <tr key={entry.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                      <td className="py-3 px-4 whitespace-nowrap tabular-nums text-slate-600 dark:text-slate-300">
+                        {formatDateBn(entry.created_at)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="font-bold uppercase text-slate-800 dark:text-slate-200">
+                          {entry.channel}
+                        </span>
+                        <span className="text-slate-400 mx-1">•</span>
+                        <span className="text-slate-600 dark:text-slate-300">{ledgerTypeLabel(entry.type)}</span>
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-bold tabular-nums ${
+                          isNeg
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {isNeg ? '' : '+'}
+                        {entry.quantity.toLocaleString('en-US')}
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums text-slate-700 dark:text-slate-300">
+                        {entry.total_price_bdt && entry.total_price_bdt > 0
+                          ? `৳ ${entry.total_price_bdt.toLocaleString('en-US')}`
+                          : '—'}
+                      </td>
+                      <td className="py-3 px-4 text-right font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                        {entry.balance_after.toLocaleString('en-US')}
+                      </td>
+                      <td className="py-3 px-4 text-slate-700 dark:text-slate-300">{entry.note}</td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Live Test SMS Dispatch Console (Uses Central Master API & Deducts Real Quota) */}
+      <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4">
+        <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <Send className="w-4 h-4 text-emerald-600" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              তাৎক্ষণিক টেস্ট SMS পাঠান
+            </h3>
+          </div>
+          <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            অবশিষ্ট ক্রেডিট: <strong className="text-slate-900 dark:text-slate-100">{smsRemaining.toLocaleString('en-US')}</strong>
           </span>
         </div>
 
+        {!canSendTestNow && (
+          <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              {!smsEnabled
+                ? 'আপনার প্রতিষ্ঠানের SMS সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে।'
+                : 'SMS ব্যালেন্স শেষ হয়ে গেছে। নতুন SMS প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।'}
+            </span>
+          </div>
+        )}
+
         <form onSubmit={handleSendTestSMS} className="space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-1">
-              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                প্রাপকের মোবাইল নম্বর:
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                প্রাপকের মোবাইল নম্বর
               </label>
               <input
                 type="text"
+                disabled={!canSendTestNow}
                 value={testSmsMobile}
                 onChange={(e) => setTestSmsMobile(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono font-bold"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-mono disabled:opacity-50"
                 placeholder="018XXXXXXXX"
                 required
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                এসএমএস বার্তা (বার্তা প্রিভিউ):
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                এসএমএস বার্তা
               </label>
               <input
                 type="text"
+                disabled={!canSendTestNow}
                 value={testSmsMessage}
                 onChange={(e) => setTestSmsMessage(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-50"
                 required
               />
             </div>
           </div>
 
-          <div className="flex justify-end pt-1">
+          <div className="flex justify-end">
             <button
               type="submit"
-              disabled={isSendingTestSms}
-              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-2 cursor-pointer transition-colors"
+              disabled={!canSendTestNow || isSendingTestSms}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <Send className="w-4 h-4" />
-              <span>{isSendingTestSms ? 'পাঠানো হচ্ছে...' : 'টেস্ট এসএমএস পাঠান'}</span>
+              <Send className="w-3.5 h-3.5" />
+              {isSendingTestSms ? 'পাঠানো হচ্ছে...' : 'টেস্ট SMS পাঠান'}
             </button>
           </div>
         </form>

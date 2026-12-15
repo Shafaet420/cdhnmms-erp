@@ -40,6 +40,7 @@ import {
   matchesGuardianMobileIdentity,
 } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
+import { evaluateTenantAccessPolicy } from '../tenantPolicyGuard.ts';
 
 export function registerAuthRoutes(app: Express) {
   // User Profile Route with Login Rate Limiter & Brute-force Shield
@@ -59,6 +60,23 @@ export function registerAuthRoutes(app: Express) {
           error: 'Forbidden: এই ইমেইল বা অ্যাকাউন্টের জন্য কোনো অ্যাডমিন বা সিস্টেম রোল বরাদ্দ নেই।',
         });
       }
+      const isSuperAuthority = Boolean(
+        authority.is_super_admin ||
+          authority.role === 'super_admin' ||
+          (Array.isArray(authority.roles) && authority.roles.includes('super_admin'))
+      );
+      const policy = await evaluateTenantAccessPolicy(
+        authority.institution_id || tenantId || 'inst-001',
+        clientIp,
+        isSuperAuthority
+      );
+      if (!policy.allowed) {
+        return res.status(policy.status || 403).json({
+          success: false,
+          code: policy.code,
+          error: policy.error || 'Access blocked by institution security policy',
+        });
+      }
       const user = await getOrCreateUser(req.user.uid, (req.user as any).email || '');
       const { token: sessionToken, session } = issueServerSession({
         uid: user.uid,
@@ -68,7 +86,8 @@ export function registerAuthRoutes(app: Express) {
         institution_id: authority.institution_id,
       });
       recordSuccessfulLogin(clientIp, user.uid);
-      setSessionCookie(res, sessionToken, req);
+      const cookieMaxAgeSec = Math.max(60, Math.floor((session.expiresAt - session.issuedAt) / 1000));
+      setSessionCookie(res, sessionToken, req, cookieMaxAgeSec);
       res.json({ success: true, user: { ...user, role: authority.role, institution_id: authority.institution_id }, sessionToken, session });
     } catch (error: any) {
       recordFailedLogin(clientIp);
@@ -92,6 +111,7 @@ export function registerAuthRoutes(app: Express) {
 
       // Cross-check against authoritative tenant records (students, teachers, staff, and system accounts) to prevent role spoofing
       let knownRecordRole: string | null = null;
+      const knownRecordRoles: string[] = [];
       const knownSecrets: string[] = [];
       const knownAliases: string[] = [];
 
@@ -195,6 +215,10 @@ export function registerAuthRoutes(app: Express) {
                 });
               }
               knownRecordRole = matchedTeacher.role || matchedTeacher.metaPayload?.role || 'teacher';
+              const teacherDbRoles = matchedTeacher.roles || matchedTeacher.metaPayload?.roles;
+              if (Array.isArray(teacherDbRoles)) {
+                teacherDbRoles.forEach((r: any) => r && knownRecordRoles.push(String(r)));
+              }
               knownSecrets.push(SEED_DEFAULT_PASSWORD_HASH);
               const mob = matchedTeacher.mobile || matchedTeacher.metaPayload?.mobile;
               const email = matchedTeacher.email || matchedTeacher.metaPayload?.email;
@@ -240,6 +264,10 @@ export function registerAuthRoutes(app: Express) {
                 });
               }
               knownRecordRole = matchedStaff.role || matchedStaff.metaPayload?.role || 'office_staff';
+              const staffDbRoles = matchedStaff.roles || matchedStaff.metaPayload?.roles;
+              if (Array.isArray(staffDbRoles)) {
+                staffDbRoles.forEach((r: any) => r && knownRecordRoles.push(String(r)));
+              }
               knownSecrets.push(SEED_DEFAULT_PASSWORD_HASH);
               const mob = matchedStaff.mobile || matchedStaff.metaPayload?.mobile;
               const email = matchedStaff.email || matchedStaff.metaPayload?.email;
@@ -272,6 +300,7 @@ export function registerAuthRoutes(app: Express) {
         roles,
         institution_id: resolvedInst,
         knownRecordRole,
+        knownRecordRoles,
         knownSecrets,
         knownAliases,
         password,
@@ -286,16 +315,31 @@ export function registerAuthRoutes(app: Express) {
         });
       }
 
+      const isSuperEligible = Boolean(
+        eligibility.cleanRole === 'super_admin' ||
+          (Array.isArray(eligibility.cleanRoles) && eligibility.cleanRoles.includes('super_admin'))
+      );
+      const policy = await evaluateTenantAccessPolicy(resolvedInst, clientIp, isSuperEligible);
+      if (!policy.allowed) {
+        return res.status(policy.status || 403).json({
+          success: false,
+          code: policy.code,
+          error: policy.error || 'Access blocked by institution security policy',
+        });
+      }
+
       const { token, session } = issueServerSession({
         uid: cleanUid,
         name: String(name || uid),
         role: eligibility.cleanRole,
         roles: eligibility.cleanRoles,
         institution_id: resolvedInst,
+        allowExtendedPortalTtl: eligibility.isAutoLogoutExemptSession,
       });
 
       recordSuccessfulLogin(clientIp, cleanUid);
-      setSessionCookie(res, token, req);
+      const cookieMaxAgeSec = Math.max(60, Math.floor((session.expiresAt - session.issuedAt) / 1000));
+      setSessionCookie(res, token, req, cookieMaxAgeSec);
       res.json({
         success: true,
         sessionToken: token,

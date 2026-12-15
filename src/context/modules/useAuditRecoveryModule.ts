@@ -196,8 +196,9 @@ export const useAuditRecoveryModule = ({
                   institution_id: instId,
                 };
             if (isStaffBundle) {
-              safeStorage.setJSON(`cdhnms_security_settings_${instId}`, merged);
-              safeStorage.setJSON('cdhnms_security_settings', merged);
+              const { hmac_secret_salt: _omitSalt, ...storageSafeSec } = merged;
+              safeStorage.setJSON(`cdhnms_security_settings_${instId}`, storageSafeSec);
+              safeStorage.setJSON('cdhnms_security_settings', storageSafeSec);
             }
             return merged;
           });
@@ -341,7 +342,7 @@ export const useAuditRecoveryModule = ({
     return verifyAuditLogChain(tenantScopedLogs);
   }, [auditLogs, activeInstitutionId, institution.id]);
 
-  const clearAuditLogs = () => {
+  const clearAuditLogs = (targetInstId?: string) => {
     if (
       !isSuperAdminUser &&
       !hasDeleteAuthority({
@@ -354,9 +355,16 @@ export const useAuditRecoveryModule = ({
       showToast('অডিট লগ মুছে ফেলার অনুমতি শুধু সুপার এডমিন, প্রতিষ্ঠান এডমিন ও প্রধান শিক্ষকের রয়েছে।', 'error');
       return;
     }
-    const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+    if (isSuperAdminUser && targetInstId === 'ALL') {
+      setAuditLogs([]);
+      return;
+    }
+    const scopeInstId =
+      isSuperAdminUser && targetInstId && targetInstId !== 'ALL'
+        ? targetInstId
+        : activeInstitutionId || institution.id || 'inst-001';
     setAuditLogs((prev) =>
-      prev.filter((l) => (l.institution_id || 'inst-001') !== currentInstId)
+      prev.filter((l) => (l.institution_id || 'inst-001') !== scopeInstId)
     );
   };
 
@@ -372,7 +380,13 @@ export const useAuditRecoveryModule = ({
         return { syncedCount: 0, failedCount: 0 };
       }
 
-      const pendingQueue = offlineSyncQueueRef.current.filter((q) => !q.synced);
+      const pendingQueue = offlineSyncQueueRef.current
+        .filter((q) => !q.synced)
+        .sort((a, b) => {
+          const ta = Date.parse(a.created_at || '') || 0;
+          const tb = Date.parse(b.created_at || '') || 0;
+          return ta - tb;
+        });
       if (pendingQueue.length === 0) {
         return { syncedCount: 0, failedCount: 0 };
       }
@@ -887,8 +901,9 @@ export const useAuditRecoveryModule = ({
       setDatabaseSnapshots((prev) => [snapshotRecord, ...prev.slice(0, 19)]);
       setSecuritySettings((prev) => {
         const nextSec = { ...prev, institution_id: currentInstId, last_snapshot_at: snapshotPkg.created_at };
-        safeStorage.setJSON(`cdhnms_security_settings_${currentInstId}`, nextSec);
-        safeStorage.setJSON('cdhnms_security_settings', nextSec);
+        const { hmac_secret_salt: _omitSalt, ...storageSafeSec } = nextSec;
+        safeStorage.setJSON(`cdhnms_security_settings_${currentInstId}`, storageSafeSec);
+        safeStorage.setJSON('cdhnms_security_settings', storageSafeSec);
         return nextSec;
       });
 
@@ -1124,8 +1139,9 @@ export const useAuditRecoveryModule = ({
                 ? prev
                 : { ...initialSecuritySettings, institution_id: targetInstId };
             const nextSec = { ...base, ...payload.securitySettings, institution_id: targetInstId };
-            safeStorage.setJSON(`cdhnms_security_settings_${targetInstId}`, nextSec);
-            safeStorage.setJSON('cdhnms_security_settings', nextSec);
+            const { hmac_secret_salt: _omitSalt, ...storageSafeSec } = nextSec;
+            safeStorage.setJSON(`cdhnms_security_settings_${targetInstId}`, storageSafeSec);
+            safeStorage.setJSON('cdhnms_security_settings', storageSafeSec);
             return nextSec;
           });
         }

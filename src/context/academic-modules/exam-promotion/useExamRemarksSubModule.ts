@@ -72,125 +72,165 @@ export function useExamRemarksSubModule({
     });
   };
 
-  const syncExamRemarksAtomicToServer = (
+  const syncExamRemarksAtomicToServer = async (
     examId: string,
     entries: Array<{ studentId: string; altStudentId?: string; remark: string }>,
     prevMap: Record<string, string>,
     targetInstId: string
-  ) => {
-    if (!examId) return;
-    fetchWithAuthRetry(
-      `/api/exams/${encodeURIComponent(examId)}/remarks`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entries }),
-      },
-      targetInstId
-    )
-      .then(async (res) => {
-        const body = await res.json().catch(() => null);
-        if (!res.ok || body?.success === false) {
-          setExamRemarksByTenant((prev) => ({ ...prev, [targetInstId]: prevMap }));
-          safeStorage.setItem(`cdhnms_ai_remarks_${targetInstId}`, JSON.stringify(prevMap));
-          showToast(
-            body?.error || 'মন্তব্য সংরক্ষণ করা যায়নি (পরীক্ষা লকড বা অনুমতি সীমাবদ্ধ)।',
-            'error'
+  ): Promise<boolean> => {
+    if (!examId) return false;
+    try {
+      const res = await fetchWithAuthRetry(
+        `/api/exams/${encodeURIComponent(examId)}/remarks`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entries }),
+        },
+        targetInstId
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok || body?.success === false) {
+        setExamRemarksByTenant((prev) => ({ ...prev, [targetInstId]: prevMap }));
+        safeStorage.setItem(`cdhnms_ai_remarks_${targetInstId}`, JSON.stringify(prevMap));
+        showToast(
+          body?.error || 'মন্তব্য সংরক্ষণ করা যায়নি (পরীক্ষা লকড বা অনুমতি সীমাবদ্ধ)।',
+          'error'
+        );
+        return false;
+      }
+      if (body?.data?.examRemarks && typeof body.data.examRemarks === 'object') {
+        setExamRemarksByTenant((prev) => {
+          safeStorage.setItem(
+            `cdhnms_ai_remarks_${targetInstId}`,
+            JSON.stringify(body.data.examRemarks)
           );
-          return;
-        }
-        if (body?.data?.examRemarks && typeof body.data.examRemarks === 'object') {
-          setExamRemarksByTenant((prev) => {
-            safeStorage.setItem(
-              `cdhnms_ai_remarks_${targetInstId}`,
-              JSON.stringify(body.data.examRemarks)
-            );
-            return { ...prev, [targetInstId]: body.data.examRemarks };
-          });
-        }
-        invalidateSettingsBundleCache(targetInstId);
-      })
-      .catch((err) => console.warn('Exam remarks atomic sync fallback:', err));
+          return { ...prev, [targetInstId]: body.data.examRemarks };
+        });
+      }
+      invalidateSettingsBundleCache(targetInstId);
+      return true;
+    } catch (err) {
+      console.warn('Exam remarks atomic sync failed:', err);
+      setExamRemarksByTenant((prev) => ({ ...prev, [targetInstId]: prevMap }));
+      safeStorage.setItem(`cdhnms_ai_remarks_${targetInstId}`, JSON.stringify(prevMap));
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় মন্তব্য সংরক্ষিত হয়নি।', 'error');
+      return false;
+    }
+  };
+
+  const removeExamRemarksLocally = (examId: string, targetInstId?: string) => {
+    const inst = targetInstId || currentInstId || 'inst-001';
+    const prefix = `${examId}::`;
+    setExamRemarksByTenant((prev) => {
+      const cur = prev[inst] || {};
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(cur)) {
+        if (!k.startsWith(prefix)) next[k] = v;
+      }
+      safeStorage.setItem(`cdhnms_ai_remarks_${inst}`, JSON.stringify(next));
+      return { ...prev, [inst]: next };
+    });
+  };
+
+  const mergeExamRemarksLocally = (remarksToMerge: Record<string, string>, targetInstId?: string) => {
+    if (!remarksToMerge || Object.keys(remarksToMerge).length === 0) return;
+    const inst = targetInstId || currentInstId || 'inst-001';
+    setExamRemarksByTenant((prev) => {
+      const cur = prev[inst] || {};
+      const next = { ...cur, ...remarksToMerge };
+      safeStorage.setItem(`cdhnms_ai_remarks_${inst}`, JSON.stringify(next));
+      return { ...prev, [inst]: next };
+    });
   };
 
   const getExamRemark = (examId: string, studentId: string, altStudentId?: string): string => {
     const map = examRemarksByTenant[currentInstId] || {};
-    if (examId && studentId && map[`${examId}::${studentId}`] !== undefined) {
-      return map[`${examId}::${studentId}`];
+    if (examId) {
+      if (studentId && map[`${examId}::${studentId}`] !== undefined) {
+        return map[`${examId}::${studentId}`];
+      }
+      if (altStudentId && map[`${examId}::${altStudentId}`] !== undefined) {
+        return map[`${examId}::${altStudentId}`];
+      }
+      return '';
     }
-    if (examId && altStudentId && map[`${examId}::${altStudentId}`] !== undefined) {
-      return map[`${examId}::${altStudentId}`];
-    }
-    // Backward-compatible fallback for older remarks saved before examId scoping
     if (studentId && map[studentId] !== undefined) return map[studentId];
     if (altStudentId && map[altStudentId] !== undefined) return map[altStudentId];
     return '';
   };
 
-  const saveExamRemark = (
+  const saveExamRemark = async (
     examId: string,
     studentId: string,
     remark: string,
     altStudentId?: string
-  ) => {
+  ): Promise<boolean> => {
     const targetInstId = currentInstId || 'inst-001';
-    if (!checkTenantAccess(targetInstId, 'মন্তব্য সংরক্ষণ')) return;
+    if (!checkTenantAccess(targetInstId, 'মন্তব্য সংরক্ষণ')) return false;
     if (isExamLockedLocally(examId)) {
       showToast('এই পরীক্ষার ফলাফল লক বা প্রকাশিত রয়েছে; মন্তব্য পরিবর্তন করা যাবে না।', 'warning');
-      return;
+      return false;
     }
     const trimmed = String(remark || '').trim();
     const key = examId ? `${examId}::${studentId}` : studentId;
-    setExamRemarksByTenant((prev) => {
-      const currentMap = prev[targetInstId] || {};
-      const nextMap: Record<string, string> = {
-        ...currentMap,
-        [key]: trimmed,
-      };
+    const currentMap = examRemarksByTenant[targetInstId] || {};
+    const nextMap: Record<string, string> = { ...currentMap };
+    if (trimmed) {
+      nextMap[key] = trimmed;
       if (examId && altStudentId && altStudentId !== studentId) {
         nextMap[`${examId}::${altStudentId}`] = trimmed;
       }
-      safeStorage.setItem(`cdhnms_ai_remarks_${targetInstId}`, JSON.stringify(nextMap));
-      syncExamRemarksAtomicToServer(
-        examId,
-        [{ studentId, altStudentId, remark: trimmed }],
-        currentMap,
-        targetInstId
-      );
-      return { ...prev, [targetInstId]: nextMap };
-    });
+    } else {
+      delete nextMap[key];
+      if (examId && altStudentId && altStudentId !== studentId) {
+        delete nextMap[`${examId}::${altStudentId}`];
+      }
+    }
+    setExamRemarksByTenant((prev) => ({ ...prev, [targetInstId]: nextMap }));
+    safeStorage.setItem(`cdhnms_ai_remarks_${targetInstId}`, JSON.stringify(nextMap));
+    return syncExamRemarksAtomicToServer(
+      examId,
+      [{ studentId, altStudentId, remark: trimmed }],
+      currentMap,
+      targetInstId
+    );
   };
 
-  const saveExamRemarksBatch = (
+  const saveExamRemarksBatch = async (
     examId: string,
     entries: Array<{ studentId: string; altStudentId?: string; remark: string }>
-  ) => {
+  ): Promise<boolean> => {
     const targetInstId = currentInstId || 'inst-001';
-    if (!checkTenantAccess(targetInstId, 'মন্তব্য সংরক্ষণ')) return;
+    if (!checkTenantAccess(targetInstId, 'মন্তব্য সংরক্ষণ')) return false;
     if (isExamLockedLocally(examId)) {
       showToast('এই পরীক্ষার ফলাফল লক বা প্রকাশিত রয়েছে; মন্তব্য পরিবর্তন করা যাবে না।', 'warning');
-      return;
+      return false;
     }
-    setExamRemarksByTenant((prev) => {
-      const currentMap = prev[targetInstId] || {};
-      const nextMap: Record<string, string> = { ...currentMap };
-      const cleanedEntries: Array<{ studentId: string; altStudentId?: string; remark: string }> = [];
-      entries.forEach(({ studentId, altStudentId, remark }) => {
-        const trimmed = String(remark || '').trim();
-        if (!studentId) return;
-        const key = examId ? `${examId}::${studentId}` : studentId;
+    const currentMap = examRemarksByTenant[targetInstId] || {};
+    const nextMap: Record<string, string> = { ...currentMap };
+    const cleanedEntries: Array<{ studentId: string; altStudentId?: string; remark: string }> = [];
+    entries.forEach(({ studentId, altStudentId, remark }) => {
+      const trimmed = String(remark || '').trim();
+      if (!studentId) return;
+      const key = examId ? `${examId}::${studentId}` : studentId;
+      if (trimmed) {
         nextMap[key] = trimmed;
         if (examId && altStudentId && altStudentId !== studentId) {
           nextMap[`${examId}::${altStudentId}`] = trimmed;
         }
-        cleanedEntries.push({ studentId, altStudentId, remark: trimmed });
-      });
-      safeStorage.setItem(`cdhnms_ai_remarks_${targetInstId}`, JSON.stringify(nextMap));
-      if (cleanedEntries.length > 0) {
-        syncExamRemarksAtomicToServer(examId, cleanedEntries, currentMap, targetInstId);
+      } else {
+        delete nextMap[key];
+        if (examId && altStudentId && altStudentId !== studentId) {
+          delete nextMap[`${examId}::${altStudentId}`];
+        }
       }
-      return { ...prev, [targetInstId]: nextMap };
+      cleanedEntries.push({ studentId, altStudentId, remark: trimmed });
     });
+    if (cleanedEntries.length === 0) return false;
+    setExamRemarksByTenant((prev) => ({ ...prev, [targetInstId]: nextMap }));
+    safeStorage.setItem(`cdhnms_ai_remarks_${targetInstId}`, JSON.stringify(nextMap));
+    return syncExamRemarksAtomicToServer(examId, cleanedEntries, currentMap, targetInstId);
   };
 
   return {
@@ -199,5 +239,7 @@ export function useExamRemarksSubModule({
     getExamRemark,
     saveExamRemark,
     saveExamRemarksBatch,
+    removeExamRemarksLocally,
+    mergeExamRemarksLocally,
   };
 }

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Teacher } from '../../../types';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 import {
   Phone,
   Award,
@@ -21,6 +22,21 @@ interface TeacherDirectoryTabProps {
   onSelectIdCard: (teacher: Teacher) => void;
   onGenerateCert: (teacher: Teacher) => void;
 }
+
+const TEACHER_STATUS_BADGES: Record<string, { label: string; className: string }> = {
+  leave: {
+    label: 'ছুটিতে',
+    className: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300',
+  },
+  inactive: {
+    label: 'নিষ্ক্রিয়',
+    className: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-700 dark:text-slate-300',
+  },
+  resigned: {
+    label: 'অব্যাহতিপ্রাপ্ত',
+    className: 'bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300',
+  },
+};
 
 export const TeacherDirectoryTab: React.FC<TeacherDirectoryTabProps> = ({
   teachers,
@@ -53,6 +69,7 @@ export const TeacherDirectoryTab: React.FC<TeacherDirectoryTabProps> = ({
       {teachers.map((tch) => {
         const showSensitive = canViewSensitiveHR || isSelfTeacher(tch);
         const showIdCard = canManageHR || isSelfTeacher(tch);
+        const statusBadge = tch.status && tch.status !== 'active' ? TEACHER_STATUS_BADGES[tch.status] : null;
         return (
           <div
             key={tch.id}
@@ -60,24 +77,24 @@ export const TeacherDirectoryTab: React.FC<TeacherDirectoryTabProps> = ({
           >
             <div>
               <div className="flex items-start gap-3">
-                <img
-                  src={
-                    tch.photo_url ||
-                    (tch.gender === 'Female'
-                      ? 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80'
-                      : 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80')
-                  }
-                  alt={tch.name_bn}
-                  className="w-14 h-14 rounded-2xl object-cover border-2 border-emerald-600/60 shadow-xs shrink-0 bg-slate-100"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src =
-                      'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80';
-                  }}
+                <EmployeeAvatar
+                  photoUrl={tch.photo_url}
+                  gender={tch.gender}
+                  name={tch.name_bn}
+                  variant="square"
+                  className="w-14 h-14 rounded-2xl border-2 border-emerald-600/60 shadow-xs"
                 />
-                <div className="truncate">
-                  <span className="font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded border border-emerald-200">
-                    {tch.teacher_id}
-                  </span>
+                <div className="truncate flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded border border-emerald-200">
+                      {tch.teacher_id}
+                    </span>
+                    {statusBadge && (
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusBadge.className}`}>
+                        {statusBadge.label}
+                      </span>
+                    )}
+                  </div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate mt-1">
                     {tch.name_bn}
                   </h3>

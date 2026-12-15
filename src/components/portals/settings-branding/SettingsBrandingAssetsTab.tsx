@@ -8,7 +8,7 @@ import {
   PenTool,
 } from 'lucide-react';
 import type { BrandingAssetType } from '../../../utils/fileCompression';
-import { isSafeHexColor } from '../../../utils/urlSanitizer';
+import { isSafeClientUrl, isSafeHexColor } from '../../../utils/urlSanitizer';
 
 interface SettingsBrandingAssetsTabProps {
   nameBn: string;
@@ -48,6 +48,9 @@ export const SettingsBrandingAssetsTab: React.FC<SettingsBrandingAssetsTabProps>
   const [sealBroken, setSealBroken] = useState(false);
   const [sigBroken, setSigBroken] = useState(false);
   const safePrimary = isSafeHexColor(primaryColor, '#047857');
+  const safeLogoUrl = logoUrl && isSafeClientUrl(logoUrl, true) ? logoUrl : '';
+  const safeSealUrl = sealUrl && isSafeClientUrl(sealUrl, true) ? sealUrl : '';
+  const safeSignatureUrl = signatureUrl && isSafeClientUrl(signatureUrl, true) ? signatureUrl : '';
 
   useEffect(() => { setLogoBroken(false); }, [logoUrl]);
   useEffect(() => { setSealBroken(false); }, [sealUrl]);
@@ -79,9 +82,9 @@ export const SettingsBrandingAssetsTab: React.FC<SettingsBrandingAssetsTabProps>
               className="w-24 h-24 rounded-2xl p-2 flex items-center justify-center text-white shadow-md mb-3 transition-transform hover:scale-105 overflow-hidden"
               style={{ backgroundColor: safePrimary }}
             >
-              {logoUrl && !logoBroken ? (
+              {safeLogoUrl && !logoBroken ? (
                 <img
-                  src={logoUrl}
+                  src={safeLogoUrl}
                   alt="Logo Preview"
                   className="w-full h-full object-contain drop-shadow-xs"
                   onError={() => setLogoBroken(true)}
@@ -193,9 +196,9 @@ export const SettingsBrandingAssetsTab: React.FC<SettingsBrandingAssetsTabProps>
 
           <div className="flex items-center gap-4">
             <div className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center justify-center shrink-0 overflow-hidden">
-              {sealUrl && !sealBroken ? (
+              {safeSealUrl && !sealBroken ? (
                 <img
-                  src={sealUrl}
+                  src={safeSealUrl}
                   alt="Seal"
                   className="w-full h-full object-contain p-1"
                   onError={() => setSealBroken(true)}
@@ -267,9 +270,9 @@ export const SettingsBrandingAssetsTab: React.FC<SettingsBrandingAssetsTabProps>
 
           <div className="flex items-center gap-4">
             <div className="w-20 h-16 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center justify-center shrink-0 overflow-hidden">
-              {signatureUrl && !sigBroken ? (
+              {safeSignatureUrl && !sigBroken ? (
                 <img
-                  src={signatureUrl}
+                  src={safeSignatureUrl}
                   alt="Signature"
                   className="w-full h-full object-contain p-1"
                   onError={() => setSigBroken(true)}

@@ -15,11 +15,16 @@ interface ExamAiRemarksTabProps {
   tabulationData: TabulationRowItem[];
   getActiveRemarkValue: (studentId: string, altStudentId?: string) => string;
   setDraftRemarks: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  saveExamRemark: (examId: string, studentId: string, remark: string, altStudentId?: string) => void;
+  saveExamRemark: (
+    examId: string,
+    studentId: string,
+    remark: string,
+    altStudentId?: string
+  ) => Promise<boolean> | void;
   saveExamRemarksBatch: (
     examId: string,
     entries: Array<{ studentId: string; altStudentId?: string; remark: string }>
-  ) => void;
+  ) => Promise<boolean> | void;
   handleOpenMarksheet: (student: any) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -48,7 +53,7 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
   const passRate = evaluatedStudents.length > 0 ? Math.round((passedStudents.length / evaluatedStudents.length) * 100) : 0;
   const gpa5Count = evaluatedStudents.filter((t) => t.gpa >= 5).length;
 
-  const handleGenerateAllRemarks = () => {
+  const handleGenerateAllRemarks = async () => {
     if (isReadOnly) {
       showToast(
         isExamLocked
@@ -58,25 +63,27 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
       );
       return;
     }
-    if (tabulationData.length === 0) {
-      showToast('মন্তব্য তৈরি করার জন্য এই শ্রেণিতে কোনো শিক্ষার্থী পাওয়া যায়নি।', 'warning');
+    if (evaluatedStudents.length === 0) {
+      showToast('মন্তব্য তৈরি করার জন্য এই শ্রেণিতে কোনো মূল্যায়িত শিক্ষার্থী পাওয়া যায়নি।', 'warning');
       return;
     }
     const entries: Array<{ studentId: string; altStudentId?: string; remark: string }> = [];
     const nextDrafts: Record<string, string> = {};
-    tabulationData.forEach((item) => {
+    evaluatedStudents.forEach((item) => {
       const name = item.student.name_bn;
       let text = '';
-      if (item.gpa >= 5) {
+      if (item.isPassed && item.gpa >= 5) {
         text = isMadrasa
           ? `মাশাআল্লাহ! হিফজ, আরবি ব্যাকরণ ও পাঠ্য বিষয়ে ${name} অনন্য মেধার স্বাক্ষর রেখেছে। মেধার এ ধারাবাহিকতা বজায় রাখার পরামর্শ দেওয়া হলো।`
           : `অভিনন্দন! সকল পাঠ্য বিষয়ে ${name} অনন্য মেধার স্বাক্ষর রেখেছে। মেধার এ ধারাবাহিকতা বজায় রাখার পরামর্শ দেওয়া হলো।`;
-      } else if (item.gpa >= 4) {
+      } else if (item.isPassed && item.gpa >= 4) {
         text = `${name}-এর ফলাফল অত্যন্ত প্রশংসনীয় ও আশাব্যঞ্জক। নিয়মিত অনুশীলন অব্যাহত রাখলে সে আরও শীর্ষস্থান অর্জন করতে পারবে।`;
-      } else if (item.gpa >= 3) {
+      } else if (item.isPassed && item.gpa >= 3) {
         text = isMadrasa
           ? `ফলাফল সন্তোষজনক। তবে গণিত, ইংরেজি ও তাজবীদের বিশুদ্ধতায় আরও সজাগ হওয়া এবং দৈনিক অন্তত ২ ঘণ্টা রিভিশন দেওয়া বাঞ্ছনীয়।`
           : `ফলাফল সন্তোষজনক। তবে গণিত, ইংরেজি ও বিজ্ঞান বিষয়ে আরও মনোযোগী হওয়া এবং দৈনিক অন্তত ২ ঘণ্টা রিভিশন দেওয়া বাঞ্ছনীয়।`;
+      } else if (item.isPassed) {
+        text = `${name} পরীক্ষায় উত্তীর্ণ হয়েছে। আরও ভালো ফলাফলের জন্য নিয়মিত অনুশীলন ও শিক্ষকদের দিকনির্দেশনা অনুসরণ করা প্রয়োজন।`;
       } else {
         text = `পড়াশোনায় বিশেষ মনোযোগ ও নিয়মিত উপস্থিতি বৃদ্ধি প্রয়োজন। দুর্বল বিষয়গুলোতে শিক্ষক ও অভিভাবকের যৌথ তত্ত্বাবধান অপরিহার্য।`;
       }
@@ -87,15 +94,16 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
       });
       nextDrafts[`${selectedExamId}::${item.student.id}`] = text;
     });
+    const ok = await saveExamRemarksBatch(selectedExamId, entries);
+    if (ok === false) return;
     setDraftRemarks((prev) => ({ ...prev, ...nextDrafts }));
-    saveExamRemarksBatch(selectedExamId, entries);
     showToast(
-      `✨ শ্রেণির সকল (${tabulationData.length} জন) শিক্ষার্থীর জন্য পরীক্ষা-ভিত্তিক মন্তব্য সার্ভারে সংরক্ষিত হয়েছে!`,
+      `✨ মূল্যায়িত ${evaluatedStudents.length} জন শিক্ষার্থীর জন্য পরীক্ষা-ভিত্তিক মন্তব্য সার্ভারে সংরক্ষিত হয়েছে!`,
       'success'
     );
   };
 
-  const handleSaveSingleRemark = (
+  const handleSaveSingleRemark = async (
     studentId: string,
     studentName: string,
     altStudentId?: string,
@@ -115,7 +123,8 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
       showToast('মন্তব্য ফাঁকা রাখা যাবে না।', 'error');
       return;
     }
-    saveExamRemark(selectedExamId, studentId, remark, altStudentId);
+    const ok = await saveExamRemark(selectedExamId, studentId, remark, altStudentId);
+    if (ok === false) return;
     setDraftRemarks((prev) => ({ ...prev, [`${selectedExamId}::${studentId}`]: remark }));
     showToast(`✅ ${studentName}-এর ফলাফল মন্তব্য সার্ভারে ও ট্রান্সক্রিপ্টে সংরক্ষিত হয়েছে।`, 'success');
   };
@@ -182,8 +191,8 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-emerald-50 dark:bg-emerald-950/40 p-4 rounded-2xl border border-emerald-200 dark:border-emerald-800">
           <span className="text-[11px] font-bold text-emerald-700 uppercase">মূল্যায়িত শিক্ষার্থী</span>
-          <p className="text-2xl font-black text-emerald-950 dark:text-emerald-100 mt-1">{tabulationData.length} জন</p>
-          <p className="text-[10px] text-emerald-600 mt-0.5">১০০% ডাটাবেইজ সিঙ্কড</p>
+          <p className="text-2xl font-black text-emerald-950 dark:text-emerald-100 mt-1">{evaluatedStudents.length} জন</p>
+          <p className="text-[10px] text-emerald-600 mt-0.5">মোট {tabulationData.length} জনের মধ্যে</p>
         </div>
 
         <div className="bg-purple-50 dark:bg-purple-950/40 p-4 rounded-2xl border border-purple-200 dark:border-purple-800">
@@ -279,13 +288,15 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
                         className={`px-2.5 py-1 rounded-full text-xs font-black ${
                           item.enteredCount === 0
                             ? 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
+                            : !item.isPassed
+                            ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200'
                             : item.gpa >= 5
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
                             : item.gpa >= 4
                             ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200'
                             : item.gpa >= 3
                             ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'
-                            : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
                         }`}
                       >
                         {item.grade.split(' ')[0]}

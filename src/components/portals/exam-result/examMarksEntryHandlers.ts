@@ -26,13 +26,16 @@ export function buildMarksHydrationMap(params: {
         doesMarkMatchStudent(m, s)
     );
     if (existing) {
-      const w = Number(existing.written_marks) || 0;
-      const v = Number(existing.viva_or_practical) || 0;
+      const w = Math.round((Number(existing.written_marks) || 0) * 100) / 100;
+      const m = Math.round((Number(existing.mcq_marks) || 0) * 100) / 100;
+      const v = Math.round((Number(existing.viva_or_practical) || 0) * 100) / 100;
       const abs = Boolean(existing.is_absent);
       next[s.id] = {
         written: abs ? 0 : w,
+        mcq: abs ? 0 : m,
         viva: abs ? 0 : v,
         writtenText: abs ? '' : String(w),
+        mcqText: abs ? '' : (m > 0 ? String(m) : ''),
         vivaText: abs ? '' : String(v),
         is_absent: abs,
         hasSavedRecord: true,
@@ -40,8 +43,10 @@ export function buildMarksHydrationMap(params: {
     } else {
       next[s.id] = {
         written: 0,
+        mcq: 0,
         viva: 0,
         writtenText: '',
+        mcqText: '',
         vivaText: '',
         is_absent: false,
         hasSavedRecord: false,
@@ -70,8 +75,10 @@ export function buildAutoFillMarksState(
     const v = isAbsent ? 0 : Math.min(maxViva, Math.round(maxViva * vFactor));
     next[s.id] = {
       written: w,
+      mcq: 0,
       viva: v,
       writtenText: isAbsent ? '' : String(w),
+      mcqText: '',
       vivaText: isAbsent ? '' : String(v),
       is_absent: isAbsent,
       hasSavedRecord: marksState[s.id]?.hasSavedRecord ?? false,
@@ -93,8 +100,10 @@ export function buildClearedMarksState(
     const hadSaved = Boolean(marksState[s.id]?.hasSavedRecord);
     next[s.id] = {
       written: 0,
+      mcq: 0,
       viva: 0,
       writtenText: hadSaved ? '0' : '',
+      mcqText: '',
       vivaText: hadSaved ? '0' : '',
       is_absent: false,
       hasSavedRecord: hadSaved,
@@ -132,11 +141,12 @@ export function buildMarksSavePayload(params: {
 
   const newItems: any[] = [];
   for (const s of studentsToSave) {
-    const state = marksState[s.id] || { written: 0, viva: 0, is_absent: false };
+    const state = marksState[s.id] || { written: 0, mcq: 0, viva: 0, is_absent: false };
     const isAbsent = Boolean(state.is_absent);
-    const writtenVal = isAbsent ? 0 : Math.max(0, Number(state.written) || 0);
-    const vivaVal = isAbsent ? 0 : Math.max(0, Number(state.viva) || 0);
-    const total = isAbsent ? 0 : writtenVal + vivaVal;
+    const writtenVal = isAbsent ? 0 : Math.max(0, Math.round((Number(state.written) || 0) * 100) / 100);
+    const mcqVal = isAbsent ? 0 : Math.max(0, Math.round((Number(state.mcq) || 0) * 100) / 100);
+    const vivaVal = isAbsent ? 0 : Math.max(0, Math.round((Number(state.viva) || 0) * 100) / 100);
+    const total = isAbsent ? 0 : Math.round((writtenVal + mcqVal + vivaVal) * 100) / 100;
 
     if (!isAbsent && total > curSubjFullMarks) {
       return {
@@ -157,6 +167,7 @@ export function buildMarksSavePayload(params: {
       subject_id: curSubj?.id || 'sub-1',
       subject_name: curSubj?.name_bn || 'বিষয়',
       written_marks: writtenVal,
+      mcq_marks: mcqVal,
       viva_or_practical: vivaVal,
       marks: total,
       total_marks: total,

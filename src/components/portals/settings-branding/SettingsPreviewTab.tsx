@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, User, QrCode } from 'lucide-react';
-import { Institution, InstitutionCategory } from '../../../types';
+import { Eye, User } from 'lucide-react';
+import { IdCardTemplateId, Institution, InstitutionCategory } from '../../../types';
 import { useAcademic } from '../../../context/AcademicContext';
-import { isSafeHexColor } from '../../../utils/urlSanitizer';
+import { isSafeClientUrl, isSafeHexColor } from '../../../utils/urlSanitizer';
+import { IdCardTemplates } from '../../common/document-renderer/IdCardTemplates';
 
 interface SettingsPreviewTabProps {
   institution: Institution;
@@ -26,6 +27,10 @@ interface SettingsPreviewTabProps {
   currentSession: string;
   semesterMode?: '2-semester' | '3-semester' | '4-semester';
   primaryColor: string;
+  secondaryColor?: string;
+  accentColor?: string;
+  idCardTemplate?: IdCardTemplateId;
+  idCardUseBrandColors?: boolean;
 }
 
 export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
@@ -50,6 +55,10 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
   currentSession,
   semesterMode = '2-semester',
   primaryColor,
+  secondaryColor,
+  accentColor,
+  idCardTemplate,
+  idCardUseBrandColors,
 }) => {
   const { students, classes } = useAcademic();
   const [previewSubTab, setPreviewSubTab] = useState<'header' | 'id_card' | 'transcript' | 'website'>('header');
@@ -57,13 +66,23 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
   const [sealBroken, setSealBroken] = useState(false);
   const [sigBroken, setSigBroken] = useState(false);
   const [photoBroken, setPhotoBroken] = useState(false);
+  const [studentPhotoBroken, setStudentPhotoBroken] = useState(false);
 
   useEffect(() => { setLogoBroken(false); }, [logoUrl]);
   useEffect(() => { setSealBroken(false); }, [sealUrl]);
   useEffect(() => { setSigBroken(false); }, [signatureUrl]);
   useEffect(() => { setPhotoBroken(false); }, [principalPhoto]);
+  useEffect(() => { setStudentPhotoBroken(false); }, [students?.[0]?.photo_url]);
 
   const safePrimary = isSafeHexColor(primaryColor, '#047857');
+  const safeLogoUrl = logoUrl && isSafeClientUrl(logoUrl, true) ? logoUrl : '';
+  const safeSealUrl = sealUrl && isSafeClientUrl(sealUrl, true) ? sealUrl : '';
+  const safeSignatureUrl = signatureUrl && isSafeClientUrl(signatureUrl, true) ? signatureUrl : '';
+  const safePrincipalPhoto =
+    principalPhoto && isSafeClientUrl(principalPhoto, true) ? principalPhoto : '';
+  const rawStudentPhoto = students?.[0]?.photo_url || '';
+  const safeStudentPhoto =
+    rawStudentPhoto && isSafeClientUrl(rawStudentPhoto, true) ? rawStudentPhoto : '';
   const previewExamTitle =
     semesterMode === '2-semester'
       ? 'অর্ধ-বার্ষিক পরীক্ষা'
@@ -122,9 +141,9 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
                   className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-sm font-bold text-lg overflow-hidden shrink-0"
                   style={{ backgroundColor: safePrimary }}
                 >
-                  {logoUrl && !logoBroken ? (
+                  {safeLogoUrl && !logoBroken ? (
                     <img
-                      src={logoUrl}
+                      src={safeLogoUrl}
                       alt="Logo"
                       className="w-full h-full object-cover"
                       onError={() => setLogoBroken(true)}
@@ -168,135 +187,60 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
         </div>
       )}
 
-      {/* Sub-view 2: ID Card Preview */}
+      {/* Sub-view 2: ID Card Preview (Live Synced with Selected Template) */}
       {previewSubTab === 'id_card' && (
         <div className="space-y-4">
           <div className="text-xs text-slate-500 font-medium">
-            ২. ডিজিটাল স্টুডেন্ট আইডি কার্ড (Digital Student ID Card Preview):
+            ২. ডিজিটাল স্টুডেন্ট আইডি কার্ড (নির্বাচিত রঙিন টেম্পলেট অনুযায়ী লাইভ প্রিভিউ):
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-2xl mx-auto">
-            {/* ID Card Front */}
-            <div
-              className="rounded-2xl p-4 bg-gradient-to-b from-white via-slate-50 to-white relative overflow-hidden shadow-md border-2"
-              style={{ borderColor: safePrimary }}
-            >
-              <div
-                className="text-center pb-2 border-b flex flex-col items-center"
-                style={{ borderColor: `${safePrimary}40` }}
-              >
-                {logoUrl && !logoBroken && (
-                  <img
-                    src={logoUrl}
-                    alt="Logo"
-                    className="w-9 h-9 object-contain mb-1 drop-shadow-xs"
-                    onError={() => setLogoBroken(true)}
-                  />
-                )}
-                <h3 className="text-xs font-bold text-slate-900 leading-tight">
-                  {nameBn || 'প্রতিষ্ঠানের নাম'}
-                </h3>
-                <p className="text-[9px] text-slate-500">{addressBn || 'ঠিকানা'}</p>
-                <span
-                  className="inline-block mt-1 px-2.5 py-0.5 text-white text-[9px] font-bold rounded-full uppercase"
-                  style={{ backgroundColor: safePrimary }}
-                >
-                  শিক্ষার্থী ডিজিটাল পরিচয়পত্র
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3 my-3">
-                {students?.[0]?.photo_url ? (
-                  <img
-                    src={students[0].photo_url}
-                    alt={students[0].name_bn || 'Student'}
-                    className="w-16 h-20 object-cover rounded-lg border-2 shadow-xs"
-                    style={{ borderColor: safePrimary }}
-                  />
-                ) : (
-                  <div
-                    className="w-16 h-20 rounded-lg border-2 shadow-xs flex items-center justify-center bg-slate-100 text-slate-400"
-                    style={{ borderColor: safePrimary }}
-                  >
-                    <User className="w-8 h-8" />
-                  </div>
-                )}
-                <div className="text-xs space-y-0.5 flex-1">
-                  <p className="font-bold text-slate-900 text-sm">{students?.[0]?.name_bn || 'শিক্ষার্থী'}</p>
-                  <p className="text-slate-600 text-[11px]">{students?.[0]?.name_en || 'Student'}</p>
-                  <p className="text-[11px] font-semibold" style={{ color: safePrimary }}>
-                    আইডি: {students?.[0]?.student_id || `${(code || institution.code || 'INST').split('-')[0]}-STD-${currentSession || '2026'}-001`}
-                  </p>
-                  <p className="text-[11px] text-slate-700">
-                    রোল: <span className="font-bold">{students?.[0]?.roll_no || '০১'}</span> | শ্রেণি:{' '}
-                    {classes?.find((c) => c.id === students?.[0]?.class_id)?.name_bn || classes?.[0]?.name_bn || '১ম শ্রেণি'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1 text-[10px] bg-white p-2 rounded-lg border border-slate-200">
-                <p>
-                  <span className="text-slate-500">রক্তের গ্রুপ:</span>{' '}
-                  <strong className="text-rose-600">{students?.[0]?.blood_group || 'O+'}</strong>
-                </p>
-                <p>
-                  <span className="text-slate-500">জরুরি যোগাযোগ:</span>{' '}
-                  <strong>{students?.[0]?.guardian_mobile || phone || '—'}</strong>
-                </p>
-                <p>
-                  <span className="text-slate-500">সেশন:</span> <strong>{currentSession}</strong>
-                </p>
-                <p>
-                  <span className="text-slate-500">মেয়াদ:</span> <strong>৩১ ডিসে {currentSession}</strong>
-                </p>
-              </div>
-
-              <div className="mt-3 flex items-center justify-between pt-2 border-t border-slate-200">
-                <div className="flex items-center gap-1.5">
-                  <QrCode className="w-8 h-8 text-slate-700" />
-                  <span className="text-[8px] text-slate-400 font-mono">VERIFIED</span>
-                </div>
-                <div className="text-right">
-                  {signatureUrl && !sigBroken ? (
-                    <img
-                      src={signatureUrl}
-                      alt="Signature"
-                      className="h-4 max-w-16 object-contain inline-block"
-                      onError={() => setSigBroken(true)}
-                    />
-                  ) : (
-                    <div className="w-16 h-3 border-b border-slate-700 inline-block"></div>
-                  )}
-                  <p className="text-[8px] font-bold text-slate-700 mt-0.5">
-                    {principalDesignation || (isMadrasa ? 'মুহতামিম / অধ্যক্ষের স্বাক্ষর' : 'অধ্যক্ষ / প্রধান শিক্ষকের স্বাক্ষর')}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* ID Card Back */}
-            <div className="rounded-2xl p-4 bg-slate-50 dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 shadow-md flex flex-col justify-between text-xs">
-              <div>
-                <div className="text-center pb-1.5 border-b border-slate-200 dark:border-slate-700">
-                  <p className="font-bold text-slate-800 dark:text-slate-200 text-xs">নিয়মাবলী ও নির্দেশিকা</p>
-                </div>
-                <ul className="text-[10px] text-slate-600 dark:text-slate-400 space-y-1.5 list-disc pl-4 mt-2.5">
-                  <li>কার্ডটি প্রতিষ্ঠানের ক্যাম্পাসে সর্বদা সাথে রাখা আবশ্যক।</li>
-                  <li>কার্ডটি হারিয়ে গেলে অবিলম্বে অফিসে অবহিত করতে হবে।</li>
-                  <li>কার্ডটি কোনো অবস্থাতেই হস্তান্তরযোগ্য নয়।</li>
-                  <li>জরুরি যোগাযোগ: {phone}</li>
-                </ul>
-              </div>
-
-              <div className="text-center pt-3 border-t border-slate-200 dark:border-slate-700 text-[10px]">
-                <p className="text-slate-500">
-                  {website} • {email}
-                </p>
-                <p className="font-bold mt-0.5" style={{ color: safePrimary }}>
-                  {nameEn || nameBn}
-                </p>
-              </div>
-            </div>
+          <div className="overflow-x-auto py-2">
+            <IdCardTemplates
+              documentType="Student ID Card"
+              data={{
+                name_bn: students?.[0]?.name_bn || 'শিক্ষার্থী',
+                name_en: students?.[0]?.name_en || 'Student',
+                student_id:
+                  students?.[0]?.student_id ||
+                  `${(code || institution.code || 'INST').split('-')[0]}-STD-${currentSession || '2026'}-001`,
+                roll_no: students?.[0]?.roll_no || '০১',
+                class_name:
+                  classes?.find((c) => c.id === students?.[0]?.class_id)?.name_bn ||
+                  classes?.[0]?.name_bn ||
+                  '১ম শ্রেণি',
+                blood_group: students?.[0]?.blood_group || 'O+',
+                photo_url: safeStudentPhoto,
+              }}
+              institution={{
+                ...institution,
+                name_bn: nameBn || institution.name_bn,
+                name_en: nameEn || institution.name_en,
+                address_bn: addressBn || institution.address_bn,
+                phone: phone || institution.phone,
+                email: email || institution.email,
+                website: website || institution.website,
+                logo_url: safeLogoUrl,
+                signature_url: safeSignatureUrl,
+                current_session: currentSession || institution.current_session,
+                theme_color: safePrimary,
+                theme_color_primary: safePrimary,
+                primary_brand_color: safePrimary,
+                secondary_color: secondaryColor || institution.secondary_color,
+                accent_color: accentColor || institution.accent_color,
+                id_card_template: idCardTemplate || institution.id_card_template,
+                id_card_use_brand_colors: idCardUseBrandColors ?? institution.id_card_use_brand_colors,
+              }}
+              isMadrasa={isMadrasa}
+              qrDataUrl=""
+              validPhotoUrl={!studentPhotoBroken ? safeStudentPhoto : ''}
+              resolvedControllerSig=""
+              onPhotoError={() => setStudentPhotoBroken(true)}
+              templateOverride={idCardTemplate}
+              useBrandColorsOverride={idCardUseBrandColors}
+              primaryColorOverride={safePrimary}
+              secondaryColorOverride={secondaryColor}
+              accentColorOverride={accentColor}
+            />
           </div>
         </div>
       )}
@@ -313,9 +257,9 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
               className="pb-3 border-b-2 flex flex-col items-center"
               style={{ borderColor: safePrimary }}
             >
-              {logoUrl && !logoBroken && (
+              {safeLogoUrl && !logoBroken && (
                 <img
-                  src={logoUrl}
+                  src={safeLogoUrl}
                   alt="Logo"
                   className="w-14 h-14 object-contain mb-2"
                   onError={() => setLogoBroken(true)}
@@ -367,9 +311,9 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
                 <p className="text-[10px] text-slate-500">শ্রেণি শিক্ষক</p>
               </div>
               <div className="text-center">
-                {sealUrl && !sealBroken ? (
+                {safeSealUrl && !sealBroken ? (
                   <img
-                    src={sealUrl}
+                    src={safeSealUrl}
                     alt="Seal"
                     className="w-12 h-12 object-contain mx-auto mb-1 opacity-70"
                     onError={() => setSealBroken(true)}
@@ -381,9 +325,9 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
                 )}
               </div>
               <div className="text-center">
-                {signatureUrl && !sigBroken ? (
+                {safeSignatureUrl && !sigBroken ? (
                   <img
-                    src={signatureUrl}
+                    src={safeSignatureUrl}
                     alt="Sig"
                     className="h-5 max-w-20 object-contain mx-auto mb-1"
                     onError={() => setSigBroken(true)}
@@ -415,9 +359,9 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
               style={{ backgroundColor: safePrimary }}
             >
               <div className="max-w-xl mx-auto space-y-3">
-                {logoUrl && !logoBroken && (
+                {safeLogoUrl && !logoBroken && (
                   <img
-                    src={logoUrl}
+                    src={safeLogoUrl}
                     alt="Logo"
                     className="w-16 h-16 object-contain mx-auto drop-shadow-md"
                     onError={() => setLogoBroken(true)}
@@ -439,9 +383,9 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
             {/* Principal Speech Preview */}
             <div className="p-6 bg-slate-50 dark:bg-slate-900 flex flex-col sm:flex-row items-center gap-4 text-xs">
               <div className="w-20 h-24 rounded-xl overflow-hidden shrink-0 border border-slate-200 shadow-xs">
-                {principalPhoto && !photoBroken ? (
+                {safePrincipalPhoto && !photoBroken ? (
                   <img
-                    src={principalPhoto}
+                    src={safePrincipalPhoto}
                     alt={principalName}
                     className="w-full h-full object-cover"
                     onError={() => setPhotoBroken(true)}

@@ -18,6 +18,7 @@ import { registerCmsRoutes } from './src/server/routes/cmsRoutes.ts';
 import { registerPerformancesRoutes } from './src/server/routes/performancesRoutes.ts';
 import { registerFinanceRoutes } from './src/server/routes/financeRoutes.ts';
 import { registerMessagingRoutes } from './src/server/routes/messagingRoutes.ts';
+import { registerMessagingControlRoutes } from './src/server/routes/messagingControlRoutes.ts';
 import { registerSettingsBundleRoutes } from './src/server/routes/settingsBundleRoutes.ts';
 import { registerSettingsDiaryRoutes } from './src/server/routes/settingsDiaryRoutes.ts';
 import { registerSettingsCollectionsAndAssetRoutes } from './src/server/routes/settingsCollectionsAndAssetRoutes.ts';
@@ -51,7 +52,16 @@ async function startServer() {
   // 2. Route-scoped body parsers: larger JSON ceiling only for backup snapshots; strict 5MB ceiling everywhere else
   app.use('/api/system/restore-snapshot', express.json({ limit: '20mb' }));
   app.use('/api/system/snapshots', express.json({ limit: '20mb' }));
-  app.use(express.json({ limit: '5mb' }));
+  app.use(
+    express.json({
+      limit: '5mb',
+      verify: (req, _res, buf) => {
+        if (req.url && req.url.startsWith('/api/whatsapp/webhook')) {
+          (req as any).rawBody = buf;
+        }
+      },
+    })
+  );
   app.use(express.urlencoded({ limit: '5mb', extended: true }));
 
   // Graceful JSON 413 / 400 malformed-JSON handler (never leaks Express stack traces)
@@ -138,6 +148,7 @@ async function startServer() {
   registerPerformancesRoutes(app);
   registerFinanceRoutes(app);
   registerMessagingRoutes(app);
+  registerMessagingControlRoutes(app);
   registerSettingsBundleRoutes(app);
   registerSettingsCollectionsAndAssetRoutes(app);
   registerSettingsDiaryRoutes(app);

@@ -672,11 +672,44 @@ export const useTenantActions = ({
     showToast(`প্রতিষ্ঠান পরিবর্তিত হয়েছে: ${target.name_bn}`, 'success');
   };
 
-  const createInstitution = (newInst: Partial<Institution>): Institution => {
-    if (!isSuperAdminUser) {
-      showToast('শুধুমাত্র সুপার অ্যাডমিন নতুন প্রতিষ্ঠান তৈরি করতে পারেন।', 'error');
-      return institution;
+  const createInstitution = async (
+    newInst: Partial<Institution> & {
+      initial_admin?: {
+        username: string;
+        password: string;
+        name?: string;
+        email?: string;
+        mobile?: string;
+      };
     }
+  ): Promise<{
+    ok: boolean;
+    institution?: Institution;
+    provisionedAdmin?: {
+      id: string;
+      username: string;
+      name: string;
+      email?: string;
+      mobile?: string;
+      role: 'institution_admin';
+      institution_id: string;
+    };
+    error?: string;
+  }> => {
+    if (!isSuperAdminUser) {
+      const error = 'শুধুমাত্র সুপার অ্যাডমিন নতুন প্রতিষ্ঠান তৈরি করতে পারেন।';
+      showToast(error, 'error');
+      return { ok: false, error };
+    }
+
+    const cleanNameBn = String(newInst.name_bn || '').trim();
+    const cleanNameEn = String(newInst.name_en || '').trim();
+    if (!cleanNameBn && !cleanNameEn) {
+      const error = 'প্রতিষ্ঠানের নাম (বাংলা বা ইংরেজি) পূরণ করা আবশ্যক।';
+      showToast(error, 'error');
+      return { ok: false, error };
+    }
+
     const cleanSubdomain = (newInst.subdomain || '')
       .trim()
       .toLowerCase()
@@ -687,181 +720,267 @@ export const useTenantActions = ({
         (i) => String(i.subdomain || '').toLowerCase() === cleanSubdomain
       );
       if (duplicateSub) {
-        showToast(
-          `"${cleanSubdomain}" সাব-ডোমেইনটি ইতিমধ্যে "${duplicateSub.name_bn || duplicateSub.id}" প্রতিষ্ঠানে ব্যবহৃত হচ্ছে।`,
-          'error'
-        );
-        return institution;
+        const error = `"${cleanSubdomain}" সাব-ডোমেইনটি ইতিমধ্যে "${duplicateSub.name_bn || duplicateSub.id}" প্রতিষ্ঠানে ব্যবহৃত হচ্ছে।`;
+        showToast(error, 'error');
+        return { ok: false, error };
       }
     }
 
-    const newId = `inst-${Date.now()}`;
-    const code = newInst.code || `INST-${Math.floor(1000 + Math.random() * 9000)}`;
+    const proposedId = `inst-${Date.now()}`;
+    const code = String(newInst.code || newInst.eiin_or_reg_no || `INST-${Math.floor(1000 + Math.random() * 9000)}`).trim();
     const fullInstitution: Institution = {
-      id: newId,
-      name_bn: newInst.name_bn || 'নতুন শিক্ষা প্রতিষ্ঠান',
-      name_en: newInst.name_en || 'New Educational Institution',
-      name_ar: newInst.name_ar || '',
+      id: proposedId,
+      name_bn: cleanNameBn || cleanNameEn,
+      name_en: cleanNameEn || cleanNameBn,
+      name_ar: String(newInst.name_ar || '').trim(),
       code,
       category: newInst.category || 'madrasa_nurani',
       type: newInst.type || 'Combined',
       established_year: newInst.established_year || String(new Date().getFullYear()),
-      address_bn: newInst.address_bn || 'বাংলাদেশ',
-      address_en: newInst.address_en || 'Bangladesh',
-      phone: newInst.phone || '+880 1700-000000',
-      email: newInst.email || `info@${code.toLowerCase()}.edu.bd`,
-      website: newInst.website || `https://${code.toLowerCase()}.edu.bd`,
+      address_bn: String(newInst.address_bn || '').trim() || 'বাংলাদেশ',
+      address_en: String(newInst.address_en || '').trim() || 'Bangladesh',
+      phone: String(newInst.phone || '').trim() || '+880 1700-000000',
+      email: String(newInst.email || '').trim() || `info@${code.toLowerCase().replace(/[^a-z0-9]/g, '') || 'inst'}.edu.bd`,
+      website: String(newInst.website || '').trim() || `https://${code.toLowerCase().replace(/[^a-z0-9]/g, '') || 'inst'}.edu.bd`,
       subdomain: cleanSubdomain || undefined,
       domain: newInst.domain || undefined,
       custom_domains: Array.isArray(newInst.custom_domains) ? newInst.custom_domains : [],
       domain_bindings: Array.isArray(newInst.domain_bindings) ? newInst.domain_bindings : [],
-      principal_name: newInst.principal_name || 'মুহতামিম / অধ্যক্ষ',
-      principal_speech: newInst.principal_speech || 'সকল প্রশংসা মহান আল্লাহর। আমাদের প্রতিষ্ঠানে আপনাকে স্বাগতম।',
-      eiin_or_reg_no: newInst.eiin_or_reg_no || code,
+      principal_name: String(newInst.principal_name || '').trim() || 'মুহতামিম / অধ্যক্ষ',
+      principal_speech:
+        String(newInst.principal_speech || '').trim() ||
+        'সকল প্রশংসা মহান আল্লাহর। আমাদের প্রতিষ্ঠানে আপনাকে স্বাগতম।',
+      eiin_or_reg_no: String(newInst.eiin_or_reg_no || '').trim() || code,
       logo_url: newInst.logo_url ?? '',
       signature_url: newInst.signature_url ?? '',
       seal_url: newInst.seal_url ?? '',
-      theme_color: newInst.theme_color || '#047857',
-      theme_color_primary: newInst.theme_color || '#047857',
+      theme_color: String(newInst.theme_color || '#047857').trim(),
+      theme_color_primary: String(newInst.theme_color || '#047857').trim(),
       secondary_color: newInst.secondary_color || '#0f172a',
       accent_color: newInst.accent_color || '#d97706',
+      id_card_template: newInst.id_card_template || 'emerald_arch',
+      id_card_use_brand_colors: Boolean(newInst.id_card_use_brand_colors),
       status: 'active',
-      current_session: newInst.current_session || String(new Date().getFullYear()),
-      footer_text: newInst.footer_text || `© ${new Date().getFullYear()} ${newInst.name_bn || 'শিক্ষা প্রতিষ্ঠান'}। সর্বস্বত্ব সংরক্ষিত।`,
+      current_session: String(newInst.current_session || '').trim() || String(new Date().getFullYear()),
+      footer_text:
+        newInst.footer_text ||
+        `© ${new Date().getFullYear()} ${cleanNameBn || cleanNameEn || 'শিক্ষা প্রতিষ্ঠান'}। সর্বস্বত্ব সংরক্ষিত।`,
     };
 
-    setInstitutions((prev) => {
-      const next = [fullInstitution, ...prev];
-      safeStorage.setItem('cdhnms_institutions', JSON.stringify(next));
-      return next;
-    });
-    const defaultGws = generateDefaultGatewaysForInstitution(newId, fullInstitution.name_bn, fullInstitution.name_en, code);
-    setAllPaymentGateways((prev) => {
-      const next = [...prev, ...defaultGws];
-      safeStorage.setItem('cdhnms_payment_gateways', JSON.stringify(next));
-      return next;
-    });
+    const requestBody: Record<string, any> = { ...fullInstitution };
+    if (newInst.initial_admin?.username?.trim() && newInst.initial_admin?.password?.trim()) {
+      requestBody.initial_admin = {
+        username: newInst.initial_admin.username.trim(),
+        password: newInst.initial_admin.password.trim(),
+        name: newInst.initial_admin.name?.trim() || fullInstitution.principal_name,
+        email: newInst.initial_admin.email?.trim() || undefined,
+        mobile: newInst.initial_admin.mobile?.trim() || undefined,
+      };
+    }
 
-    const preparedWebCfg: WebsiteConfig = {
-      layout_theme: 'modern_academy',
-      primary_color: fullInstitution.theme_color || '#047857',
-      hero_title_bn: fullInstitution.name_bn,
-      hero_subtitle_bn:
-        fullInstitution.principal_speech ||
-        'আধুনিক শিক্ষা ও নৈতিক চরিত্র গঠনের নির্ভরযোগ্য প্রতিষ্ঠান।',
-      hero_banner_image: '',
-      show_notice_ticker: true,
-      show_stats_section: true,
-      show_principal_message: true,
-      show_gallery_section: true,
-      show_admission_cta: true,
-      contact_phone: fullInstitution.phone || '',
-      contact_email: fullInstitution.email || '',
-      contact_address_bn: fullInstitution.address_bn || '',
-      social_links: {},
-      banner_slides: [],
-    } as WebsiteConfig;
-    setAllWebsiteConfigs((prev) => {
-      const next = { ...prev, [newId]: preparedWebCfg };
-      safeStorage.setItem('cdhnms_all_website_configs', JSON.stringify(next));
-      return next;
-    });
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/institutions',
+        {
+          method: 'POST',
+          headers: getApiHeaders(activeInstitutionId || institution.id || 'inst-001', {
+            'Content-Type': 'application/json',
+          }),
+          body: JSON.stringify(requestBody),
+        },
+        activeInstitutionId || institution.id || 'inst-001'
+      );
 
-    const rollbackCreatedInstitution = (errorMsg: string) => {
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || payload?.success === false) {
+        const error =
+          payload?.error || 'সার্ভারে নতুন প্রতিষ্ঠান সংরক্ষণ করা যায়নি। তথ্য যাচাই করে পুনরায় চেষ্টা করুন।';
+        showToast(error, 'error');
+        return { ok: false, error };
+      }
+
+      const canonicalInstitution: Institution = {
+        ...fullInstitution,
+        ...(payload?.data || {}),
+      };
+      const canonicalId = canonicalInstitution.id || proposedId;
+
       setInstitutions((prev) => {
-        const next = prev.filter((i) => i.id !== newId);
+        const withoutDup = prev.filter((i) => i.id !== canonicalId);
+        const next = [canonicalInstitution, ...withoutDup];
         safeStorage.setItem('cdhnms_institutions', JSON.stringify(next));
         return next;
       });
+
+      const defaultGws = generateDefaultGatewaysForInstitution(
+        canonicalId,
+        canonicalInstitution.name_bn,
+        canonicalInstitution.name_en,
+        canonicalInstitution.code
+      );
       setAllPaymentGateways((prev) => {
-        const next = prev.filter((g) => g.institution_id !== newId);
+        const withoutExisting = prev.filter((g) => g.institution_id !== canonicalId);
+        const next = [...withoutExisting, ...defaultGws];
         safeStorage.setItem('cdhnms_payment_gateways', JSON.stringify(next));
         return next;
       });
+
+      const preparedWebCfg: WebsiteConfig = {
+        layout_theme: 'modern_academy',
+        primary_color: canonicalInstitution.theme_color || '#047857',
+        hero_title_bn: canonicalInstitution.name_bn,
+        hero_subtitle_bn:
+          canonicalInstitution.principal_speech ||
+          'আধুনিক শিক্ষা ও নৈতিক চরিত্র গঠনের নির্ভরযোগ্য প্রতিষ্ঠান।',
+        hero_banner_image: '',
+        show_notice_ticker: true,
+        show_stats_section: true,
+        show_principal_message: true,
+        show_gallery_section: true,
+        show_admission_cta: true,
+        contact_phone: canonicalInstitution.phone || '',
+        contact_email: canonicalInstitution.email || '',
+        contact_address_bn: canonicalInstitution.address_bn || '',
+        social_links: {},
+        banner_slides: [],
+      } as WebsiteConfig;
+
       setAllWebsiteConfigs((prev) => {
-        const next = { ...prev };
-        delete next[newId];
+        const next = { ...prev, [canonicalId]: preparedWebCfg };
         safeStorage.setItem('cdhnms_all_website_configs', JSON.stringify(next));
         return next;
       });
-      showToast(errorMsg, 'error');
-    };
 
-    fetchWithAuthRetry(
-      '/api/institutions',
-      {
-        method: 'POST',
-        headers: getApiHeaders(newId, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify(fullInstitution),
-      },
-      newId
-    )
-      .then(async (res) => {
-        const payload = await res.json().catch(() => ({}));
-        if (!res.ok || payload?.success === false) {
-          rollbackCreatedInstitution(
-            payload?.error || 'সার্ভারে নতুন প্রতিষ্ঠান সংরক্ষণ করা যায়নি। তথ্য যাচাই করে পুনরায় চেষ্টা করুন।'
-          );
-          return;
-        }
-        if (payload?.data) {
-          setInstitutions((prev) => {
-            const next = prev.map((i) => (i.id === newId ? { ...i, ...payload.data } : i));
-            safeStorage.setItem('cdhnms_institutions', JSON.stringify(next));
-            return next;
-          });
-        }
-        if (preparedWebCfg) {
-          fetchWithAuthRetry(
-            '/api/website-config',
-            {
-              method: 'PUT',
-              headers: getApiHeaders(newId, { 'Content-Type': 'application/json' }),
-              body: JSON.stringify(preparedWebCfg),
-            },
-            newId
-          ).catch(() => {});
-        }
-        addAuditLog('CREATE', 'SUPER_ADMIN_PLATFORM', newId, `নতুন প্রতিষ্ঠান যুক্ত করা হয়েছে: ${fullInstitution.name_bn} (${fullInstitution.category}) ও পৃথক পেমেন্ট গেটওয়ে কনফিগারেশন তৈরি হয়েছে।`);
-        showToast(`নতুন প্রতিষ্ঠান নিবন্ধিত হয়েছে: ${fullInstitution.name_bn}`, 'success');
-      })
-      .catch((err) => {
-        console.warn('Create institution API sync deferred:', err);
-        showToast(`নতুন প্রতিষ্ঠান স্থানীয়ভাবে সংরক্ষিত হয়েছে (অফলাইন সিঙ্ক অপেক্ষমাণ): ${fullInstitution.name_bn}`, 'info');
-      });
+      fetchWithAuthRetry(
+        '/api/website-config',
+        {
+          method: 'PUT',
+          headers: getApiHeaders(canonicalId, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify(preparedWebCfg),
+        },
+        canonicalId
+      ).catch(() => {});
 
-    return fullInstitution;
+      if (payload?.provisioned_admin && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('cdhnms_provisioned_admin_user', {
+            detail: payload.provisioned_admin,
+          })
+        );
+      }
+
+      addAuditLog(
+        'CREATE',
+        'SUPER_ADMIN_PLATFORM',
+        canonicalId,
+        `নতুন প্রতিষ্ঠান যুক্ত করা হয়েছে: ${canonicalInstitution.name_bn} (${canonicalInstitution.category})${
+          payload?.provisioned_admin?.username
+            ? ` এবং অ্যাডমিন অ্যাকাউন্ট (${payload.provisioned_admin.username})`
+            : ''
+        } তৈরি হয়েছে।`
+      );
+      showToast(
+        payload?.provisioned_admin?.username
+          ? `নতুন প্রতিষ্ঠান "${canonicalInstitution.name_bn}" এবং অ্যাডমিন (${payload.provisioned_admin.username}) সফলভাবে তৈরি হয়েছে।`
+          : `নতুন প্রতিষ্ঠান নিবন্ধিত হয়েছে: ${canonicalInstitution.name_bn}`,
+        'success'
+      );
+
+      return {
+        ok: true,
+        institution: canonicalInstitution,
+        provisionedAdmin: payload?.provisioned_admin,
+      };
+    } catch (err) {
+      console.warn('Create institution API request failed:', err);
+      const error = 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। নেটওয়ার্ক যাচাই করে পুনরায় চেষ্টা করুন।';
+      showToast(error, 'error');
+      return { ok: false, error };
+    }
   };
 
-  const updateInstitutionStatus = (id: string, status: 'active' | 'suspended') => {
+  const updateInstitutionStatus = async (
+    id: string,
+    status: 'active' | 'suspended'
+  ): Promise<boolean> => {
     const isSuper = currentUserRole === 'super_admin' || currentUserRoles.includes('super_admin');
     if (!isSuper) {
       showToast('শুধুমাত্র সুপার অ্যাডমিন প্রতিষ্ঠানের স্ট্যাটাস পরিবর্তন করতে পারেন।', 'error');
-      return;
+      return false;
     }
-    setInstitutions((prev) => {
-      const next = prev.map((inst) => (inst.id === id ? { ...inst, status } : inst));
-      safeStorage.setItem('cdhnms_institutions', JSON.stringify(next));
-      return next;
-    });
-    if (institution.id === id) {
-      setInstitution((prev) => {
-        const nextInst = { ...prev, status };
-        safeStorage.setItem('cdhnms_institution', JSON.stringify(nextInst));
-        return nextInst;
+
+    const prevInst = institutions.find((inst) => inst.id === id);
+    const prevStatus = (prevInst?.status || 'active') as 'active' | 'suspended';
+
+    const applyLocalStatus = (nextStatus: 'active' | 'suspended') => {
+      setInstitutions((prev) => {
+        const next = prev.map((inst) => (inst.id === id ? { ...inst, status: nextStatus } : inst));
+        safeStorage.setItem('cdhnms_institutions', JSON.stringify(next));
+        return next;
       });
+      if (institutionRef.current?.id === id) {
+        setInstitution((prev) => {
+          const nextInst = { ...prev, status: nextStatus };
+          institutionRef.current = nextInst;
+          safeStorage.setItem('cdhnms_institution', JSON.stringify(nextInst));
+          return nextInst;
+        });
+      }
+    };
+
+    applyLocalStatus(status);
+
+    try {
+      const res = await fetchWithAuthRetry(
+        `/api/institutions/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          headers: getApiHeaders(id, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ id, status }),
+        },
+        id
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        applyLocalStatus(prevStatus);
+        showToast(
+          data?.error || 'সার্ভারে প্রতিষ্ঠানের স্ট্যাটাস পরিবর্তন করা যায়নি। পূর্বের অবস্থা ফিরিয়ে আনা হয়েছে।',
+          'error'
+        );
+        return false;
+      }
+      if (data?.data) {
+        setInstitutions((prev) => {
+          const next = prev.map((inst) => (inst.id === id ? { ...inst, ...data.data } : inst));
+          safeStorage.setItem('cdhnms_institutions', JSON.stringify(next));
+          return next;
+        });
+        if (institutionRef.current?.id === id) {
+          setInstitution((prev) => {
+            const nextInst = { ...prev, ...data.data };
+            institutionRef.current = nextInst;
+            safeStorage.setItem('cdhnms_institution', JSON.stringify(nextInst));
+            return nextInst;
+          });
+        }
+      }
+      addAuditLog(
+        'UPDATE',
+        'SUPER_ADMIN_PLATFORM',
+        id,
+        `প্রতিষ্ঠানের স্ট্যাটাস পরিবর্তন: ${status === 'active' ? 'সক্রিয়' : 'স্থগিত'}`
+      );
+      showToast(
+        `প্রতিষ্ঠানের স্ট্যাটাস ${status === 'active' ? 'সক্রিয়' : 'স্থগিত'} করা হয়েছে।`,
+        status === 'active' ? 'success' : 'warning'
+      );
+      return true;
+    } catch (err) {
+      console.warn('Update institution status API sync error:', err);
+      applyLocalStatus(prevStatus);
+      showToast('নেটওয়ার্ক ত্রুটির কারণে প্রতিষ্ঠানের স্ট্যাটাস সার্ভারে আপডেট করা যায়নি।', 'error');
+      return false;
     }
-    fetchWithAuthRetry(
-      `/api/institutions/${encodeURIComponent(id)}`,
-      {
-        method: 'PUT',
-        headers: getApiHeaders(id, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ id, status }),
-      },
-      id
-    ).catch((err) => console.warn('Update institution status API sync deferred:', err));
-    addAuditLog('UPDATE', 'SUPER_ADMIN_PLATFORM', id, `প্রতিষ্ঠানের স্ট্যাটাস পরিবর্তন: ${status === 'active' ? 'সক্রিয়' : 'স্থগিত'}`);
-    showToast(`প্রতিষ্ঠানের স্ট্যাটাস ${status === 'active' ? 'সক্রিয়' : 'স্থগিত'} করা হয়েছে।`, status === 'active' ? 'success' : 'warning');
   };
 
   const myCurrentInstId = activeInstitutionId || institution.id || 'inst-001';

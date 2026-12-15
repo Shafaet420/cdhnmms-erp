@@ -7,6 +7,7 @@ interface SettingsSessionTabProps {
   hijriSession: string;
   setHijriSession: (val: string) => void;
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  validationErrors?: Record<string, string>;
 }
 
 export const SettingsSessionTab: React.FC<SettingsSessionTabProps> = ({
@@ -15,6 +16,7 @@ export const SettingsSessionTab: React.FC<SettingsSessionTabProps> = ({
   hijriSession,
   setHijriSession,
   showToast,
+  validationErrors = {},
 }) => {
   return (
     <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-6">
@@ -42,8 +44,17 @@ export const SettingsSessionTab: React.FC<SettingsSessionTabProps> = ({
               value={currentSession}
               onChange={(e) => setCurrentSession(e.target.value)}
               placeholder="যেমন: ২০২৬ অথবা 2026-2027"
-              className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-slate-900 font-bold text-base text-emerald-800 dark:text-emerald-400 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-hidden"
+              className={`w-full p-3 rounded-xl border bg-slate-50/70 dark:bg-slate-900 font-bold text-base text-emerald-800 dark:text-emerald-400 focus:ring-2 outline-hidden ${
+                validationErrors.current_session
+                  ? 'border-rose-500 dark:border-rose-500 focus:ring-rose-500/20 focus:border-rose-500'
+                  : 'border-slate-300 dark:border-slate-600 focus:ring-emerald-500/20 focus:border-emerald-500'
+              }`}
             />
+            {validationErrors.current_session && (
+              <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                {validationErrors.current_session}
+              </p>
+            )}
           </div>
 
           <div>

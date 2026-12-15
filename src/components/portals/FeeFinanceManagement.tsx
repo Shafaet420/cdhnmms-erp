@@ -17,6 +17,7 @@ import {
   getDynamicFeeMonths,
   getInvoiceDueAmount,
   isInvoiceCancelled,
+  isInvoicePendingVerification,
   matchesInstitutionId,
 } from './fee-finance/feeFinanceHelpers';
 import { FeeCollectionCounterTab } from './fee-finance/FeeCollectionCounterTab';
@@ -26,6 +27,7 @@ import { FeeStructuresTab } from './fee-finance/FeeStructuresTab';
 import { FeeDueRemindersTab } from './fee-finance/FeeDueRemindersTab';
 import { FeePaymentReceiptModals } from './fee-finance/FeePaymentReceiptModals';
 import { FeeConfigModals } from './fee-finance/FeeConfigModals';
+import { hasFinanceWriteAuthority } from '../../utils/deletePermissions';
 
 interface FeeFinanceManagementProps {
   initialTab?: FeeFinanceTab;
@@ -40,8 +42,16 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
     institutions,
     activeInstitutionId,
     getInstitutionPaymentGateways,
+    currentUserRole,
+    currentUserRoles = [],
     currentUserDetails,
   } = useERP();
+  const hasWriteAuthority = hasFinanceWriteAuthority({
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles,
+    activeInstitutionId,
+  });
   const { students, classes, departments, updateStudent } = useAcademic();
   const {
     invoices,
@@ -170,13 +180,11 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
   }, [selectedStudentId, currentStudent?.class_id, eligibleFeeStructures]);
 
   const selectedGrossTotal = useMemo(() => {
-    const selectedSum = eligibleFeeStructures
+    if (eligibleFeeStructures.length === 0) return 0;
+    return eligibleFeeStructures
       .filter((f) => selectedFeeHeadIds.includes(f.id))
       .reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
-    if (selectedSum > 0) return selectedSum;
-    const classFallback = Number((currentClassObj as any)?.monthly_tuition_fee) || 0;
-    return classFallback > 0 ? classFallback : 0;
-  }, [eligibleFeeStructures, selectedFeeHeadIds, currentClassObj]);
+  }, [eligibleFeeStructures, selectedFeeHeadIds]);
 
   // Recompute discount & payable amount cleanly whenever fee heads or student scholarship changes
   useEffect(() => {
@@ -218,32 +226,64 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
 
   const toggleFeeHeadSelection = (id: string) => {
     setSelectedFeeHeadIds((prev) =>
-      prev.includes(id) ? (prev.length > 1 ? prev.filter((x) => x !== id) : prev) : [...prev, id]
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
   };
 
   const handleOpenAddFeeModal = () => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: নতুন ফি খাত যোগ করার অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     setEditingFeeStructure(null);
     setIsFeeModalOpen(true);
   };
 
   const handleOpenEditFeeModal = (fee: FeeStructure) => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: ফি খাত সম্পাদনা করার অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     setEditingFeeStructure(fee);
     setIsFeeModalOpen(true);
   };
 
   const handleDeleteFeeStructure = (id: string, _name?: string) => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: ফি খাত মুছে ফেলার অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     deleteFeeStructure(id);
     setSelectedFeeHeadIds((prev) => prev.filter((x) => x !== id));
   };
 
+  const handleToggleFeeStructureActive = (fee: FeeStructure) => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: ফি খাতের স্ট্যাটাস পরিবর্তনের অনুমতি আপনার নেই।', 'error');
+      return;
+    }
+    const nextActive = fee.is_active === false;
+    updateFeeStructure(fee.id, { is_active: nextActive });
+    if (!nextActive) {
+      setSelectedFeeHeadIds((prev) => prev.filter((x) => x !== fee.id));
+    }
+  };
+
   const handleOpenScholarshipModal = (std: (typeof institutionStudents)[0]) => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: স্কলারশিপ বা ছাড় নির্ধারণের অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     setScholarshipStudent(std);
     setIsScholarshipModalOpen(true);
   };
 
   const handleCollect = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: ফি আদায় ও রশিদ ইস্যু করার অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     if (isSubmittingPayment) return;
     if (!currentStudent) {
       showToast('অনুগ্রহ করে একজন শিক্ষার্থী নির্বাচন করুন।', 'warning');
@@ -338,20 +378,23 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
   );
 
   const dueInvoicesCount = useMemo(
-    () => activeInvoices.filter((i) => i.status === 'Unpaid' || getInvoiceDueAmount(i) > 0).length,
+    () =>
+      activeInvoices.filter(
+        (i) =>
+          i.status !== 'Paid' &&
+          getInvoiceDueAmount(i) > 0 &&
+          !isInvoicePendingVerification(i)
+      ).length,
     [activeInvoices]
   );
 
   const digitalCollectedAmount = useMemo(
     () =>
       activeInvoices
-        .filter(
-          (i) =>
-            i.payment_method &&
-            i.payment_method !== 'Cash' &&
-            i.payment_method !== 'ক্যাশ' &&
-            i.payment_method !== 'ক্যাশ কাউন্টার'
-        )
+        .filter((i) => {
+          const m = String(i.payment_method || '').trim();
+          return Boolean(m) && m !== 'Cash' && !/ক্যাশ/i.test(m);
+        })
         .reduce((sum, i) => sum + (Number(i.paid_amount) || 0), 0),
     [activeInvoices]
   );
@@ -366,8 +409,19 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
   ) => cancelOrRefundInvoice(id, mode, reason);
 
   const handleStartCollectDue = (inv: FeeInvoice) => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: বকেয়া ফি আদায় করার অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     if (isInvoiceCancelled(inv)) {
       showToast('বাতিল বা রিফান্ডকৃত ইনভয়েসে বকেয়া আদায় করা যাবে না।', 'warning');
+      return;
+    }
+    if (isInvoicePendingVerification(inv)) {
+      showToast(
+        'এই ইনভয়েসের একটি অনলাইন পেমেন্ট যাচাইাধীন রয়েছে। আগে "সকল রশিদ" ট্যাব থেকে সেটি অনুমোদন বা প্রত্যাখ্যান করুন।',
+        'warning'
+      );
       return;
     }
     const computedDue = getInvoiceDueAmount(inv);
@@ -380,8 +434,23 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
     setDuePaymentMethod('Cash');
   };
 
+  const handleOpenQrModalSafe = (inv: FeeInvoice | null) => {
+    if (inv && !String(inv.id || '').startsWith('temp-') && isInvoicePendingVerification(inv)) {
+      showToast(
+        'এই ইনভয়েসের একটি অনলাইন পেমেন্ট যাচাইাধীন রয়েছে। আগে "সকল রশিদ" ট্যাব থেকে সেটি অনুমোদন বা প্রত্যাখ্যান করুন।',
+        'warning'
+      );
+      return;
+    }
+    setQrModalInvoice(inv);
+  };
+
   const handleCollectDueSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: বকেয়া ফি আদায় করার অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     if (isSubmittingPayment || !collectingDueInvoice) return;
     const maxDue = getInvoiceDueAmount(collectingDueInvoice);
     const amountNum = Number(duePaymentAmount);
@@ -560,6 +629,7 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
           handleStartCollectDue={handleStartCollectDue}
           handleOpenReceipt={handleOpenReceipt}
           onNavigateStructures={() => setActiveTab('structures')}
+          hasWriteAuthority={hasWriteAuthority}
         />
       )}
 
@@ -571,9 +641,10 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
           verifyStudentPayment={verifyStudentPayment}
           showToast={showToast}
           handleStartCollectDue={handleStartCollectDue}
-          setQrModalInvoice={setQrModalInvoice}
+          setQrModalInvoice={handleOpenQrModalSafe}
           handleOpenReceipt={handleOpenReceipt}
           handleCancelOrRefundInvoice={handleCancelOrRefundInvoice}
+          hasWriteAuthority={hasWriteAuthority}
         />
       )}
 
@@ -583,9 +654,11 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
           instFeeStructures={instFeeStructures}
           departments={institutionDepartments}
           classes={institutionClasses}
+          hasWriteAuthority={hasWriteAuthority}
           handleOpenAddFeeModal={handleOpenAddFeeModal}
           handleOpenEditFeeModal={handleOpenEditFeeModal}
           handleDeleteFeeStructure={handleDeleteFeeStructure}
+          onToggleActive={handleToggleFeeStructureActive}
         />
       )}
 
@@ -607,8 +680,9 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
           classes={institutionClasses}
           sendSMSNotification={sendSMSNotification}
           showToast={showToast}
-          setQrModalInvoice={setQrModalInvoice}
+          setQrModalInvoice={handleOpenQrModalSafe}
           handleStartCollectDue={handleStartCollectDue}
+          hasWriteAuthority={hasWriteAuthority}
         />
       )}
 
@@ -637,6 +711,7 @@ export const FeeFinanceManagement: React.FC<FeeFinanceManagementProps> = ({ init
         duePaymentMethod={duePaymentMethod}
         setDuePaymentMethod={setDuePaymentMethod}
         isSubmittingPayment={isSubmittingPayment}
+        hasWriteAuthority={hasWriteAuthority}
         handleCollectDueSubmit={handleCollectDueSubmit}
       />
 

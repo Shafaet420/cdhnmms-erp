@@ -307,7 +307,7 @@ export const buildStudentMarksheetSummary = (params: {
           isMadrasa: Boolean(isMadrasa),
         });
 
-  const finalGpa = enteredCount > 0 ? avgNum.toFixed(2) : '0.00';
+  const finalGpa = enteredCount > 0 ? avgNum.toFixed(2) : '-';
   const finalGrade = overall.letter;
 
   const summaryRec = (resultSummaries || []).find(

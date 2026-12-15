@@ -132,6 +132,7 @@ export const SettingsAndBrandingPortal: React.FC = () => {
           formatDataUrlKb={s.formatDataUrlKb}
           handleFileUpload={s.handleFileUpload}
           handleClearAsset={s.handleClearAsset}
+          validationErrors={s.validationErrors}
         />
       )}
 
@@ -142,6 +143,7 @@ export const SettingsAndBrandingPortal: React.FC = () => {
           hijriSession={s.hijriSession}
           setHijriSession={s.setHijriSession}
           showToast={s.showToast}
+          validationErrors={s.validationErrors}
         />
       )}
 
@@ -156,6 +158,16 @@ export const SettingsAndBrandingPortal: React.FC = () => {
 
       {s.activeTab === 'theme' && (
         <SettingsThemeTab
+          institution={s.institution}
+          isMadrasa={s.isMadrasa}
+          nameBn={s.nameBn}
+          nameEn={s.nameEn}
+          addressBn={s.addressBn}
+          phone={s.phone}
+          website={s.website}
+          logoUrl={s.logoUrl}
+          signatureUrl={s.signatureUrl}
+          currentSession={s.currentSession}
           primaryColor={s.primaryColor}
           setPrimaryColor={s.setPrimaryColor}
           secondaryColor={s.secondaryColor}
@@ -164,6 +176,10 @@ export const SettingsAndBrandingPortal: React.FC = () => {
           setAccentColor={s.setAccentColor}
           brandTypography={s.brandTypography}
           setBrandTypography={s.setBrandTypography}
+          idCardTemplate={s.idCardTemplate}
+          setIdCardTemplate={s.setIdCardTemplate}
+          idCardUseBrandColors={s.idCardUseBrandColors}
+          setIdCardUseBrandColors={s.setIdCardUseBrandColors}
           handleApplyPresetTheme={s.handleApplyPresetTheme}
         />
       )}
@@ -200,6 +216,10 @@ export const SettingsAndBrandingPortal: React.FC = () => {
           currentSession={s.currentSession}
           semesterMode={s.semesterMode}
           primaryColor={s.primaryColor}
+          secondaryColor={s.secondaryColor}
+          accentColor={s.accentColor}
+          idCardTemplate={s.idCardTemplate}
+          idCardUseBrandColors={s.idCardUseBrandColors}
         />
       )}
 
@@ -207,7 +227,7 @@ export const SettingsAndBrandingPortal: React.FC = () => {
 
       {s.activeTab === 'domain' && <SettingsCustomDomainTab />}
 
-      {s.activeTab !== 'domain' && (
+      {s.activeTab !== 'domain' && s.activeTab !== 'security' && s.activeTab !== 'preview' && (
         <SettingsBottomSaveBar
           primaryColor={s.primaryColor}
           isSaving={s.isSaving}

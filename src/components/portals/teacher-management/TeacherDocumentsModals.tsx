@@ -1,5 +1,5 @@
 import React from 'react';
-import { Institution, Teacher } from '../../../types';
+import { Institution, Staff, Teacher } from '../../../types';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
 import { printElement } from '../../../utils/printUtils';
 import { Award, QrCode, Printer, X } from 'lucide-react';
@@ -8,16 +8,20 @@ interface TeacherDocumentsModalsProps {
   institution: Institution;
   selectedTeacherForCert: Teacher | null;
   selectedTeacherForIdCard: Teacher | null;
+  selectedStaffForIdCard?: Staff | null;
   onCloseCert: () => void;
   onCloseIdCard: () => void;
+  onCloseStaffIdCard?: () => void;
 }
 
 export const TeacherDocumentsModals: React.FC<TeacherDocumentsModalsProps> = ({
   institution,
   selectedTeacherForCert,
   selectedTeacherForIdCard,
+  selectedStaffForIdCard,
   onCloseCert,
   onCloseIdCard,
+  onCloseStaffIdCard,
 }) => {
   return (
     <>
@@ -121,7 +125,63 @@ export const TeacherDocumentsModals: React.FC<TeacherDocumentsModalsProps> = ({
                   department: selectedTeacherForIdCard.department,
                   mobile: selectedTeacherForIdCard.mobile,
                   blood_group: selectedTeacherForIdCard.blood_group,
+                  gender: selectedTeacherForIdCard.gender,
                   teacher_id: selectedTeacherForIdCard.teacher_id,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Staff Smart ID Card Modal */}
+      {selectedStaffForIdCard && onCloseStaffIdCard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-xs animate-in fade-in">
+          <div className="w-full max-w-3xl max-h-[92dvh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
+            <div className="p-3 sm:p-4 bg-emerald-800 text-white flex items-center justify-between gap-2 shrink-0 no-print">
+              <h3 className="font-bold text-xs sm:text-base flex items-center gap-2 truncate">
+                <QrCode className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                <span className="truncate">কর্মকর্তা / স্টাফ স্মার্ট আইডি কার্ড</span>
+              </h3>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printElement(
+                      (document.querySelector('#staff-id-modal-print-area .print-area') as HTMLElement) ||
+                        document.getElementById('staff-id-modal-print-area'),
+                      `Staff ID Card - ${selectedStaffForIdCard.name_bn}`
+                    )
+                  }
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-lg text-xs font-bold transition-all cursor-pointer"
+                  title="আইডি কার্ড প্রিন্ট / ডাউনলোড"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>প্রিন্ট / PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onCloseStaffIdCard}
+                  className="p-1 rounded-lg text-emerald-100 hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div id="staff-id-modal-print-area" className="flex-1 overflow-y-auto overflow-x-auto p-3 sm:p-6">
+              <DocumentRenderer
+                documentType="Staff ID Card"
+                data={{
+                  ...selectedStaffForIdCard,
+                  name_bn: selectedStaffForIdCard.name_bn,
+                  name_en: selectedStaffForIdCard.name_en,
+                  designation: selectedStaffForIdCard.designation,
+                  department: selectedStaffForIdCard.department,
+                  mobile: selectedStaffForIdCard.mobile,
+                  blood_group: selectedStaffForIdCard.blood_group || 'O+',
+                  gender: selectedStaffForIdCard.gender || 'Male',
+                  employee_id: selectedStaffForIdCard.employee_id,
+                  teacher_id: selectedStaffForIdCard.employee_id,
                 }}
               />
             </div>

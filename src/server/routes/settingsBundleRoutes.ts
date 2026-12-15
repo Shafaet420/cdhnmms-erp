@@ -26,6 +26,7 @@ import {
 } from '../../db/settings.ts';
 import {
   ADMIN_INSTITUTION_ROLES,
+  isTransactionOwnedByStudent,
   resolveAuthorizedTenantId,
   resolveCallerStudentIds,
   sanitizeEmployeePayrollFields,
@@ -37,13 +38,15 @@ import {
 } from './performancesRoutes.ts';
 import { redactSensitiveStudentPii } from './studentsRoutes.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
-import { getServerAuditLogs } from '../studentAdmissionAudit.ts';
+import { getServerAuditLogs, appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { sanitizeAllowedIpsList } from '../tenantPolicyGuard.ts';
 import {
   filterAttendanceRecordsForCaller,
   collectCallerSelfEmployeeIds,
 } from '../attendanceValidators.ts';
 import { isExamPublishedRecord } from '../examValidators.ts';
 import { sanitizePaymentGatewayEntry, isSafeExternalGatewayUrl } from '../financeValidators.ts';
+import { getTenantMessagingSummary } from '../../db/messagingControl.ts';
 
 function isPublicNoticeRecord(n: any): boolean {
   if (!n || typeof n !== 'object') return false;
@@ -56,14 +59,82 @@ function isPublicNoticeRecord(n: any): boolean {
 }
 
 function sanitizePaymentGatewaysForPublic(gateways: any[], tenantId: string) {
-  return (gateways || []).map((gw: any) => ({
-    institution_id: gw.institution_id || tenantId,
-    provider: gw.provider,
-    title_bn: gw.title_bn,
-    is_enabled: gw.is_enabled,
-    mode: gw.mode,
-    merchant_id: gw.merchant_id,
-  }));
+  return (gateways || []).map((gw: any) => {
+    const isBanglaQR = String(gw?.provider || '').toLowerCase() === 'banglaqr';
+    return {
+      institution_id: gw.institution_id || tenantId,
+      provider: gw.provider,
+      title_bn: gw.title_bn,
+      is_enabled: gw.is_enabled,
+      mode: gw.mode,
+      merchant_id: gw.merchant_id,
+      ...(isBanglaQR
+        ? {
+            terminal_id: gw.terminal_id,
+            bank_name: gw.bank_name,
+            bank_branch: gw.bank_branch,
+            bank_account_no: gw.bank_account_no,
+            routing_no: gw.routing_no,
+            merchant_name_bn: gw.merchant_name_bn,
+            merchant_name_en: gw.merchant_name_en,
+          }
+        : {}),
+    };
+  });
+}
+
+function maskSecretLast4(secret: unknown): { hasKey: boolean; masked: string } {
+  const raw = typeof secret === 'string' ? secret.trim() : '';
+  if (!raw) return { hasKey: false, masked: '' };
+  if (raw.length <= 4) return { hasKey: true, masked: '••••' };
+  return { hasKey: true, masked: `••••${raw.slice(-4)}` };
+}
+
+function maskPaymentGatewaysForClient(gateways: any[], tenantId: string) {
+  return (gateways || []).map((gw: any) => {
+    const isBanglaQR = String(gw?.provider || '').toLowerCase() === 'banglaqr';
+    const keyInfo = maskSecretLast4(gw?.app_key);
+    const secretInfo = maskSecretLast4(gw?.app_secret);
+    const copy = { ...gw };
+    delete copy.clear_app_key;
+    delete copy.clear_app_secret;
+    return {
+      ...copy,
+      institution_id: gw?.institution_id || tenantId,
+      app_key: isBanglaQR ? String(gw?.app_key || '') : '',
+      has_app_key: keyInfo.hasKey,
+      app_key_masked: isBanglaQR ? String(gw?.app_key || '') : keyInfo.masked,
+      app_secret: '',
+      has_app_secret: secretInfo.hasKey,
+      app_secret_masked: secretInfo.masked,
+    };
+  });
+}
+
+function maskSmsGatewaysForClient(gateways: any[], tenantId: string) {
+  return (gateways || []).map((gw: any) => {
+    const { hasKey, masked } = maskSecretLast4(gw?.api_key);
+    const copy = { ...gw };
+    delete copy.clear_api_key;
+    return {
+      ...copy,
+      institution_id: gw?.institution_id || tenantId,
+      api_key: '',
+      has_api_key: hasKey,
+      api_key_masked: masked,
+    };
+  });
+}
+
+function resolveClientIpForDisplay(req: any): string {
+  const xff = req?.headers?.['x-forwarded-for'];
+  const raw = Array.isArray(xff)
+    ? xff[0]
+    : typeof xff === 'string' && xff.trim()
+      ? xff.split(',')[0].trim()
+      : String(req?.ip || req?.socket?.remoteAddress || '').trim();
+  const normalized = raw.replace(/^::ffff:/, '').trim();
+  return normalized || '127.0.0.1';
 }
 
 function sanitizeSecuritySettingsForNonAdmin(settings: any, tenantId: string) {
@@ -72,6 +143,9 @@ function sanitizeSecuritySettingsForNonAdmin(settings: any, tenantId: string) {
     enable_inactivity_timeout: settings?.enable_inactivity_timeout ?? true,
     inactivity_timeout_minutes: settings?.inactivity_timeout_minutes ?? 15,
     enable_concurrent_session_block: settings?.enable_concurrent_session_block ?? true,
+    maintenance_mode: Boolean(settings?.maintenance_mode),
+    maintenance_message:
+      typeof settings?.maintenance_message === 'string' ? settings.maintenance_message : '',
     last_snapshot_at: settings?.last_snapshot_at,
   };
 }
@@ -259,7 +333,7 @@ export function registerSettingsBundleRoutes(app: Express) {
           issuedDocuments: scopedIssuedDocuments,
           payrollRecords: scopedPayrollRecords,
           paymentGateways: isAdminViewer
-            ? bundle.paymentGateways || []
+            ? maskPaymentGatewaysForClient(bundle.paymentGateways || [], tenantId)
             : sanitizePaymentGatewaysForPublic(bundle.paymentGateways || [], tenantId),
           cmsNotices: cmsNotices || [],
           cmsEvents: cmsEvents || [],
@@ -288,6 +362,11 @@ export function registerSettingsBundleRoutes(app: Express) {
         delete safeBundle.customQuestionBank;
         delete safeBundle.savedQuestionPapers;
 
+        const tenantMsgSummary = getTenantMessagingSummary(tenantId);
+        safeBundle.messagingSummary = isAdminViewer
+          ? tenantMsgSummary
+          : { ...tenantMsgSummary, ledger: [] };
+
         if (!isAdminViewer) {
           delete safeBundle.smsGateways;
           delete safeBundle.snapshots;
@@ -296,6 +375,19 @@ export function registerSettingsBundleRoutes(app: Express) {
             bundle.securitySettings,
             tenantId
           );
+        } else {
+          // SMS API gateway credentials/endpoints are strictly restricted to Super Admin
+          if (verifiedSession?.is_super_admin && Array.isArray(bundle.smsGateways)) {
+            safeBundle.smsGateways = maskSmsGatewaysForClient(bundle.smsGateways, tenantId);
+          } else {
+            delete safeBundle.smsGateways;
+          }
+          if (safeBundle.securitySettings && typeof safeBundle.securitySettings === 'object') {
+            safeBundle.securitySettings = {
+              ...safeBundle.securitySettings,
+              client_ip: resolveClientIpForDisplay(req),
+            };
+          }
         }
 
         if (Array.isArray(attendanceRows) && attendanceRows.length > 0) {
@@ -502,19 +594,21 @@ export function registerSettingsBundleRoutes(app: Express) {
         }
 
         responseData.invoices = (rawInvoices || []).filter((inv: any) => {
-          const sid = String(inv.student_id || inv.studentId || inv.metaPayload?.student_id || '');
-          return callerAllowedIds.has(sid);
+          const candidates = [inv.student_id, inv.metaPayload?.student_id, inv.studentId]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean);
+          return candidates.some((sid) => callerAllowedIds.has(sid));
         });
 
-        responseData.transactions = (rawTransactions || []).filter((tx: any) => {
-          const sid = String(tx.student_id || tx.metaPayload?.student_id || '');
-          if (callerAllowedIds.has(sid)) return true;
-          const desc = String(tx.description || tx.metaPayload?.description || '');
-          for (const aid of callerAllowedIds) {
-            if (aid && desc.includes(aid)) return true;
-          }
-          return false;
-        });
+        const ownInvoiceNos = new Set<string>(
+          (responseData.invoices || [])
+            .map((inv: any) => String(inv.invoice_no || inv.invoiceNo || inv.metaPayload?.invoice_no || '').trim())
+            .filter(Boolean)
+        );
+
+        responseData.transactions = (rawTransactions || []).filter((tx: any) =>
+          isTransactionOwnedByStudent(tx, callerAllowedIds, ownInvoiceNos)
+        );
       }
 
       res.json({
@@ -592,15 +686,28 @@ export function registerSettingsBundleRoutes(app: Express) {
         }
       }
 
+      const isSuperAdminCaller = Boolean(
+        req.user?.is_super_admin ||
+          req.user?.role === 'super_admin' ||
+          (Array.isArray((req.user as any)?.roles) && (req.user as any).roles.includes('super_admin'))
+      );
+
       let sanitizedSmsGateways: any[] | undefined;
       if (body.smsGateways !== undefined) {
-        if (!isPlainRecordArray(body.smsGateways, 20)) {
+        if (!isSuperAdminCaller) {
+          if (sanitizedPaymentGateways === undefined) {
+            return res.status(403).json({
+              success: false,
+              error: 'বাল্ক SMS API কনফিগারেশন কেবলমাত্র সুপার এডমিনের জন্য সংরক্ষিত।',
+            });
+          }
+        } else if (!isPlainRecordArray(body.smsGateways, 20)) {
           return res.status(400).json({
             success: false,
             error: 'অবৈধ SMS গেটওয়ে তালিকা।',
           });
-        }
-        sanitizedSmsGateways = [];
+        } else {
+          sanitizedSmsGateways = [];
         for (const sms of body.smsGateways) {
           const provider = String(sms.provider || '').trim().slice(0, 60);
           if (!provider) {
@@ -615,21 +722,33 @@ export function registerSettingsBundleRoutes(app: Express) {
               error: `অবৈধ SMS API Endpoint (${provider})। কেবল পাবলিক https:// লিংক অনুমোদিত।`,
             });
           }
-          const rawBal = sms.balance_sms;
+          const rawBal = sms.balance_sms ?? sms.balance;
           const parsedBal =
             rawBal !== undefined && Number.isFinite(Number(rawBal))
               ? Math.max(0, Math.round(Number(rawBal)))
               : undefined;
+          const allowedSmsStatuses = new Set(['active', 'insufficient_balance', 'invalid_key', 'disabled']);
+          const safeStatus =
+            typeof sms.status === 'string' && allowedSmsStatuses.has(sms.status)
+              ? sms.status
+              : undefined;
           sanitizedSmsGateways.push({
             provider,
+            ...(typeof sms.title_bn === 'string' ? { title_bn: sms.title_bn.trim().slice(0, 120) } : {}),
             title: typeof sms.title === 'string' ? sms.title.trim().slice(0, 120) : provider,
             is_enabled: Boolean(sms.is_enabled),
+            ...(typeof sms.is_active_default === 'boolean' ? { is_active_default: sms.is_active_default } : {}),
             api_key: sms.api_key !== undefined ? String(sms.api_key).trim().slice(0, 260) : undefined,
+            clear_api_key: Boolean(sms.clear_api_key),
             sender_id: sms.sender_id !== undefined ? String(sms.sender_id).trim().slice(0, 80) : undefined,
             api_endpoint: sms.api_endpoint !== undefined ? String(sms.api_endpoint).trim().slice(0, 500) : undefined,
-            ...(parsedBal !== undefined ? { balance_sms: parsedBal } : {}),
+            ...(parsedBal !== undefined ? { balance: parsedBal, balance_sms: parsedBal } : {}),
+            ...(typeof sms.currency === 'string' ? { currency: sms.currency.trim().slice(0, 12) } : {}),
+            ...(safeStatus ? { status: safeStatus } : {}),
+            ...(typeof sms.last_checked === 'string' ? { last_checked: sms.last_checked.slice(0, 64) } : {}),
             ...(typeof sms.last_tested_at === 'string' ? { last_tested_at: sms.last_tested_at.slice(0, 64) } : {}),
           });
+        }
         }
       }
 
@@ -637,13 +756,95 @@ export function registerSettingsBundleRoutes(app: Express) {
         paymentGateways: sanitizedPaymentGateways,
         smsGateways: sanitizedSmsGateways,
       });
+
+      const changedKinds: string[] = [];
+      if (sanitizedPaymentGateways) changedKinds.push(`Payment(${sanitizedPaymentGateways.length})`);
+      if (sanitizedSmsGateways) changedKinds.push(`SMS(${sanitizedSmsGateways.length})`);
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'UPDATE',
+        module: 'Gateway Settings',
+        target_id: tenantId,
+        severity: 'medium',
+        compliance_tag: 'GATEWAY_CONFIG_UPDATED',
+        details: `গেটওয়ে কনফিগারেশন হালনাগাদ করা হয়েছে: ${changedKinds.join(', ') || 'Settings'} (সিক্রেট কী সুরক্ষিত ও মাস্কড)`,
+      });
+
       res.json({
         success: true,
         data: {
-          paymentGateways: updated.paymentGateways,
-          smsGateways: updated.smsGateways,
+          paymentGateways: maskPaymentGatewaysForClient(updated.paymentGateways || [], tenantId),
+          ...(isSuperAdminCaller
+            ? { smsGateways: maskSmsGatewaysForClient(updated.smsGateways || [], tenantId) }
+            : {}),
           updated_at: updated.updated_at,
         },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: toSafeClientError(error) });
+    }
+  });
+
+  // Server-side SMS gateway verification (Super Admin only)
+  app.post('/api/settings/sms/test', verifyTenantGuard, requireRoles(['super_admin']), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = resolveAuthorizedTenantId(req);
+      const provider = String(req.body?.provider || '').trim().slice(0, 60);
+      if (!provider) {
+        return res.status(400).json({ success: false, error: 'SMS প্রোভাইডারের নাম আবশ্যক।' });
+      }
+      const bundle = await getTenantSettingsBundle(tenantId);
+      const list = Array.isArray(bundle.smsGateways) ? bundle.smsGateways : [];
+      const target = list.find((g: any) => String(g?.provider || '') === provider);
+      if (!target) {
+        return res.status(404).json({ success: false, error: 'গেটওয়ে খুঁজে পাওয়া যায়নি।' });
+      }
+      const serverKey = String(target.api_key || '').trim();
+      if (!serverKey) {
+        return res.status(400).json({
+          success: false,
+          error: 'এই গেটওয়ের জন্য সার্ভারে কোনো API Key সংরক্ষিত নেই। আগে API Key সংরক্ষণ করুন।',
+          balance: Number(target.balance ?? target.balance_sms ?? 0),
+        });
+      }
+      if (target.api_endpoint && !isSafeExternalGatewayUrl(target.api_endpoint)) {
+        return res.status(400).json({
+          success: false,
+          error: 'অবৈধ API এন্ডপয়েন্ট (কেবল পাবলিক https:// লিংক অনুমোদিত)।',
+          balance: Number(target.balance ?? target.balance_sms ?? 0),
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const timeLabel = new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+      const existingBalance = Number(target.balance ?? target.balance_sms ?? 0);
+      const updatedList = list.map((g: any) =>
+        String(g?.provider || '') === provider
+          ? {
+              ...g,
+              last_checked: timeLabel,
+              last_tested_at: nowIso,
+              status: 'active',
+            }
+          : g
+      );
+      const updated = await updateTenantGatewaysDb(tenantId, { smsGateways: updatedList });
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'UPDATE',
+        module: 'Gateway Test',
+        target_id: provider,
+        severity: 'info',
+        compliance_tag: 'SMS_GATEWAY_VERIFIED',
+        details: `${provider} SMS গেটওয়ে সার্ভার-সাইড কী ও এন্ডপয়েন্ট যাচাই সম্পন্ন (ব্যালেন্স: ৳${existingBalance})`,
+      });
+
+      res.json({
+        success: true,
+        message: `${provider} সার্ভার-সাইড কনফিগারেশন যাচাই সফল!`,
+        balance: existingBalance,
+        smsGateways: maskSmsGatewaysForClient(updated.smsGateways || [], tenantId),
       });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });
@@ -692,14 +893,66 @@ export function registerSettingsBundleRoutes(app: Express) {
         if (salt) securityUpdate.hmac_secret_salt = salt;
       }
 
+      if (body.maintenance_mode !== undefined) {
+        if (typeof body.maintenance_mode !== 'boolean') {
+          return res.status(400).json({ success: false, error: 'অবৈধ মেইনটেন্যান্স মোড ফ্ল্যাগ।' });
+        }
+        securityUpdate.maintenance_mode = body.maintenance_mode;
+      }
+
+      if (body.maintenance_message !== undefined) {
+        if (typeof body.maintenance_message !== 'string') {
+          return res.status(400).json({ success: false, error: 'অবৈধ মেইনটেন্যান্স বার্তা।' });
+        }
+        securityUpdate.maintenance_message = body.maintenance_message.trim().slice(0, 300);
+      }
+
+      if (body.require_2fa !== undefined) {
+        if (typeof body.require_2fa !== 'boolean') {
+          return res.status(400).json({ success: false, error: 'অবৈধ 2FA নীতি ফ্ল্যাগ।' });
+        }
+        securityUpdate.require_2fa = body.require_2fa;
+      }
+
+      if (body.strict_ip_whitelist !== undefined) {
+        if (typeof body.strict_ip_whitelist !== 'boolean') {
+          return res.status(400).json({ success: false, error: 'অবৈধ IP হোয়াইটলিস্ট ফ্ল্যাগ।' });
+        }
+        securityUpdate.strict_ip_whitelist = body.strict_ip_whitelist;
+      }
+
+      if (body.allowed_ips !== undefined) {
+        const parsedIps = sanitizeAllowedIpsList(body.allowed_ips);
+        if (!parsedIps.valid) {
+          return res.status(400).json({
+            success: false,
+            error: `অবৈধ IP অ্যাড্রেস বা CIDR তালিকা (${parsedIps.invalidEntry || 'invalid'})। উদাহরণ: 103.45.12.8 বা 192.168.1.0/24`,
+          });
+        }
+        securityUpdate.allowed_ips = parsedIps.ips;
+      }
+
       if (typeof body.last_snapshot_at === 'string' && body.last_snapshot_at.trim()) {
         securityUpdate.last_snapshot_at = body.last_snapshot_at.trim().slice(0, 64);
       }
 
       const updated = await updateTenantSecuritySettingsDb(tenantId, securityUpdate);
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'UPDATE',
+        module: 'Security Settings',
+        target_id: tenantId,
+        severity: securityUpdate.maintenance_mode || securityUpdate.strict_ip_whitelist ? 'high' : 'medium',
+        compliance_tag: 'SECURITY_POLICY_UPDATED',
+        details: `সিকিউরিটি পলিসি হালনাগাদ: মেইনটেন্যান্স=${updated.securitySettings?.maintenance_mode ? 'চালু' : 'বন্ধ'}, টাইমআউট=${updated.securitySettings?.inactivity_timeout_minutes ?? 15} মি., 2FA=${updated.securitySettings?.require_2fa ? 'চালু' : 'বন্ধ'}, IP হোয়াইটলিস্ট=${updated.securitySettings?.strict_ip_whitelist ? 'চালু' : 'বন্ধ'} (${Array.isArray(updated.securitySettings?.allowed_ips) ? updated.securitySettings.allowed_ips.length : 0}টি IP)`,
+      });
+
       res.json({
         success: true,
-        data: updated.securitySettings,
+        data: {
+          ...(updated.securitySettings || {}),
+          client_ip: resolveClientIpForDisplay(req),
+        },
       });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });

@@ -20,6 +20,7 @@ import {
   updateTenantSecuritySettingsDb,
   saveTenantSnapshotDb,
   getTenantSnapshotsDb,
+  getTenantSettingsBundle,
   updateTenantExtendedCollectionsDb,
 } from '../../db/settings.ts';
 import { ADMIN_INSTITUTION_ROLES, resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
@@ -27,6 +28,8 @@ import {
   sanitizePaymentGatewayEntry,
   sanitizeSmsGatewayEntry,
   isSafeExternalGatewayUrl,
+  sanitizeInvoiceWritePayload,
+  sanitizeTransactionWritePayload,
 } from '../financeValidators.ts';
 import { rateLimiter } from '../../middleware/security.ts';
 import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
@@ -148,6 +151,11 @@ export function registerSystemSnapshotRoutes(app: Express) {
         });
       }
       if (Array.isArray(payload.paymentGateways) || Array.isArray(payload.smsGateways)) {
+        const isSuperAdminRestore = Boolean(
+          req.user?.is_super_admin ||
+            req.user?.role === 'super_admin' ||
+            (Array.isArray((req.user as any)?.roles) && (req.user as any).roles.includes('super_admin'))
+        );
         const sanitizedPayGateways = Array.isArray(payload.paymentGateways)
           ? payload.paymentGateways
               .filter((g: any) => g && ((!g.institution_id && tenantId === 'inst-001') || g.institution_id === tenantId))
@@ -156,19 +164,22 @@ export function registerSystemSnapshotRoutes(app: Express) {
               .filter((r): r is { ok: true; data: Record<string, any> } => r.ok)
               .map((r) => ({ ...r.data, institution_id: tenantId }))
           : undefined;
-        const sanitizedSmsGateways = Array.isArray(payload.smsGateways)
-          ? payload.smsGateways
-              .filter((g: any) => g && ((!g.institution_id && tenantId === 'inst-001') || g.institution_id === tenantId))
-              .slice(0, 20)
-              .map((g: any) => sanitizeSmsGatewayEntry(g, tenantId, isSafeExternalGatewayUrl))
-              .filter((r): r is { ok: true; data: Record<string, any> } => r.ok)
-              .map((r) => r.data)
-          : undefined;
+        const sanitizedSmsGateways =
+          isSuperAdminRestore && Array.isArray(payload.smsGateways)
+            ? payload.smsGateways
+                .filter((g: any) => g && ((!g.institution_id && tenantId === 'inst-001') || g.institution_id === tenantId))
+                .slice(0, 20)
+                .map((g: any) => sanitizeSmsGatewayEntry(g, tenantId, isSafeExternalGatewayUrl))
+                .filter((r): r is { ok: true; data: Record<string, any> } => r.ok)
+                .map((r) => r.data)
+            : undefined;
 
-        await updateTenantGatewaysDb(tenantId, {
-          paymentGateways: sanitizedPayGateways,
-          smsGateways: sanitizedSmsGateways,
-        });
+        if (sanitizedPayGateways || sanitizedSmsGateways) {
+          await updateTenantGatewaysDb(tenantId, {
+            paymentGateways: sanitizedPayGateways,
+            smsGateways: sanitizedSmsGateways,
+          });
+        }
       }
       if (payload.securitySettings && typeof payload.securitySettings === 'object') {
         await updateTenantSecuritySettingsDb(tenantId, payload.securitySettings);
@@ -211,26 +222,51 @@ export function registerSystemSnapshotRoutes(app: Express) {
       if (Array.isArray(payload.invoices)) {
         const validInvoices = payload.invoices
           .slice(0, 500)
-          .filter((inv: any) => inv && matchRestoreTenant(inv.institution_id));
+          .filter((inv: any) => inv && typeof inv === 'object' && matchRestoreTenant(inv.institution_id))
+          .map((inv: any) => sanitizeInvoiceWritePayload(inv, tenantId))
+          .filter((res): res is { ok: true; data: Record<string, any> } => res.ok)
+          .map((res) => res.data);
         await runInBatches(validInvoices, 25, (inv: any) =>
-          updateInvoice(inv.id || inv.invoice_no, { ...inv, institution_id: tenantId }, tenantId)
+          updateInvoice(inv.id || inv.invoice_no, inv, tenantId)
         );
       }
       if (Array.isArray(payload.transactions)) {
         const existingTxList = await getTransactions(tenantId);
-        const existingIds = new Set(
-          (existingTxList || []).map((t: any) => String(t.id || t.voucherNo || t.voucher_no || ''))
-        );
-        const validTxs = payload.transactions
-          .slice(0, 500)
-          .filter((tx: any) => {
-            if (!tx || !matchRestoreTenant(tx.institution_id)) return false;
-            const txKey = String(tx.id || tx.voucher_no || tx.voucherNo || '');
-            return !txKey || !existingIds.has(txKey);
-          });
-        await runInBatches(validTxs, 25, (tx: any) =>
-          createTransaction({ ...tx, institution_id: tenantId })
-        );
+        const existingKeys = new Set<string>();
+        for (const t of existingTxList || []) {
+          const meta = t?.metaPayload && typeof t.metaPayload === 'object' ? t.metaPayload : {};
+          [t?.id, meta.id, t?.voucher_no, t?.voucherNo, meta.voucher_no]
+            .map((v) => String(v ?? '').trim())
+            .filter(Boolean)
+            .forEach((k) => existingKeys.add(k));
+        }
+
+        const validTxs: Record<string, any>[] = [];
+        for (const tx of payload.transactions.slice(0, 500)) {
+          if (!tx || typeof tx !== 'object' || !matchRestoreTenant(tx.institution_id)) continue;
+          const txType = tx.type === 'Income' || tx.type === 'Expense' ? tx.type : null;
+          const txAmount = Number(tx.amount);
+          if (!txType || !Number.isFinite(txAmount) || txAmount <= 0 || txAmount > 100_000_000) continue;
+
+          const candidateKeys = [tx.id, tx.voucher_no, tx.voucherNo, tx.metaPayload?.voucher_no]
+            .map((v) => String(v ?? '').trim())
+            .filter(Boolean);
+          if (candidateKeys.some((k) => existingKeys.has(k))) continue;
+
+          const safeTx = sanitizeTransactionWritePayload(tx, tenantId, txType, txAmount);
+          candidateKeys.forEach((k) => existingKeys.add(k));
+          if (safeTx.voucher_no) existingKeys.add(String(safeTx.voucher_no));
+          validTxs.push(safeTx);
+        }
+
+        await runInBatches(validTxs, 25, async (tx: any) => {
+          try {
+            await createTransaction(tx);
+          } catch (err: any) {
+            if (err?.code === 'DUPLICATE_TRANSACTION') return;
+            throw err;
+          }
+        });
       }
       if (Array.isArray(payload.exams)) {
         const validExams = payload.exams
@@ -315,16 +351,106 @@ export function registerSystemSnapshotRoutes(app: Express) {
         Array.isArray(payload.issuedDocuments) ||
         Array.isArray(payload.seatingPlans)
       ) {
+        let sanitizedFeeStructures: any[] | undefined;
+        if (Array.isArray(payload.feeStructures)) {
+          sanitizedFeeStructures = payload.feeStructures
+            .slice(0, 300)
+            .filter(
+              (f: any) =>
+                Boolean(f) &&
+                typeof f === 'object' &&
+                !Array.isArray(f) &&
+                matchRestoreTenant(f.institution_id) &&
+                Number.isFinite(Number(f.amount)) &&
+                Number(f.amount) >= 0 &&
+                Number(f.amount) <= 100_000_000
+            )
+            .map((f: any) => ({
+              ...f,
+              institution_id: tenantId,
+              amount: Math.round(Number(f.amount)),
+            }));
+        }
+
+        let sanitizedPayrollRecords: any[] | undefined;
+        if (Array.isArray(payload.payrollRecords)) {
+          const isNonNegMoney = (v: unknown) => {
+            const n = Number(v ?? 0);
+            return Number.isFinite(n) && n >= 0 && n <= 50_000_000;
+          };
+          const existingBundle = await getTenantSettingsBundle(tenantId);
+          const existingPaidById = new Map<string, any>();
+          if (Array.isArray(existingBundle?.payrollRecords)) {
+            for (const rec of existingBundle.payrollRecords) {
+              if (rec && typeof rec === 'object' && String(rec.status || '').trim() === 'Paid' && rec.id) {
+                existingPaidById.set(String(rec.id), rec);
+              }
+            }
+          }
+
+          const mergedPayroll: any[] = [];
+          const includedIds = new Set<string>();
+          for (const rawRec of payload.payrollRecords.slice(0, 500)) {
+            if (!rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec) || !matchRestoreTenant(rawRec.institution_id)) {
+              continue;
+            }
+            const recId = String(rawRec.id || '').trim();
+            if (recId && existingPaidById.has(recId)) {
+              // Preserve existing immutable Paid payroll record unchanged
+              mergedPayroll.push(existingPaidById.get(recId));
+              includedIds.add(recId);
+              continue;
+            }
+            if (
+              !isNonNegMoney(rawRec.basic_salary) ||
+              !isNonNegMoney(rawRec.housing_allowance) ||
+              !isNonNegMoney(rawRec.medical_allowance) ||
+              !isNonNegMoney(rawRec.special_bonus) ||
+              !isNonNegMoney(rawRec.provident_fund) ||
+              !isNonNegMoney(rawRec.attendance_deduction) ||
+              !isNonNegMoney(rawRec.advance_deduction) ||
+              !isNonNegMoney(rawRec.net_salary)
+            ) {
+              continue;
+            }
+            const basic = Math.round(Number(rawRec.basic_salary ?? 0));
+            const housing = Math.round(Number(rawRec.housing_allowance ?? 0));
+            const medical = Math.round(Number(rawRec.medical_allowance ?? 0));
+            const bonus = Math.round(Number(rawRec.special_bonus ?? 0));
+            const pf = Math.round(Number(rawRec.provident_fund ?? 0));
+            const attDed = Math.round(Number(rawRec.attendance_deduction ?? 0));
+            const advDed = Math.round(Number(rawRec.advance_deduction ?? 0));
+            const computedNet = Math.max(0, basic + housing + medical + bonus - pf - attDed - advDed);
+            if (recId) includedIds.add(recId);
+            mergedPayroll.push({
+              ...rawRec,
+              institution_id: tenantId,
+              basic_salary: basic,
+              housing_allowance: housing,
+              medical_allowance: medical,
+              special_bonus: bonus,
+              provident_fund: pf,
+              attendance_deduction: attDed,
+              advance_deduction: advDed,
+              net_salary: computedNet,
+              status: String(rawRec.status || '').trim() === 'Paid' ? 'Paid' : 'Pending',
+            });
+          }
+          // Retain any existing Paid payroll records not present in the snapshot
+          for (const [paidId, paidRec] of existingPaidById.entries()) {
+            if (!includedIds.has(paidId)) {
+              mergedPayroll.push(paidRec);
+            }
+          }
+          sanitizedPayrollRecords = mergedPayroll;
+        }
+
         await updateTenantExtendedCollectionsDb(tenantId, {
           dailyDiaries: Array.isArray(payload.dailyDiaries)
             ? payload.dailyDiaries.filter((d: any) => matchRestoreTenant(d?.institution_id))
             : undefined,
-          feeStructures: Array.isArray(payload.feeStructures)
-            ? payload.feeStructures.filter((f: any) => matchRestoreTenant(f?.institution_id))
-            : undefined,
-          payrollRecords: Array.isArray(payload.payrollRecords)
-            ? payload.payrollRecords.filter((p: any) => matchRestoreTenant(p?.institution_id))
-            : undefined,
+          feeStructures: sanitizedFeeStructures,
+          payrollRecords: sanitizedPayrollRecords,
           issuedDocuments: Array.isArray(payload.issuedDocuments)
             ? payload.issuedDocuments.filter((doc: any) => matchRestoreTenant(doc?.institution_id))
             : undefined,

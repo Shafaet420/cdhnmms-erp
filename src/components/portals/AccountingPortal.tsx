@@ -106,6 +106,11 @@ export const AccountingPortal: React.FC = () => {
   const instTransactions = transactions.filter(
     (t) => t.institution_id === currentInstId || (!t.institution_id && currentInstId === 'inst-001')
   );
+  const reversedVoucherNos = new Set<string>(
+    instTransactions
+      .map((t) => String((t as any).reversed_voucher_no || '').trim())
+      .filter(Boolean)
+  );
 
   const todayStr = new Date().toISOString().split('T')[0];
   const currentMonthStr = todayStr.slice(0, 7);
@@ -119,6 +124,7 @@ export const AccountingPortal: React.FC = () => {
     if (dateFilter === 'today' && txDate !== todayStr) return false;
     if (dateFilter === 'this_month' && !txDate.startsWith(currentMonthStr)) return false;
     if (dateFilter === 'custom') {
+      if ((customStartDate || customEndDate) && !txDate) return false;
       if (customStartDate && txDate < customStartDate) return false;
       if (customEndDate && txDate > customEndDate) return false;
     }
@@ -129,7 +135,17 @@ export const AccountingPortal: React.FC = () => {
     const desc = (v.description || '').toLowerCase();
     const by = (v.handled_by || '').toLowerCase();
     const method = (v.payment_method || '').toLowerCase();
-    return vNo.includes(q) || head.includes(q) || desc.includes(q) || by.includes(q) || method.includes(q);
+    const refInv = (v.reference_invoice_no || '').toLowerCase();
+    const sid = (v.student_id || '').toLowerCase();
+    return (
+      vNo.includes(q) ||
+      head.includes(q) ||
+      desc.includes(q) ||
+      by.includes(q) ||
+      method.includes(q) ||
+      refInv.includes(q) ||
+      sid.includes(q)
+    );
   });
 
   const totalIncome = filteredTransactions
@@ -142,7 +158,14 @@ export const AccountingPortal: React.FC = () => {
 
   const handleExportCSV = () => exportAccountingCSV(filteredTransactions, showToast);
   const handleExportPDF = () =>
-    exportAccountingPDF(filteredTransactions, institution.name_en, totalIncome, totalExpense, balance, showToast);
+    exportAccountingPDF(
+      filteredTransactions,
+      institution.name_bn || institution.name_en,
+      totalIncome,
+      totalExpense,
+      balance,
+      showToast
+    );
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -242,6 +265,7 @@ export const AccountingPortal: React.FC = () => {
             onExportPDF={handleExportPDF}
             onSelectVoucher={setSelectedVoucherForView}
             onDeleteVoucher={canWriteFinance ? handleReverseRequest : undefined}
+            reversedVoucherNos={reversedVoucherNos}
           />
         </div>
       )}

@@ -9,6 +9,7 @@ import {
   STANDARD_SPECIALIZED_TYPES,
 } from './document-renderer/documentRendererHelpers';
 import { IdCardTemplates } from './document-renderer/IdCardTemplates';
+import { isHorizontalIdCardTemplate } from './document-renderer/idCardTemplateCatalog';
 import { CertificatesTemplate } from './document-renderer/CertificatesTemplate';
 import { MarksheetTemplate, AdmitCardTemplate } from './document-renderer/MarksheetAndAdmitTemplates';
 import { FeeReceiptTemplate, SalaryPayslipTemplate } from './document-renderer/FeeAndSalaryTemplates';
@@ -96,7 +97,14 @@ export const DocumentRenderer: React.FC<DocumentRendererProps> = ({
     documentType === 'Admit Card' ||
     documentType === 'Fee Receipt' ||
     documentType === 'Money Receipt';
-  const targetSheetWidth = isIdCard ? 540 : isCompactSheet ? 672 : 760;
+  const isHorizontalId = isIdCard && isHorizontalIdCardTemplate(institution?.id_card_template);
+  const targetSheetWidth = isIdCard
+    ? isHorizontalId
+      ? 700
+      : 540
+    : isCompactSheet
+    ? 672
+    : 760;
 
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false

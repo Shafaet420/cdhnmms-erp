@@ -3,6 +3,7 @@ import {
   verifyTenantGuard,
   requireRoles,
   STAFF_MANAGEMENT_ROLES,
+  FINANCE_WRITE_ROLES,
   DELETE_AUTHORITY_ROLES,
   blockAccountLoginIdentifiers,
   sanitizeRestrictedProfileUpdateBody,
@@ -260,7 +261,7 @@ export function registerStudentsRoutes(app: Express) {
   app.put(
     '/api/students/:id',
     verifyTenantGuard,
-    requireRoles(STAFF_MANAGEMENT_ROLES),
+    requireRoles([...new Set([...STAFF_MANAGEMENT_ROLES, ...FINANCE_WRITE_ROLES])]),
     async (req: AuthRequest, res) => {
       try {
         const tenantId = resolveAuthorizedTenantId(req);
@@ -270,6 +271,40 @@ export function registerStudentsRoutes(app: Express) {
             success: false,
             error: 'সংশ্লিষ্ট শিক্ষার্থী খুঁজে পাওয়া যায়নি।',
           });
+        }
+
+        const callerRoles = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
+          ? (req.user as any).roles.map((r: any) => String(r))
+          : req.user?.role
+          ? [String(req.user.role)]
+          : [];
+        const hasStaffWriteRole =
+          Boolean(req.user?.is_super_admin) ||
+          callerRoles.some((r: string) => STAFF_MANAGEMENT_ROLES.includes(r));
+
+        if (!hasStaffWriteRole) {
+          // Accountants may ONLY update student scholarship / fee waiver fields from the Fee Counter
+          const allowedScholarshipKeys = new Set([
+            'discount_type',
+            'discount_amount',
+            'scholarship_percentage',
+            'special_waiver_remarks',
+            'fee_waiver_percent',
+            'fee_waiver_amount',
+            'scholarship_type',
+            'waiver_reason',
+            'scholarship_note',
+            'institution_id',
+            'id',
+          ]);
+          const bodyKeys = Object.keys(req.body && typeof req.body === 'object' ? req.body : {});
+          const forbiddenKeys = bodyKeys.filter((k) => !allowedScholarshipKeys.has(k));
+          if (bodyKeys.length === 0 || forbiddenKeys.length > 0) {
+            return res.status(403).json({
+              success: false,
+              error: 'হিসাবরক্ষক শুধুমাত্র শিক্ষার্থীর স্কলারশিপ ও ফি-ছাড়ের তথ্য হালনাগাদ করতে পারবেন।',
+            });
+          }
         }
 
         const safeBody = sanitizeRestrictedProfileUpdateBody(req, req.body);

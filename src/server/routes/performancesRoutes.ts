@@ -29,6 +29,7 @@ import {
 import { getStudents } from '../../db/students.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 
 const PERF_DANGEROUS_KEYS = new Set([
   '__proto__',
@@ -226,6 +227,33 @@ export function registerPerformancesRoutes(app: Express) {
         target_id: String(item?.id || ''),
         details: `পারফরম্যান্স যুক্ত: ${title}`,
       });
+      createServerPortalNotification(tenantId, {
+        institution_id: tenantId,
+        target_portal: 'admin',
+        title: `নতুন শিক্ষার্থী পারফরম্যান্স: ${title}`,
+        message: `${title} যুক্ত করা হয়েছে${cleanPayload.is_public ? ' (পাবলিক অনুমোদিত)' : ' (অনুমোদনের অপেক্ষায়)'}।`,
+        category: 'performance',
+        type: 'system',
+        meta: { method: 'Performance Hub', action_view: 'student_performance' },
+      });
+      if (cleanPayload.is_public || cleanPayload.approval_status === 'Approved') {
+        const linkedIds: string[] = Array.isArray(cleanPayload.student_ids) ? cleanPayload.student_ids : [];
+        if (linkedIds.length > 0) {
+          linkedIds.slice(0, 15).forEach((sid) => {
+            createServerPortalNotification(tenantId, {
+              institution_id: tenantId,
+              target_portal: 'student_guardian',
+              recipient_id: sid,
+              title: `পারফরম্যান্স প্রকাশিত: ${title}`,
+              message: `অভিনন্দন! "${title}" পারফরম্যান্সটি অনুমোদিত হয়ে পোর্টাল ও পাবলিক গ্যালারিতে প্রকাশিত হয়েছে।`,
+              category: 'performance',
+              type: 'notice',
+              meta: { method: 'Performance Approved', action_view: 'student_portal' },
+            });
+          });
+        }
+      }
+
       res.json({ success: true, data: item });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error, 'পারফরম্যান্স সংরক্ষণ করা যায়নি।') });
@@ -287,6 +315,29 @@ export function registerPerformancesRoutes(app: Express) {
         target_id: String(req.params.id || ''),
         details: `পারফরম্যান্স আপডেট: ${String(item?.title || req.params.id)}`,
       });
+      if (patch.is_public === true || patch.approval_status === 'Approved') {
+        const linkedIds: string[] = Array.isArray((item as any)?.student_ids)
+          ? (item as any).student_ids
+          : Array.isArray((item as any)?.metaPayload?.student_ids)
+          ? (item as any).metaPayload.student_ids
+          : Array.isArray(patch.student_ids)
+          ? patch.student_ids
+          : [];
+        const perfTitle = String((item as any)?.title || patch.title || 'শিক্ষার্থী পারফরম্যান্স');
+        linkedIds.slice(0, 15).forEach((sid) => {
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'student_guardian',
+            recipient_id: String(sid),
+            title: `পারফরম্যান্স অনুমোদিত: ${perfTitle}`,
+            message: `অভিনন্দন! "${perfTitle}" পাবলিক প্রদর্শনের জন্য অনুমোদিত হয়েছে।`,
+            category: 'performance',
+            type: 'notice',
+            meta: { method: 'Performance Approved', action_view: 'student_portal' },
+          });
+        });
+      }
+
       res.json({ success: true, data: item });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error, 'পারফরম্যান্স আপডেট করা যায়নি।') });

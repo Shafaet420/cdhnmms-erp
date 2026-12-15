@@ -7,7 +7,7 @@ export interface NewInstitutionFormData {
   name_en: string;
   name_ar: string;
   category: InstitutionCategory;
-  type: 'Combined';
+  type: 'Combined' | 'Boys' | 'Girls' | 'Co-education';
   code: string;
   eiin_or_reg_no: string;
   principal_name: string;
@@ -18,6 +18,10 @@ export interface NewInstitutionFormData {
   subdomain?: string;
   theme_color: string;
   current_session: string;
+  create_initial_admin?: boolean;
+  admin_username?: string;
+  admin_password?: string;
+  admin_email?: string;
 }
 
 export function buildDefaultNewInstitutionData(): NewInstitutionFormData {
@@ -37,6 +41,10 @@ export function buildDefaultNewInstitutionData(): NewInstitutionFormData {
     subdomain: '',
     theme_color: '#047857',
     current_session: String(new Date().getFullYear()),
+    create_initial_admin: false,
+    admin_username: '',
+    admin_password: '',
+    admin_email: '',
   };
 }
 

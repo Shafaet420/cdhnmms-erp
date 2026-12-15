@@ -48,7 +48,7 @@ export const GatewaysHeaderAndTenantBar: React.FC<GatewaysHeaderAndTenantBarProp
             পেমেন্ট ও এসএমএস গেটওয়ে কনফিগারেশন (Gateway Integration Hub)
           </h2>
           <p className="text-xs text-emerald-200/90 mt-1 max-w-xl">
-            বিকাশ মার্চেন্ট, নগদ, এসএসএলকমার্জ এবং গ্রিনওয়েব/বাল্কএসএমএস সরাসরি এপিআই কানেকশন, লাইভ ব্যালেন্স ও রিকনসিলিয়েশন ইঞ্জিন।
+            বিকাশ মার্চেন্ট, নগদ, এসএসএলকমার্জ পেমেন্ট গেটওয়ে কনফিগারেশন এবং আপনার প্রতিষ্ঠানের SMS ও WhatsApp ব্যালেন্স হিস্ট্রি।
           </p>
         </div>
 
@@ -73,7 +73,7 @@ export const GatewaysHeaderAndTenantBar: React.FC<GatewaysHeaderAndTenantBarProp
             }`}
           >
             <MessageSquare className="w-4 h-4" />
-            <span>এসএমএস গেটওয়ে ({activeSMSProvider || 'SMS'})</span>
+            <span>SMS ও WhatsApp ব্যালেন্স ({activeSMSProvider || 'SMS'})</span>
           </button>
         </div>
       </div>

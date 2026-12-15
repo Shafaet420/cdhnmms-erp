@@ -1,6 +1,18 @@
 import React from 'react';
-import { Activity, Building2, CheckCircle2, Database, Download, Key, RotateCcw } from 'lucide-react';
+import {
+  Activity,
+  Building2,
+  CheckCircle2,
+  AlertTriangle,
+  Database,
+  Download,
+  Key,
+  RotateCcw,
+  RefreshCw,
+} from 'lucide-react';
 import { getCategoryLabel } from './superAdminHelpers';
+import { InstitutionLogoBadge } from '../../common/InstitutionLogoBadge';
+import type { ServerHealthSnapshot } from '../../../hooks/useServerHealth';
 
 interface SuperAdminDashboardTabProps {
   institution: any;
@@ -9,10 +21,19 @@ interface SuperAdminDashboardTabProps {
   allTeachers: any[];
   allStaff: any[];
   invoicesCount: number;
-  confirmReset: boolean;
-  setConfirmReset: (val: boolean) => void;
+  serverHealth?: ServerHealthSnapshot | null;
+  healthLoading?: boolean;
+  onRefreshHealth?: () => void;
   onExportBackup: () => void;
-  onReset: () => void;
+  onRequestReset: () => void;
+}
+
+function formatUptime(seconds?: number): string {
+  if (!seconds || !Number.isFinite(seconds)) return '—';
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  if (hrs > 0) return `${hrs} ঘ. ${mins} মি.`;
+  return `${mins} মিনিট`;
 }
 
 export const SuperAdminDashboardTab: React.FC<SuperAdminDashboardTabProps> = ({
@@ -22,57 +43,113 @@ export const SuperAdminDashboardTab: React.FC<SuperAdminDashboardTabProps> = ({
   allTeachers,
   allStaff,
   invoicesCount,
-  confirmReset,
-  setConfirmReset,
+  serverHealth,
+  healthLoading,
+  onRefreshHealth,
   onExportBackup,
-  onReset,
+  onRequestReset,
 }) => {
+  const dbMode = serverHealth?.database?.mode;
+  const isDbHealthy = dbMode === 'postgres-healthy' || dbMode === 'in-memory-failover';
+  const dbModeLabel =
+    dbMode === 'postgres-healthy'
+      ? 'PostgreSQL (সচল)'
+      : dbMode === 'in-memory-failover'
+      ? 'ফাইল/ডিস্ক স্টোর'
+      : dbMode === 'postgres-unreachable-fallback-active'
+      ? 'ফলব্যাক সক্রিয়'
+      : 'যাচাই হচ্ছে...';
+
+  const activeCount = institutions.filter((i) => i.status === 'active').length;
+  const suspendedCount = institutions.filter((i) => i.status === 'suspended').length;
+
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-      {/* System Health */}
+      {/* Live System Health */}
       <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-400 uppercase">সার্ভার ও ডাটাবেজ হেলথ</span>
-          <Activity className="w-4 h-4 text-emerald-500" />
+          <span className="text-xs font-bold text-slate-400 uppercase">লাইভ সার্ভার ও ডাটাবেজ হেলথ</span>
+          <div className="flex items-center gap-2">
+            {onRefreshHealth && (
+              <button
+                type="button"
+                onClick={onRefreshHealth}
+                disabled={healthLoading}
+                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                title="হেলথ রিফ্রেশ করুন"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${healthLoading ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+            <Activity className={`w-4 h-4 ${isDbHealthy ? 'text-emerald-500' : 'text-amber-500'}`} />
+          </div>
         </div>
         <div className="space-y-2 text-xs">
-          <div className="flex justify-between">
-            <span className="text-slate-500">স্ট্যাটাস:</span>
-            <strong className="text-emerald-600 font-bold flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" /> 100% সচল ও নিরাপদ
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">ডাটাবেজ ইঞ্জিন:</span>
+            <strong
+              className={`font-bold flex items-center gap-1 ${
+                isDbHealthy ? 'text-emerald-600' : 'text-amber-600'
+              }`}
+            >
+              {isDbHealthy ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+              {dbModeLabel}
             </strong>
           </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">সক্রিয় টেন্যান্ট:</span>
-            <strong className="font-mono">{institution?.name_bn || 'প্রতিষ্ঠান'}</strong>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">আপটাইম / পিং:</span>
+            <strong className="font-mono text-slate-800 dark:text-slate-200">
+              {formatUptime(serverHealth?.uptimeSeconds)}
+              {serverHealth?.database?.pingMs ? ` · ${serverHealth.database.pingMs}ms` : ''}
+            </strong>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">মেমরি (RSS / Heap):</span>
+            <strong className="font-mono text-slate-800 dark:text-slate-200">
+              {serverHealth?.system
+                ? `${serverHealth.system.rssMb} / ${serverHealth.system.heapUsedMb} MB`
+                : '—'}
+            </strong>
+          </div>
+          <div className="flex justify-between gap-2">
             <span className="text-slate-500">মোট রেকর্ডস:</span>
-            <strong className="font-mono">
+            <strong className="font-mono text-slate-800 dark:text-slate-200">
               {allStudents.length + allTeachers.length + allStaff.length + invoicesCount} এন্ট্রি
             </strong>
           </div>
         </div>
       </div>
 
-      {/* License */}
+      {/* Live Tenant Governance Summary */}
       <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-400 uppercase">লাইসেন্স সাবস্ক্রিপশন</span>
+          <span className="text-xs font-bold text-slate-400 uppercase">সক্রিয় টেন্যান্ট ও প্ল্যান</span>
           <Key className="w-4 h-4 text-amber-500" />
         </div>
         <div className="space-y-2 text-xs">
-          <div className="flex justify-between">
-            <span className="text-slate-500">প্ল্যান:</span>
-            <strong className="text-indigo-600 font-bold">Enterprise Lifetime ERP</strong>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">নির্বাচিত টেন্যান্ট:</span>
+            <strong className="text-slate-900 dark:text-white truncate max-w-[160px]">
+              {institution?.name_bn || 'প্রতিষ্ঠান'}
+            </strong>
           </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">মেয়াদ:</span>
-            <strong className="font-mono">৩১ ডিসেম্বর ২০৯৯</strong>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">সাবস্ক্রিপশন প্ল্যান:</span>
+            <strong className="text-indigo-600 dark:text-indigo-400 font-bold uppercase">
+              {institution?.subscription_plan || 'Standard'} ({institution?.subscription_status || 'active'})
+            </strong>
           </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">QR ভেরিফিকেশন API:</span>
-            <strong className="text-emerald-600 font-mono">আনলিমিটেড সক্রিয়</strong>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">প্ল্যাটফর্ম স্ট্যাটাস:</span>
+            <strong className="font-mono text-slate-800 dark:text-slate-200">
+              {activeCount} সক্রিয় · {suspendedCount} স্থগিত
+            </strong>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">বর্তমান সেশন:</span>
+            <strong className="text-emerald-600 dark:text-emerald-400 font-mono">
+              {institution?.current_session || new Date().getFullYear()}
+            </strong>
           </div>
         </div>
       </div>
@@ -84,27 +161,24 @@ export const SuperAdminDashboardTab: React.FC<SuperAdminDashboardTabProps> = ({
             <span className="text-xs font-bold text-slate-400 uppercase">ডাটাবেজ কন্ট্রোল</span>
             <Database className="w-4 h-4 text-emerald-600" />
           </div>
-          <p className="text-xs text-slate-500 mt-1">সম্পূর্ণ ক্লাউড ডাটাবেজ ব্যাকআপ ও ফ্যাক্টরি রিসেট ইঞ্জিন</p>
+          <p className="text-xs text-slate-500 mt-1">সম্পূর্ণ ক্লাউড ডাটাবেজ ব্যাকআপ ও সুরক্ষিত ফ্যাক্টরি রিসেট</p>
         </div>
         <div className="flex flex-col gap-2 pt-2">
           <button
+            type="button"
             onClick={onExportBackup}
-            className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+            className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>ফুল ব্যাকআপ ডাউনলোড (JSON)</span>
           </button>
           <button
-            onClick={onReset}
-            onBlur={() => setConfirmReset(false)}
-            className={`w-full py-2 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 border transition-colors ${
-              confirmReset
-                ? 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700'
-                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
-            }`}
+            type="button"
+            onClick={onRequestReset}
+            className="w-full py-2 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 border bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>{confirmReset ? 'নিশ্চিত রিসেট করুন (ক্লিক)' : 'ফ্যাক্টরি ডাটাবেজ রিসেট'}</span>
+            <span>ফ্যাক্টরি ডাটাবেজ রিসেট</span>
           </button>
         </div>
       </div>
@@ -142,12 +216,14 @@ export const SuperAdminDashboardTab: React.FC<SuperAdminDashboardTabProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className="w-9 h-9 rounded-xl text-white font-bold flex items-center justify-center shrink-0 shadow-xs text-sm"
-                      style={{ backgroundColor: inst.theme_color || '#047857' }}
-                    >
-                      {(inst?.name_bn || 'প').charAt(0)}
-                    </div>
+                    <InstitutionLogoBadge
+                      logoUrl={inst.logo_url}
+                      name={inst.name_bn}
+                      themeColor={inst.theme_color}
+                      sizeClass="w-9 h-9"
+                      roundedClass="rounded-xl"
+                      textClass="text-sm"
+                    />
                     <div className="min-w-0">
                       <h4 className="font-bold text-xs text-slate-900 dark:text-white truncate">{inst?.name_bn || 'প্রতিষ্ঠান'}</h4>
                       <span className="text-[10px] text-slate-400 font-mono block">

@@ -44,14 +44,33 @@ const WHATSAPP_BOT_ALLOWED_ROLES = [
 ];
 
 export const WhatsAppBotPortal: React.FC = () => {
-  const { institution, showToast, notices = [], currentUserRole, currentUserRoles = [], currentUserDetails } = useERP();
+  const {
+    institution,
+    showToast,
+    notices = [],
+    currentUserRole,
+    currentUserRoles = [],
+    currentUserDetails,
+    tenantMessagingSummary,
+    refreshMessagingQuota,
+    applyQuotaUpdate,
+    navigateToSuperAdminTab,
+  } = useERP();
   const effectiveBotRoles = Array.isArray(currentUserRoles) && currentUserRoles.length > 0
     ? currentUserRoles
     : currentUserRole
     ? [currentUserRole]
     : [];
   const canManageBotSettings = effectiveBotRoles.some((r) => WHATSAPP_BOT_ADMIN_ROLES.includes(String(r)));
-  const { students = [], classes = [], routines = [], examMarks = [], attendanceRecords = [] } = useAcademic();
+  const {
+    students = [],
+    classes = [],
+    exams = [],
+    subjects = [],
+    routines = [],
+    examMarks = [],
+    attendanceRecords = [],
+  } = useAcademic();
   const { invoices = [] } = useFinance();
 
   const effectiveRoles = [currentUserRole, ...(Array.isArray(currentUserRoles) ? currentUserRoles : [])].map((r) =>
@@ -130,7 +149,7 @@ export const WhatsAppBotPortal: React.FC = () => {
       isEnabled: saved?.botConfig?.isEnabled ?? true,
       phoneNumber: saved?.botConfig?.phoneNumber ?? (institution.phone || ''),
       cloudApiVersion: saved?.botConfig?.cloudApiVersion || 'v21.0',
-      webhookStatus: saved?.botConfig?.webhookStatus || 'Active & Connected',
+      webhookStatus: 'যাচাই চলছে...',
       verifiedName: saved?.botConfig?.verifiedName ?? (institution.name_bn || 'শিক্ষা প্রতিষ্ঠান'),
       autoReplyDelay: saved?.botConfig?.autoReplyDelay || '১ সেকেন্ড',
       defaultLanguage: saved?.botConfig?.defaultLanguage || 'বাংলা (Bangla)',
@@ -169,7 +188,7 @@ export const WhatsAppBotPortal: React.FC = () => {
           isEnabled: true,
           phoneNumber: institution.phone || '',
           cloudApiVersion: 'v21.0',
-          webhookStatus: 'Active & Connected',
+          webhookStatus: 'যাচাই চলছে...',
           verifiedName: institution.name_bn || 'শিক্ষা প্রতিষ্ঠান',
           autoReplyDelay: '১ সেকেন্ড',
           defaultLanguage: 'বাংলা (Bangla)',
@@ -187,7 +206,7 @@ export const WhatsAppBotPortal: React.FC = () => {
         if (!isMounted || !json?.success || !json?.data?.whatsappBotConfig) return;
         const remote = json.data.whatsappBotConfig;
         if (remote.botConfig && !botDirtyRef.current) {
-          setBotConfigRaw((prev) => ({ ...prev, ...remote.botConfig }));
+          setBotConfigRaw((prev) => ({ ...prev, ...remote.botConfig, webhookStatus: prev.webhookStatus }));
         }
         if (Array.isArray(remote.triggers) && remote.triggers.length > 0 && !botDirtyRef.current) {
           setTriggers(remote.triggers);
@@ -196,36 +215,46 @@ export const WhatsAppBotPortal: React.FC = () => {
       })
       .catch(() => {});
 
+    fetchWithAuthRetry('/api/whatsapp/webhook-status', { method: 'GET' }, currentInstId)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!isMounted || !json?.success || !json?.data) return;
+        const info = json.data;
+        const statusLabel = info.webhook_verified_token_configured
+          ? info.live_api_configured
+            ? 'Active & Verified (Live Cloud API)'
+            : 'Webhook Ready (Sandbox Outbound)'
+          : 'Not Configured (WHATSAPP_WEBHOOK_VERIFY_TOKEN সেট করুন)';
+        setBotConfigRaw((prev) => ({
+          ...prev,
+          webhookStatus: statusLabel,
+          cloudApiVersion: info.api_version || prev.cloudApiVersion,
+        }));
+      })
+      .catch(() => {
+        if (!isMounted) return;
+        setBotConfigRaw((prev) => ({ ...prev, webhookStatus: 'সংযোগ যাচাই করা যায়নি' }));
+      });
+
     return () => {
       isMounted = false;
     };
   }, [currentInstId]);
 
-  // Update ONLY live sentToday counters without overwriting user-edited bot phone, verifiedName, or custom templates
+  // Reset sentToday cleanly when the calendar day changes (never fabricate counts from DB records)
   useEffect(() => {
-    const todayAbsentCount = attendanceRecords.filter(
-      (r) => r.date === todayStr && r.person_type === 'student' && (r.status === 'absent' || r.status === 'Absent')
-    ).length;
-    const dueInvoiceCount = invoices.filter(
-      (inv) => inv.status !== 'Paid' && (inv.due_amount ?? inv.total_amount ?? 0) > 0
-    ).length;
-    const resultStudentCount = new Set(examMarks.map((m) => m.student_id)).size;
-
-    setTriggers((prev) =>
-      prev.map((t) => {
-        if (t.id === 'trg-01') {
-          return { ...t, sentToday: Math.max(t.sentToday || 0, todayAbsentCount) };
-        }
-        if (t.id === 'trg-02') {
-          return { ...t, sentToday: Math.max(t.sentToday || 0, dueInvoiceCount) };
-        }
-        if (t.id === 'trg-03') {
-          return { ...t, sentToday: Math.max(t.sentToday || 0, resultStudentCount) };
+    setTriggers((prev) => {
+      let changed = false;
+      const next = prev.map((t) => {
+        if (t.sentDate && t.sentDate !== todayStr && (t.sentToday || 0) > 0) {
+          changed = true;
+          return { ...t, sentToday: 0, sentDate: todayStr };
         }
         return t;
-      })
-    );
-  }, [attendanceRecords, invoices, examMarks, todayStr]);
+      });
+      return changed ? next : prev;
+    });
+  }, [todayStr]);
 
   const persistBotPayload = async (
     nextConfig: BotConfigState,
@@ -317,6 +346,8 @@ export const WhatsAppBotPortal: React.FC = () => {
         students,
         selectedSimStudentId,
         classes,
+        exams,
+        subjects,
         examMarks,
         invoices,
         attendanceRecords,
@@ -382,66 +413,123 @@ export const WhatsAppBotPortal: React.FC = () => {
       targetStudents = students;
     }
 
-    const recipients = targetStudents
-      .map((s) => ({
-        name: s.name_bn,
-        phone: String(s.guardian_mobile || s.mobile || '').trim(),
-      }))
-      .filter((r) => r.phone.length >= 7);
+    const portalBase = institution.domain ? `https://${institution.domain}` : window.location.origin;
 
-    if (recipients.length === 0) {
+    const batchItems = targetStudents
+      .map((s) => {
+        const phone = String(s.guardian_mobile || s.mobile || '').trim();
+        if (phone.length < 7) return null;
+
+        const studentDue = invoices
+          .filter(
+            (inv) =>
+              (inv.student_id === s.student_id || inv.student_id === s.id) &&
+              inv.status !== 'Paid'
+          )
+          .reduce((sum, inv) => sum + (inv.due_amount ?? inv.total_amount ?? 0), 0);
+
+        const stdMarks = examMarks.filter((m) => m.student_id === s.id || m.student_id === s.student_id);
+        const avgGpa =
+          stdMarks.length > 0
+            ? (stdMarks.reduce((acc, m) => acc + Number(m.gpa ?? 0), 0) / stdMarks.length).toFixed(2)
+            : 'N/A';
+
+        const rendered = String(trg.template || '')
+          .replace(/\[নাম\]/g, s.name_bn || s.name_en || 'শিক্ষার্থী')
+          .replace(/\[রোল\]/g, String(s.roll_no || s.student_id || '—'))
+          .replace(/\[তারিখ\]/g, todayStr)
+          .replace(/\[পরিমাণ\]/g, studentDue.toLocaleString('bn-BD'))
+          .replace(/\[জিপিএ\]/g, avgGpa)
+          .replace(/\[প্রতিষ্ঠান\]/g, institution.name_bn || 'প্রতিষ্ঠান')
+          .replace(/\[পেমেন্ট লিংক\]/g, `${portalBase}/#/pay/${s.roll_no || s.student_id}`)
+          .replace(/\[লিংক\]/g, portalBase);
+
+        return {
+          to: phone,
+          message:
+            rendered.trim() ||
+            `আসসালামু আলাইকুম, ${institution.name_bn}-এর পক্ষ থেকে "${trg.name}" বিজ্ঞপ্তি (${s.name_bn})।`,
+        };
+      })
+      .filter((item): item is { to: string; message: string } => Boolean(item));
+
+    if (batchItems.length === 0) {
       showToast(`ℹ️ "${trg.name}" পাঠানোর জন্য বর্তমানে কোনো বৈধ প্রাপক মোবাইল নম্বর পাওয়া যায়নি।`, 'info');
       return;
     }
 
-    const batch = recipients.slice(0, 25);
-    let deliveredCount = 0;
-    let apiUnconfiguredMsg = '';
+    const waQuota = tenantMessagingSummary?.quota;
+    const globalWaOn = tenantMessagingSummary?.global_whatsapp_enabled ?? true;
+    if (!globalWaOn || waQuota?.whatsapp_enabled === false) {
+      showToast(
+        'আপনার প্রতিষ্ঠানের WhatsApp সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে। চালু করতে সুপার এডমিনের সাথে যোগাযোগ করুন।',
+        'warning'
+      );
+      return;
+    }
+    if (waQuota && waQuota.whatsapp_remaining <= 0) {
+      showToast('আপনার WhatsApp ব্যালেন্স শূন্য। নতুন প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।', 'warning');
+      return;
+    }
 
-    for (const rec of batch) {
+    const CHUNK_SIZE = 100;
+    let deliveredCount = 0;
+    let blockedOrErrorMsg = '';
+
+    for (let i = 0; i < batchItems.length; i += CHUNK_SIZE) {
+      const chunk = batchItems.slice(i, i + CHUNK_SIZE);
       try {
-        const messageText = `আসসালামু আলাইকুম, ${institution.name_bn}-এর পক্ষ থেকে "${trg.name}" বিজ্ঞপ্তি (${rec.name})।`;
         const res = await fetchWithAuthRetry(
-          '/api/whatsapp/notify',
+          '/api/whatsapp/notify-batch',
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ to: rec.phone, message: messageText }),
+            body: JSON.stringify({ items: chunk }),
           },
           currentInstId
         );
-        if (res.ok) {
-          deliveredCount++;
-        } else if (res.status === 503) {
-          const errJson = await res.json().catch(() => null);
-          apiUnconfiguredMsg =
-            errJson?.error ||
-            'হোয়াটসঅ্যাপ ক্লাউড API কনফিগার করা হয়নি। সার্ভার এনভায়রনমেন্টে API টোকেন সেট করুন।';
-          break;
+        const resJson = await res.json().catch(() => null);
+        if (resJson?.quota) {
+          applyQuotaUpdate(resJson.quota, currentInstId);
+        }
+        if (res.ok && resJson?.success) {
+          deliveredCount += Number(resJson.sent_count || 0);
+        } else {
+          blockedOrErrorMsg =
+            resJson?.error ||
+            'হোয়াটসঅ্যাপ সার্ভিস বন্ধ রয়েছে অথবা পর্যাপ্ত ব্যালেন্স নেই।';
+          if (res.status === 402 || res.status === 403 || res.status === 503) {
+            break;
+          }
         }
       } catch {
-        // continue to next recipient on transient error
+        blockedOrErrorMsg = 'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে।';
       }
     }
 
-    if (apiUnconfiguredMsg) {
-      showToast(apiUnconfiguredMsg, 'warning');
+    if (deliveredCount === 0 && blockedOrErrorMsg) {
+      showToast(blockedOrErrorMsg, 'warning');
       return;
     }
 
     if (deliveredCount === 0) {
-      showToast(`"${trg.name}" পাঠানো যায়নি। হোয়াটসঅ্যাপ API সংযোগ ও প্রাপকের নম্বর যাচাই করুন।`, 'error');
+      showToast(`"${trg.name}" পাঠানো যায়নি। হোয়াটসঅ্যাপ সার্ভিস ও প্রাপকের নম্বর যাচাই করুন।`, 'error');
       return;
     }
 
     showToast(
-      `"${trg.name}" সফলভাবে ${deliveredCount} জন সংশ্লিষ্ট অভিভাবকের হোয়াটসঅ্যাপে প্রেরণ করা হয়েছে!`,
-      'success'
+      `"${trg.name}" সফলভাবে ${deliveredCount} জন অভিভাবকের হোয়াটসঅ্যাপে প্রেরণ করা হয়েছে${blockedOrErrorMsg ? ` (${blockedOrErrorMsg})` : ''}!`,
+      blockedOrErrorMsg ? 'warning' : 'success'
     );
     const prevSnapshot = { botConfig, triggers };
     const nextTriggers = triggers.map((t) =>
       t.id === triggerId
-        ? { ...t, sentToday: (t.sentToday || 0) + deliveredCount, lastRun: 'এইমাত্র' }
+        ? {
+            ...t,
+            sentToday: (t.sentDate === todayStr ? t.sentToday || 0 : 0) + deliveredCount,
+            sentDate: todayStr,
+            lastRun: 'এইমাত্র',
+          }
         : t
     );
     setTriggers(nextTriggers);
@@ -466,9 +554,16 @@ export const WhatsAppBotPortal: React.FC = () => {
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300 mb-2">
               <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Meta WhatsApp Business Cloud API & Webhook</span>
+              <span>কেন্দ্রীয় হোয়াটসঅ্যাপ ক্লাউড সার্ভিস</span>
               <span aria-hidden="true">·</span>
-              <span>অভিভাবক সেলফ-সার্ভিস</span>
+              <span className="tabular-nums">
+                {tenantMessagingSummary?.global_whatsapp_enabled === false ||
+                tenantMessagingSummary?.quota?.whatsapp_enabled === false
+                  ? 'স্ট্যাটাস: বন্ধ (সুপার এডমিন নিয়ন্ত্রিত)'
+                  : `বাকি WhatsApp ব্যালেন্স: ${Number(
+                      tenantMessagingSummary?.quota?.whatsapp_remaining ?? 0
+                    ).toLocaleString('en-US')} টি`}
+              </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
               হোয়াটসঅ্যাপ সেলফ-সার্ভিস বট ও অভিভাবক নোটিফিকেশন
@@ -511,7 +606,7 @@ export const WhatsAppBotPortal: React.FC = () => {
                 }`}
               >
                 <Settings className="w-4 h-4" />
-                এপিআই ও বট কনফিগারেশন
+                ব্যালেন্স ও বট সেটিংস
               </button>
             )}
           </div>
@@ -550,8 +645,10 @@ export const WhatsAppBotPortal: React.FC = () => {
         <WhatsAppBotSettingsTab
           botConfig={botConfig}
           setBotConfig={setBotConfig}
-          institutionDomain={institution.domain}
-          institutionCode={institution.code}
+          messagingSummary={tenantMessagingSummary}
+          isSuperAdmin={isSuperAdmin}
+          onRefreshQuota={() => void refreshMessagingQuota(currentInstId)}
+          onOpenSuperAdminConsole={isSuperAdmin ? () => navigateToSuperAdminTab('sms') : undefined}
           onSaveSettings={handleSaveBotSettings}
         />
       )}

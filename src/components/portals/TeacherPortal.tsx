@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { DailyDiaryTab } from './DailyDiaryTab';
 import { StudentPerformancePortal } from './StudentPerformancePortal';
 import { TeacherGuardianChatHub } from '../common/TeacherGuardianChatHub';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { ErrorBoundary } from '../common/ErrorBoundary';
-import { isSafeClientUrl } from '../../utils/urlSanitizer';
+import { EmployeeAvatar } from '../common/EmployeeAvatar';
+import { compressImageToDataUrl, isImageFile } from '../../utils/fileCompression';
 import { TeacherIdAndProfileTab } from './teacher-portal/TeacherIdAndProfileTab';
 import { TeacherRoutineTab } from './teacher-portal/TeacherRoutineTab';
 import { TeacherAttendanceTab } from './teacher-portal/TeacherAttendanceTab';
@@ -15,6 +16,8 @@ import { TeacherDocumentPreviewModal } from './teacher-portal/TeacherDocumentPre
 import { useTeacherPortalState } from './teacher-portal/useTeacherPortalState';
 import {
   User,
+  Camera,
+  Loader2,
   CalendarCheck2,
   FileCheck2,
   Award,
@@ -58,7 +61,34 @@ export const TeacherPortal: React.FC = () => {
     absentCount,
     lateCount,
     leaveCount,
+    handleUpdateTeacherPhoto,
   } = useTeacherPortalState();
+
+  const headerPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const [isUploadingHeaderPhoto, setIsUploadingHeaderPhoto] = useState(false);
+
+  const handleHeaderPhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('ছবির সাইজ ১০ মেগাবাইটের কম হতে হবে।', 'error');
+      return;
+    }
+    if (!isImageFile(file)) {
+      showToast('শুধুমাত্র JPG, PNG বা WebP ছবি আপলোড করা যাবে।', 'error');
+      return;
+    }
+    setIsUploadingHeaderPhoto(true);
+    try {
+      const compressed = await compressImageToDataUrl(file, 400, 0.75);
+      handleUpdateTeacherPhoto(compressed);
+    } catch (err: any) {
+      showToast(err?.message || 'ছবি প্রসেস করতে সমস্যা হয়েছে।', 'error');
+    } finally {
+      setIsUploadingHeaderPhoto(false);
+    }
+  };
 
   if (!teacher) {
     return (
@@ -88,8 +118,6 @@ export const TeacherPortal: React.FC = () => {
     );
   }
 
-  const safeTeacherPhoto = isSafeClientUrl(teacher.photo_url, false) ? teacher.photo_url : undefined;
-
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* Header Profile Summary */}
@@ -97,16 +125,34 @@ export const TeacherPortal: React.FC = () => {
         <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-bl-full -z-10"></div>
         <div className="absolute bottom-0 left-0 w-32 h-32 bg-emerald-500/20 rounded-tr-full blur-2xl -z-10"></div>
 
-        <div className="w-24 h-24 rounded-2xl bg-white/10 backdrop-blur-sm border-2 border-white/20 flex items-center justify-center shrink-0 overflow-hidden">
-          {safeTeacherPhoto ? (
-            <img
-              src={safeTeacherPhoto}
-              alt={teacher.name_bn}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <User size={40} className="text-emerald-100" />
-          )}
+        <div className="relative shrink-0">
+          <EmployeeAvatar
+            photoUrl={teacher.photo_url}
+            gender={teacher.gender}
+            name={teacher.name_bn}
+            variant="square"
+            className="w-24 h-24 rounded-2xl border-2 border-white/30 shadow-md"
+          />
+          <input
+            ref={headerPhotoInputRef}
+            type="file"
+            accept="image/jpeg,image/jpg,image/png,image/webp"
+            onChange={handleHeaderPhotoFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={isUploadingHeaderPhoto}
+            onClick={() => headerPhotoInputRef.current?.click()}
+            title="প্রোফাইল ছবি পরিবর্তন করুন"
+            className="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center shadow-md border-2 border-emerald-900 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            {isUploadingHeaderPhoto ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Camera className="w-4 h-4" />
+            )}
+          </button>
         </div>
 
         <div className="text-center md:text-left flex-1 min-w-0">
@@ -235,7 +281,12 @@ export const TeacherPortal: React.FC = () => {
       <ErrorBoundary key={`${teacher.id}-${activeTab}`}>
         <div className="grid grid-cols-1 gap-6">
           {(activeTab === 'id_card' || activeTab === 'profile') && (
-            <TeacherIdAndProfileTab teacher={teacher} mode={activeTab} />
+            <TeacherIdAndProfileTab
+              teacher={teacher}
+              mode={activeTab}
+              onUpdatePhoto={handleUpdateTeacherPhoto}
+              showToast={showToast}
+            />
           )}
 
           {activeTab === 'routine' && (

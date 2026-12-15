@@ -207,12 +207,27 @@ export function useAttendanceSubModule({
           )
         : undefined;
     const isOffline = typeof window !== 'undefined' ? !navigator.onLine : false;
+    const remarksLower = (data.remarks || '').toLowerCase();
+    const isPunchPre =
+      remarksLower.includes('card') ||
+      remarksLower.includes('finger') ||
+      remarksLower.includes('biometric') ||
+      (data.remarks || '').includes('পাঞ্চ') ||
+      (data.remarks || '').includes('ফিঙ্গার');
+    const studentPhonePre = matchedStudent
+      ? (matchedStudent.guardian_mobile || matchedStudent.mobile || '').trim()
+      : '';
+    const willDispatchSms =
+      !isOffline &&
+      data.person_type === 'student' &&
+      Boolean(studentPhonePre) &&
+      (data.status === 'absent' || isPunchPre);
 
     const newRecord: AttendanceRecord = {
       ...data,
       id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 9)}-${data.person_id}`,
       institution_id: targetInst,
-      sms_sent: !isOffline,
+      sms_sent: willDispatchSms,
       offline_logged: isOffline,
       synced_at: isOffline ? undefined : new Date().toISOString(),
     };
@@ -445,7 +460,7 @@ export function useAttendanceSubModule({
       section: record.section,
       in_time: record.in_time,
       remarks: record.remarks,
-      sms_sent: !isOffline,
+      sms_sent: false,
       offline_logged: isOffline,
       synced_at: isOffline ? undefined : new Date().toISOString(),
     }));
@@ -499,6 +514,52 @@ export function useAttendanceSubModule({
       }
 
       mergeRecordsIntoState(batchRecords, targetInst);
+
+      // Emit real-time portal notifications for absent students and admin submission summary
+      const absentStudentRecs = batchRecords.filter(
+        (r) => r.person_type === 'student' && r.status === 'absent'
+      );
+      const instPossessiveWord = isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের';
+      absentStudentRecs.slice(0, 50).forEach((rec) => {
+        const std = students.find(
+          (s) =>
+            (s.institution_id || 'inst-001') === targetInst &&
+            (s.id === rec.person_id || s.student_id === rec.person_id)
+        );
+        if (!std) return;
+        const stdClass = classes.find((c) => c.id === (rec.class_id || std.class_id))?.name_bn || 'নির্ধারিত শ্রেণি';
+        addPortalNotification({
+          target_portal: 'student_guardian',
+          recipient_id: std.student_id,
+          recipient_name: std.name_bn,
+          recipient_mobile: std.guardian_mobile || std.mobile,
+          title: 'অনুপস্থিতি সতর্কতা',
+          message: `মুহতারাম অভিভাবক, আপনার সন্তান ${std.name_bn} (রোল: ${std.roll_no}, শ্রেণি: ${stdClass}) ${date} তারিখে ${instPossessiveWord} ক্লাসে অনুপস্থিত হিসেবে চিহ্নিত হয়েছে।`,
+          type: 'attendance_absent',
+          meta: {
+            person_type: 'student',
+            status: 'absent',
+            method: 'Manual Submission',
+            date,
+            roll_no: std.roll_no,
+            class_name: stdClass,
+          },
+        });
+      });
+
+      const presentTotal = batchRecords.filter((r) => r.status === 'present' || r.status === 'late').length;
+      const absentTotal = batchRecords.filter((r) => r.status === 'absent').length;
+      addPortalNotification({
+        target_portal: 'admin',
+        title: `হাজিরা সাবমিট সম্পন্ন (${date})`,
+        message: `মোট ${batchRecords.length} জনের হাজিরা সংরক্ষিত হয়েছে — উপস্থিত: ${presentTotal}, অনুপস্থিত: ${absentTotal}।`,
+        type: 'attendance_submission',
+        meta: {
+          method: 'Manual Submission',
+          date,
+        },
+      });
+
       showToast(
         options?.backdate_override
           ? `${records.length} জনের পুরোনো তারিখের হাজিরা অ্যাডমিন ওভাররাইডসহ সফলভাবে সংরক্ষিত হয়েছে।`

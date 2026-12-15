@@ -22,7 +22,10 @@ import {
   deleteDoc,
   onSnapshot,
   getDocFromServer,
+  enableNetwork,
+  disableNetwork,
   type Firestore,
+  type FirestoreSettings,
   type QueryConstraint,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -31,16 +34,27 @@ const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 const configuredDbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 
+type ExtendedFirestoreSettings = FirestoreSettings & {
+  useFetchStreams?: boolean;
+};
+
 function createFirestoreInstance(): Firestore {
+  const isBrowser = typeof window !== 'undefined';
   try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-        ignoreUndefinedProperties: true,
-      },
-      configuredDbId
-    );
+    const settings: ExtendedFirestoreSettings = isBrowser
+      ? {
+          // Force standard XHR long-polling instead of chunked Fetch streaming so
+          // proxies, firewalls, antivirus scanners, and preview iframes cannot stall
+          // the initial Listen handshake past Firestore's 10s OnlineState timeout.
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 15 },
+          useFetchStreams: false,
+          ignoreUndefinedProperties: true,
+        }
+      : {
+          ignoreUndefinedProperties: true,
+        };
+    return initializeFirestore(app, settings, configuredDbId);
   } catch {
     return configuredDbId ? getFirestore(app, configuredDbId) : getFirestore(app);
   }
@@ -137,6 +151,9 @@ export async function syncUserProfileToFirestore(
     name?: string;
   }
 ) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     const userRef = doc(db, 'users', uid);
     const boundedEmail = (userData.email || '').trim().slice(0, 200);
@@ -161,23 +178,67 @@ export async function syncUserProfileToFirestore(
   }
 }
 
+let connectionCheckPromise: Promise<boolean> | null = null;
+let networkListenersBound = false;
+let visibilityDeferredBound = false;
+
 export async function validateFirestoreConnection(): Promise<boolean> {
+  if (typeof window !== 'undefined' && !networkListenersBound) {
+    networkListenersBound = true;
+    window.addEventListener('offline', () => {
+      void disableNetwork(db).catch(() => {});
+    });
+    window.addEventListener('online', () => {
+      void enableNetwork(db)
+        .then(() => validateFirestoreConnection())
+        .catch(() => {});
+    });
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
   }
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    const message = error instanceof Error ? error.message : String(error);
-    if (code === 'permission-denied') {
-      // Server responded immediately (rules blocked /test/connection as expected) — backend is reachable.
-      return true;
-    }
-    if (message.includes('the client is offline') || code === 'unavailable') {
-      console.warn('Firestore client is currently in offline/cached mode.');
+
+  // Defer startup probe if the tab is backgrounded so browser timer/network throttling
+  // does not trigger a false 10-second Firestore backend timeout.
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (!visibilityDeferredBound) {
+      visibilityDeferredBound = true;
+      const onVisible = () => {
+        if (document.visibilityState === 'visible') {
+          document.removeEventListener('visibilitychange', onVisible);
+          visibilityDeferredBound = false;
+          void validateFirestoreConnection();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisible);
     }
     return false;
   }
+
+  if (connectionCheckPromise) {
+    return connectionCheckPromise;
+  }
+
+  connectionCheckPromise = (async () => {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return true;
+    } catch (error) {
+      const code = (error as { code?: string })?.code || '';
+      const message = error instanceof Error ? error.message : String(error);
+      if (code === 'permission-denied') {
+        // Server responded immediately (rules blocked /test/connection as expected) — backend is reachable.
+        return true;
+      }
+      if (message.includes('the client is offline') || code === 'unavailable') {
+        console.warn('Firestore client is currently in offline/cached mode.');
+      }
+      return false;
+    } finally {
+      connectionCheckPromise = null;
+    }
+  })();
+
+  return connectionCheckPromise;
 }

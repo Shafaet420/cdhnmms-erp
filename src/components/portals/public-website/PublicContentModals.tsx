@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 import { printElement } from '../../../utils/printUtils';
 
 interface PublicContentModalsProps {
@@ -238,17 +239,14 @@ export const PublicContentModals: React.FC<PublicContentModalsProps> = ({
                 <X className="w-5 h-5" />
               </button>
               <div className="flex items-center gap-4">
-                {selectedTeacherModal.photo_url ? (
-                  <img
-                    src={selectedTeacherModal.photo_url}
-                    alt={selectedTeacherModal.name_bn}
-                    className="w-20 h-24 rounded-2xl object-cover object-top border-2 border-white/50 shadow-md shrink-0"
-                  />
-                ) : (
-                  <div className="w-20 h-24 rounded-2xl bg-white/15 border-2 border-white/40 shadow-md shrink-0 flex items-center justify-center text-white">
-                    <GraduationCap className="w-10 h-10" />
-                  </div>
-                )}
+                <EmployeeAvatar
+                  photoUrl={selectedTeacherModal.photo_url}
+                  gender={selectedTeacherModal.gender}
+                  name={selectedTeacherModal.name_bn}
+                  variant="square"
+                  className="w-20 h-24 rounded-2xl border-2 border-white/50 shadow-md"
+                  imgClassName="w-full h-full object-cover object-top"
+                />
                 <div>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/20 text-emerald-100">
                     {selectedTeacherModal.department}

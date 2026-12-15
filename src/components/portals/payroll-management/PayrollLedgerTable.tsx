@@ -159,7 +159,7 @@ export const PayrollLedgerTable: React.FC<PayrollLedgerTableProps> = ({
                         <button
                           onClick={() => onSelectPayslip(rec)}
                           className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
-                          title="পে-স্লিপ প্রিন্ট করুন"
+                          title={rec.status === 'Paid' ? 'পে-স্লিপ প্রিন্ট করুন' : 'খসড়া পে-স্লিপ বিবরণী দেখুন'}
                         >
                           <Printer className="w-4 h-4" />
                         </button>

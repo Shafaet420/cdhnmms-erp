@@ -132,6 +132,8 @@ export function buildTeacherDocumentPayload(params: {
     )} বছর`,
     mobile: person?.mobile || institution.phone || '',
     blood_group: (person as any)?.blood_group || '-',
+    gender: (person as any)?.gender || 'Male',
+    employee_id: (person as any)?.employee_id || (person as any)?.teacher_id || '',
     photo_url: (person as any)?.photo_url || '',
 
     recipient_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,

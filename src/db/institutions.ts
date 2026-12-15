@@ -7,6 +7,7 @@ import { initialInstitutions, initialInstitution } from '../mock/initialData.ts'
 import {
   resolveInstitutionNumericId,
   resolveInstitutionStringId,
+  registerDynamicTenantCode,
   refreshDynamicHostMap,
 } from './tenant.ts';
 
@@ -356,13 +357,47 @@ export async function updateInstitutionDb(instId: string | number, updated: any)
 
 export async function createInstitutionDb(data: any) {
   const runCreation = async () => {
-    const strId = data.id || `inst-${Date.now()}`;
+    const rawId = typeof data?.id === 'string' ? data.id.trim() : '';
+    const strId = /^inst-[a-zA-Z0-9_-]{3,32}$/.test(rawId) ? rawId : `inst-${Date.now()}`;
     const nowIso = new Date().toISOString();
-    const fullObj = {
+    const fullObj: any = {
       ...data,
       id: strId,
       updated_at: nowIso,
     };
+
+    if (isSqlAvailable()) {
+      try {
+        const inserted = await withDbRetry(async () => {
+          return await db.insert(institutions).values({
+            name: fullObj.name_bn || fullObj.name || 'নতুন শিক্ষা প্রতিষ্ঠান',
+            shortName: fullObj.name_en || fullObj.shortName || 'New Institution',
+            address: fullObj.address_bn || fullObj.address || '',
+            phone: fullObj.phone || '',
+            email: fullObj.email || '',
+            status: fullObj.status || 'active',
+            metaPayload: fullObj,
+          }).returning();
+        });
+
+        if (inserted && inserted[0]) {
+          fullObj.db_id = inserted[0].id;
+          registerDynamicTenantCode(strId, inserted[0].id);
+          // Persist db_id inside SQL metaPayload as well so subsequent merges stay exact
+          await withDbRetry(() =>
+            db.update(institutions)
+              .set({ metaPayload: fullObj, updatedAt: new Date() })
+              .where(eq(institutions.id, inserted[0].id))
+          ).catch(() => {});
+        }
+      } catch {
+        // Fallback to memory/disk persistence if SQL insert fails transiently
+      }
+    }
+
+    if (!fullObj.db_id) {
+      registerDynamicTenantCode(strId);
+    }
 
     const existingIdx = memoryInstitutions.findIndex((i) => i.id === strId);
     if (existingIdx >= 0) {
@@ -373,31 +408,7 @@ export async function createInstitutionDb(data: any) {
     refreshDynamicHostMap(memoryInstitutions);
     await savePersistedInstitutions(memoryInstitutions);
 
-    if (!isSqlAvailable()) {
-      return fullObj;
-    }
-
-    try {
-      const inserted = await withDbRetry(async () => {
-        return await db.insert(institutions).values({
-          name: data.name_bn || data.name || 'নতুন শিক্ষা প্রতিষ্ঠান',
-          shortName: data.name_en || data.shortName || 'New Institution',
-          address: data.address_bn || data.address || '',
-          phone: data.phone || '',
-          email: data.email || '',
-          status: data.status || 'Active',
-          metaPayload: fullObj,
-        }).returning();
-      });
-
-      if (inserted && inserted[0]) {
-        fullObj.db_id = inserted[0].id;
-      }
-
-      return fullObj;
-    } catch {
-      return fullObj;
-    }
+    return fullObj;
   };
 
   const queuedPromise = institutionMutationQueue.catch(() => {}).then(runCreation);

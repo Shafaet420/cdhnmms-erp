@@ -13,6 +13,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { Institution, Student, Teacher } from '../../../types';
+import { useERP } from '../../../context/ERPContext';
 import { BiometricDevice, isValidIPv4, isValidPort } from './attendanceHelpers';
 import { AttendanceBiometricTerminal } from './AttendanceBiometricTerminal';
 
@@ -81,6 +82,7 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
   playBiometricBeep,
   showToast,
 }) => {
+  const { smsQueue } = useERP();
   const syncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   React.useEffect(() => {
     return () => {
@@ -343,10 +345,47 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
                         </span>
                       </td>
                       <td className="p-3 text-center">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold font-mono bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400">
-                          <Smartphone size={12} />
-                          ডেলিভার্ড
-                        </span>
+                        {(() => {
+                          if (notif.target_portal === 'teacher' || notif.meta?.person_type === 'teacher') {
+                            return (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                ইন-অ্যাপ
+                              </span>
+                            );
+                          }
+                          const phone = String(notif.recipient_mobile || '').replace(/\D/g, '');
+                          const matchedSms = (smsQueue || []).find(
+                            (s) =>
+                              s.template_type === 'Attendance' &&
+                              ((phone && String(s.recipient_mobile || '').replace(/\D/g, '').endsWith(phone.slice(-10))) ||
+                                (notif.recipient_name && s.recipient_name === notif.recipient_name))
+                          );
+                          if (!matchedSms) {
+                            return (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                পোর্টাল-অনলি
+                              </span>
+                            );
+                          }
+                          const isFailed = matchedSms.status === 'Failed';
+                          const isSandbox = matchedSms.mode === 'central_sandbox';
+                          const badgeTone = isFailed
+                            ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400'
+                            : isSandbox
+                            ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400'
+                            : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400';
+                          const label = isFailed
+                            ? 'ব্যর্থ'
+                            : isSandbox
+                            ? 'স্যান্ডবক্স'
+                            : 'ডেলিভার্ড';
+                          return (
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold font-mono ${badgeTone}`}>
+                              <Smartphone size={12} />
+                              {label}
+                            </span>
+                          );
+                        })()}
                       </td>
                     </tr>
                   );

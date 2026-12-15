@@ -11,6 +11,7 @@ import {
   invalidateSettingsBundleCache,
 } from '../../../utils/safeStorage';
 import { buildSemesterModeExams } from './semesterExamTemplates';
+import { isMadrasaCategory } from '../../../utils/institutionCategory';
 
 interface UseExamLifecycleSubModuleParams {
   currentInstId: string;
@@ -21,6 +22,8 @@ interface UseExamLifecycleSubModuleParams {
   setExamMarks: React.Dispatch<React.SetStateAction<ExamMarkItem[]>>;
   seatingPlans: ExamSeatingPlan[];
   setSeatingPlans: React.Dispatch<React.SetStateAction<ExamSeatingPlan[]>>;
+  examRemarks?: Record<string, string>;
+  removeExamRemarksLocally?: (examId: string, targetInstId?: string) => void;
   checkTenantAccess: (targetInstId?: string, actionName?: string) => boolean;
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
@@ -36,6 +39,8 @@ export function useExamLifecycleSubModule({
   setExamMarks,
   seatingPlans,
   setSeatingPlans,
+  examRemarks,
+  removeExamRemarksLocally,
   checkTenantAccess,
   showToast,
   addAuditLog,
@@ -75,11 +80,9 @@ export function useExamLifecycleSubModule({
       .then(async (res) => {
         if (!res.ok) {
           const errJson = await res.json().catch(() => null);
-          if (res.status >= 400 && res.status < 500) {
-            setExams(prevSnapshot);
-            safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
-            showToast(errJson?.error || 'নতুন পরীক্ষা তৈরির অনুমতি নেই বা তথ্য অসম্পূর্ণ।', 'error');
-          }
+          setExams(prevSnapshot);
+          safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
+          showToast(errJson?.error || 'নতুন পরীক্ষা তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।', 'error');
           return;
         }
         invalidateSettingsBundleCache(newExam.institution_id);
@@ -92,8 +95,10 @@ export function useExamLifecycleSubModule({
         showToast('নতুন পরীক্ষা সফলভাবে তৈরি হয়েছে।', 'success');
       })
       .catch((err) => {
-        console.warn('API sync fallback:', err);
-        showToast('নতুন পরীক্ষা লোকালি যুক্ত হয়েছে, সার্ভার সিঙ্ক অপেক্ষমান।', 'warning');
+        console.warn('API sync failed:', err);
+        setExams(prevSnapshot);
+        safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
+        showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরীক্ষা সংরক্ষিত হয়নি। আবার চেষ্টা করুন।', 'error');
       });
     return newExam;
   };
@@ -126,10 +131,8 @@ export function useExamLifecycleSubModule({
       );
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        if (res.status >= 400 && res.status < 500) {
-          setExams(prevSnapshot);
-          safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
-        }
+        setExams(prevSnapshot);
+        safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
         showToast(errJson?.error || 'পরীক্ষার তথ্য হালনাগাদ করা যায়নি।', 'error');
         return false;
       }
@@ -138,8 +141,10 @@ export function useExamLifecycleSubModule({
       showToast('পরীক্ষার তথ্য সফলভাবে সংরক্ষিত হয়েছে।', 'success');
       return true;
     } catch (err) {
-      console.warn('API sync fallback:', err);
-      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।', 'warning');
+      console.warn('API sync failed:', err);
+      setExams(prevSnapshot);
+      safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরিবর্তন রোলব্যাক করা হয়েছে।', 'error');
       return false;
     }
   };
@@ -180,16 +185,24 @@ export function useExamLifecycleSubModule({
       );
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        if (res.status >= 400 && res.status < 500) {
-          setExams(prevExams);
-          setExamMarks(prevMarks);
-          setSeatingPlans(prevPlans);
-          safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
-          safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
-          safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(prevPlans));
-        }
-        showToast(errJson?.error || 'পরীক্ষা মুছে ফেলার অনুমতি আপনার নেই।', 'error');
+        setExams(prevExams);
+        setExamMarks(prevMarks);
+        setSeatingPlans(prevPlans);
+        safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
+        safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(prevPlans));
+        showToast(errJson?.error || 'পরীক্ষা মুছে ফেলা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।', 'error');
         return false;
+      }
+
+      const relatedRemarks: Record<string, string> = {};
+      if (examRemarks && typeof examRemarks === 'object') {
+        const prefix = `${id}::`;
+        for (const [k, v] of Object.entries(examRemarks)) {
+          if (k.startsWith(prefix) && typeof v === 'string' && v.trim()) {
+            relatedRemarks[k] = v;
+          }
+        }
       }
 
       if (moveToRecycleBin) {
@@ -202,28 +215,18 @@ export function useExamLifecycleSubModule({
             ...target,
             _deleted_marks: relatedMarks,
             _deleted_seating_plans: relatedPlans,
+            _deleted_remarks: relatedRemarks,
           },
           institution_id: targetInst,
         });
       }
 
-      setSeatingPlans((prev) => {
-        const next = prev.filter((p) => !(p.exam_id === id && (p.institution_id || 'inst-001') === targetInst));
-        safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(next));
-        const tenantPlans = next.filter((p) => (p.institution_id || 'inst-001') === targetInst);
-        fetchWithAuthRetry(
-          '/api/settings/collections',
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ seatingPlans: tenantPlans }),
-          },
-          targetInst
-        )
-          .then(() => invalidateSettingsBundleCache(targetInst))
-          .catch((err) => console.warn('Seating plans sync fallback:', err));
-        return next;
-      });
+      const nextSeatingPlans = prevPlans.filter(
+        (p) => !(p.exam_id === id && (p.institution_id || 'inst-001') === targetInst)
+      );
+      setSeatingPlans(nextSeatingPlans);
+      safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(nextSeatingPlans));
+      removeExamRemarksLocally?.(id, targetInst);
 
       invalidateSettingsBundleCache(delTargetInst);
       addAuditLog(
@@ -235,8 +238,14 @@ export function useExamLifecycleSubModule({
       showToast('পরীক্ষা সফলভাবে মুছে ফেলা হয়েছে।', 'info');
       return true;
     } catch (err) {
-      console.warn('API sync fallback:', err);
-      showToast('সার্ভারে পরীক্ষা মুছতে সমস্যা হয়েছে।', 'warning');
+      console.warn('API sync failed:', err);
+      setExams(prevExams);
+      setExamMarks(prevMarks);
+      setSeatingPlans(prevPlans);
+      safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
+      safeStorage.setItem('cdhnms_seating_plans', JSON.stringify(prevPlans));
+      showToast('সার্ভারে সংযোগ ব্যর্থ হওয়ায় পরীক্ষা মোছা বাতিল করা হয়েছে।', 'error');
       return false;
     }
   };
@@ -288,19 +297,24 @@ export function useExamLifecycleSubModule({
           .then(async (res) => {
             if (!res.ok) {
               const errJson = await res.json().catch(() => null);
-              if (res.status >= 400 && res.status < 500) {
-                setExams((prev) => {
-                  const rolled = prev.filter((e) => e.id !== examItem.id);
-                  safeStorage.setItem('cdhnms_exams', JSON.stringify(rolled));
-                  return rolled;
-                });
-                showToast(errJson?.error || 'পরীক্ষার স্লট তৈরির অনুমতি নেই।', 'error');
-              }
+              setExams((prev) => {
+                const rolled = prev.filter((e) => e.id !== examItem.id);
+                safeStorage.setItem('cdhnms_exams', JSON.stringify(rolled));
+                return rolled;
+              });
+              showToast(errJson?.error || 'পরীক্ষার স্লট তৈরি করা যায়নি।', 'error');
               return;
             }
             invalidateSettingsBundleCache(currentInstId);
           })
-          .catch((err) => console.warn('Semester exam server sync fallback:', err));
+          .catch((err) => {
+            console.warn('Semester exam server sync failed:', err);
+            setExams((prev) => {
+              const rolled = prev.filter((e) => e.id !== examItem.id);
+              safeStorage.setItem('cdhnms_exams', JSON.stringify(rolled));
+              return rolled;
+            });
+          });
       });
     }
 
@@ -355,13 +369,11 @@ export function useExamLifecycleSubModule({
       );
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        if (res.status >= 400 && res.status < 500) {
-          setExams(prevExams);
-          setExamMarks(prevMarks);
-          safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
-          safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
-        }
-        showToast(errJson?.error || 'ফলাফল লক করার অনুমতি আপনার নেই।', 'error');
+        setExams(prevExams);
+        setExamMarks(prevMarks);
+        safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
+        showToast(errJson?.error || 'ফলাফল লক করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।', 'error');
         return false;
       }
       invalidateSettingsBundleCache(targetInst);
@@ -374,8 +386,12 @@ export function useExamLifecycleSubModule({
       showToast('ফলাফল লক করা হয়েছে। প্রিন্সিপাল অনুমোদনের জন্য অপেক্ষমান।', 'warning');
       return true;
     } catch (err) {
-      console.warn('API sync fallback:', err);
-      showToast('সার্ভারে লক স্ট্যাটাস সিঙ্ক করতে সমস্যা হয়েছে।', 'warning');
+      console.warn('API sync failed:', err);
+      setExams(prevExams);
+      setExamMarks(prevMarks);
+      safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় লক স্ট্যাটাস রোলব্যাক করা হয়েছে।', 'error');
       return false;
     }
   };
@@ -409,25 +425,13 @@ export function useExamLifecycleSubModule({
       );
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        if (res.status >= 400 && res.status < 500) {
-          setExams(prevExams);
-          safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
-        }
-        showToast(errJson?.error || 'ফলাফল প্রকাশের অনুমতি শুধুমাত্র অধ্যক্ষ বা অ্যাডমিনের রয়েছে।', 'error');
+        setExams(prevExams);
+        safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+        showToast(errJson?.error || 'ফলাফল প্রকাশ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।', 'error');
         return false;
       }
       invalidateSettingsBundleCache(targetInst);
-      const isMadrasa =
-        !institution?.category ||
-        [
-          'Qaumi_Madrasa',
-          'Alia_Madrasa',
-          'Noorani_Hafizia',
-          'madrasa_nurani',
-          'madrasa_qawmi',
-          'madrasa_hifz',
-          'islamic_academy',
-        ].includes(institution.category);
+      const isMadrasa = isMadrasaCategory(institution?.category);
       addAuditLog(
         'APPROVE',
         'RESULT_MANAGEMENT',
@@ -440,8 +444,10 @@ export function useExamLifecycleSubModule({
       );
       return true;
     } catch (err) {
-      console.warn('API sync fallback:', err);
-      showToast('সার্ভারে প্রকাশনা সিঙ্ক করতে সমস্যা হয়েছে।', 'warning');
+      console.warn('API sync failed:', err);
+      setExams(prevExams);
+      safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় ফলাফল প্রকাশ রোলব্যাক করা হয়েছে।', 'error');
       return false;
     }
   };
@@ -500,12 +506,10 @@ export function useExamLifecycleSubModule({
       );
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        if (res.status >= 400 && res.status < 500) {
-          setExams(prevExams);
-          setExamMarks(prevMarks);
-          safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
-          safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
-        }
+        setExams(prevExams);
+        setExamMarks(prevMarks);
+        safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
         showToast(errJson?.error || 'ফলাফল আনলক করা সম্ভব হয়নি।', 'error');
         return false;
       }
@@ -519,8 +523,12 @@ export function useExamLifecycleSubModule({
       showToast('পরীক্ষার ফলাফল আনলক করা হয়েছে। এখন নম্বর সম্পাদনা করা যাবে।', 'info');
       return true;
     } catch (err) {
-      console.warn('API sync fallback:', err);
-      showToast('সার্ভারে আনলক স্ট্যাটাস সিঙ্ক করতে সমস্যা হয়েছে।', 'warning');
+      console.warn('API sync failed:', err);
+      setExams(prevExams);
+      setExamMarks(prevMarks);
+      safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় আনলক রোলব্যাক করা হয়েছে।', 'error');
       return false;
     }
   };

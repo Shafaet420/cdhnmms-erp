@@ -6,6 +6,11 @@ import {
   resolveFullMarks,
   resolveObtainedMarks,
 } from '../../../utils/examGradingEngine';
+import {
+  getInvoiceDueAmount,
+  isInvoiceCancelledOrRefunded,
+  isInvoicePendingVerification,
+} from '../../portals/fee-finance/feeFinanceHelpers';
 
 interface UnifiedFinanceResultsNoticesColumnProps {
   activeWorkspaceFilter: 'all' | 'academic' | 'finance' | 'results' | 'notices';
@@ -60,8 +65,21 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
 
           <div className="space-y-2.5">
             {studentInvoices.slice(0, 4).map((inv) => {
-              const isPaid = inv.status === 'Paid';
-              const amount = Number(inv.due_amount || inv.total_amount || 0);
+              const isCancelled = isInvoiceCancelledOrRefunded(inv);
+              const isPaid = !isCancelled && inv.status === 'Paid';
+              const isPendingVer = !isCancelled && !isPaid && isInvoicePendingVerification(inv);
+              const dueAmt = getInvoiceDueAmount(inv);
+              const statusLabel = isCancelled
+                ? inv.status === 'Refunded'
+                  ? 'রিফান্ডেড'
+                  : 'বাতিল'
+                : isPaid
+                ? 'পরিশোধিত'
+                : isPendingVer
+                ? 'যাচাইাধীন'
+                : inv.status === 'Partial'
+                ? 'আংশিক পরিশোধিত'
+                : 'বকেয়া';
               return (
                 <div
                   key={inv.id}
@@ -74,21 +92,33 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
                       <span>#{inv.invoice_no}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{isPaid ? 'পরিশোধিত' : 'বকেয়া'}</span>
+                      <span>{statusLabel}</span>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2.5 shrink-0">
                     <span className="text-sm font-black font-mono tabular-nums text-slate-900 dark:text-white">
-                      ৳{Number(inv.total_amount || amount).toLocaleString('bn-BD')}
+                      ৳{Number(isPaid || isCancelled ? inv.total_amount || 0 : dueAmt).toLocaleString('bn-BD')}
                     </span>
-                    {isPaid ? (
+                    {isCancelled ? (
+                      <span className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 text-xs font-bold whitespace-nowrap">
+                        {statusLabel}
+                      </span>
+                    ) : isPaid ? (
                       <button
                         type="button"
                         onClick={() => navigateToStudentTab('fees')}
                         className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold cursor-pointer whitespace-nowrap"
                       >
                         রসিদ
+                      </button>
+                    ) : isPendingVer ? (
+                      <button
+                        type="button"
+                        onClick={() => navigateToStudentTab('fees')}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        যাচাইাধীন
                       </button>
                     ) : (
                       <button

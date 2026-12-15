@@ -1,10 +1,13 @@
+import crypto from 'crypto';
 import type { Express } from 'express';
 import {
   verifyTenantGuard,
   requireRoles,
   ACADEMIC_WRITE_ROLES,
+  FINANCE_WRITE_ROLES,
   type AuthRequest,
 } from '../../middleware/auth.ts';
+import { rateLimiter } from '../../middleware/security.ts';
 import {
   getTenantMessages,
   getTenantConversations,
@@ -20,6 +23,87 @@ import {
 } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import {
+  checkInstitutionMessagingQuotaOnly,
+  consumeInstitutionMessagingQuotaAtomic,
+  ensureMessagingControlHydrated,
+  getGlobalMessagingConfigRaw,
+  refundInstitutionMessagingQuotaAtomic,
+} from '../../db/messagingControl.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
+import { getInstitutions } from '../../db/institutions.ts';
+import { getStudents } from '../../db/students.ts';
+import { dispatchLiveWhatsAppCloud, normalizeWhatsAppE164 } from '../messagingProviders.ts';
+
+function last10Digits(raw?: unknown): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+async function resolveInboundWhatsAppTenantId(params: {
+  phoneNumberId: string;
+  displayPhoneNumber: string;
+  senderPhone: string;
+}): Promise<string | null> {
+  const institutions = await getInstitutions().catch(() => []);
+  const targetPhoneId = String(params.phoneNumberId || '').trim();
+  const targetDisplay10 = last10Digits(params.displayPhoneNumber);
+
+  // 1. Match by institution-level WhatsApp phone_number_id or display phone number
+  for (const inst of institutions || []) {
+    const instId = String(inst?.id || '').trim();
+    if (!instId) continue;
+    const meta = (inst as any)?.metaPayload || {};
+    const instWaPhoneId = String((inst as any)?.whatsapp_phone_number_id || meta?.whatsapp_phone_number_id || '').trim();
+    if (targetPhoneId && instWaPhoneId && instWaPhoneId === targetPhoneId) {
+      return instId;
+    }
+    if (targetDisplay10) {
+      const instPhones = [
+        (inst as any)?.whatsapp_number,
+        (inst as any)?.phone,
+        meta?.whatsapp_number,
+        meta?.phone,
+      ]
+        .map(last10Digits)
+        .filter(Boolean);
+      if (instPhones.includes(targetDisplay10)) {
+        return instId;
+      }
+    }
+  }
+
+  // 2. Match uniquely by sender's guardian/student mobile across institutions
+  const sender10 = last10Digits(params.senderPhone);
+  if (sender10.length >= 10) {
+    const matchedTenants = new Set<string>();
+    for (const inst of institutions || []) {
+      const instId = String(inst?.id || '').trim();
+      if (!instId) continue;
+      const stdList = await getStudents(instId).catch(() => []);
+      const hit = (stdList || []).some((s: any) => {
+        const p = s?.metaPayload || {};
+        return (
+          last10Digits(s?.guardian_mobile || p?.guardian_mobile) === sender10 ||
+          last10Digits(s?.mobile || p?.mobile) === sender10
+        );
+      });
+      if (hit) matchedTenants.add(instId);
+      if (matchedTenants.size > 1) break;
+    }
+    if (matchedTenants.size === 1) {
+      return Array.from(matchedTenants)[0];
+    }
+  }
+
+  // 3. Optional explicit operator default; otherwise skip to guarantee strict white-label isolation
+  const envDefaultTenant = String(process.env.WHATSAPP_DEFAULT_TENANT_ID || '').trim();
+  return envDefaultTenant || null;
+}
+
+const WHATSAPP_DISPATCH_ROLES = Array.from(
+  new Set([...ADMIN_INSTITUTION_ROLES, ...ACADEMIC_WRITE_ROLES, ...FINANCE_WRITE_ROLES])
+);
 
 const ALLOWED_MESSAGE_ROLES = new Set([
   'teacher',
@@ -34,68 +118,395 @@ const ALLOWED_MESSAGE_ROLES = new Set([
 ]);
 
 export function registerMessagingRoutes(app: Express) {
-  // WhatsApp Notification Route (Protected by verifyTenantGuard)
-  app.post('/api/whatsapp/notify', verifyTenantGuard, requireRoles(ACADEMIC_WRITE_ROLES), async (req: AuthRequest, res) => {
+  // Real Meta WhatsApp Cloud API Webhook Status (Auth-protected)
+  app.get('/api/whatsapp/webhook-status', verifyTenantGuard, async (_req: AuthRequest, res) => {
+    await ensureMessagingControlHydrated();
+    const rawMaster = getGlobalMessagingConfigRaw().whatsapp;
+    const cloudConfigured = Boolean(rawMaster.access_token && rawMaster.phone_number_id);
+    const verifyTokenConfigured = Boolean(String(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim());
+    const appSecretConfigured = Boolean(String(process.env.WHATSAPP_APP_SECRET || '').trim());
+    res.json({
+      success: true,
+      data: {
+        cloud_api_configured: cloudConfigured,
+        webhook_verify_configured: verifyTokenConfigured,
+        webhook_signature_verified: appSecretConfigured,
+        webhook_path: '/api/whatsapp/webhook',
+        api_version: rawMaster.api_version || 'v21.0',
+        verified_sender_name: rawMaster.verified_sender_name || '',
+        status_label:
+          cloudConfigured && verifyTokenConfigured
+            ? 'Live & Connected'
+            : cloudConfigured
+            ? 'Outbound Live (Webhook Verify Token Pending)'
+            : 'Sandbox Mode (Master API Unconfigured)',
+      },
+    });
+  });
+
+  // Real Meta WhatsApp Cloud API Inbound Webhook Verification (GET)
+  app.get('/api/whatsapp/webhook', (req, res) => {
+    const mode = String(req.query['hub.mode'] || '');
+    const token = String(req.query['hub.verify_token'] || '');
+    const challenge = String(req.query['hub.challenge'] || '');
+    const expected = String(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+
+    if (!expected || mode !== 'subscribe' || !token || !challenge) {
+      return res.sendStatus(403);
+    }
+
+    const tokenBuf = Buffer.from(token, 'utf8');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    if (tokenBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(tokenBuf, expectedBuf)) {
+      return res.sendStatus(403);
+    }
+    return res.status(200).type('text/plain').send(challenge);
+  });
+
+  // Real Meta WhatsApp Cloud API Inbound Webhook Receiver (POST)
+  app.post('/api/whatsapp/webhook', rateLimiter(60000, 120, 'whatsapp_webhook'), async (req, res) => {
     try {
-      const tenantId = resolveAuthorizedTenantId(req);
-      const to = String(req.body?.to || '').trim();
-      const message = String(req.body?.message || '').trim();
-      if (!to || !/^[0-9+\-\s]{7,20}$/.test(to) || !message || message.length > 2000) {
-        return res.status(400).json({
-          success: false,
-          error: 'Valid recipient phone number (to) and message (max 2000 chars) are required',
-        });
+      const appSecret = String(process.env.WHATSAPP_APP_SECRET || '').trim();
+      if (!appSecret) {
+        return res.status(403).json({ success: false, error: 'Webhook signature verification is not configured' });
+      }
+      const providedSig = String(req.headers['x-hub-signature-256'] || '').trim();
+      const rawPayload: Buffer = Buffer.isBuffer((req as any).rawBody)
+        ? (req as any).rawBody
+        : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+      const expectedSig = `sha256=${crypto
+        .createHmac('sha256', appSecret)
+        .update(rawPayload)
+        .digest('hex')}`;
+      const a = Buffer.from(providedSig, 'utf8');
+      const b = Buffer.from(expectedSig, 'utf8');
+      if (!providedSig || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return res.status(403).json({ success: false, error: 'Invalid webhook signature' });
       }
 
-      const whatsappToken = process.env.WHATSAPP_API_TOKEN;
-      const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-
-      if (!whatsappToken || !phoneNumberId) {
-        return res.status(503).json({
-          success: false,
-          configured: false,
-          error:
-            'হোয়াটসঅ্যাপ ক্লাউড API কনফিগার করা হয়নি। সার্ভার এনভায়রনমেন্টে WHATSAPP_API_TOKEN এবং WHATSAPP_PHONE_NUMBER_ID সেট করুন।',
-        });
+      const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
+      for (const entry of entries) {
+        const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+        for (const change of changes) {
+          const metaPhoneNumberId = String(change?.value?.metadata?.phone_number_id || '').trim();
+          const metaDisplayPhone = String(change?.value?.metadata?.display_phone_number || '').trim();
+          const messages = Array.isArray(change?.value?.messages) ? change.value.messages : [];
+          for (const msg of messages.slice(0, 20)) {
+            const from = String(msg?.from || '').trim().slice(0, 24);
+            const textBody = String(msg?.text?.body || msg?.button?.text || '').trim().slice(0, 400);
+            if (from && textBody) {
+              const resolvedTenantId = await resolveInboundWhatsAppTenantId({
+                phoneNumberId: metaPhoneNumberId,
+                displayPhoneNumber: metaDisplayPhone,
+                senderPhone: from,
+              });
+              if (resolvedTenantId) {
+                createServerPortalNotification(resolvedTenantId, {
+                  institution_id: resolvedTenantId,
+                  target_portal: 'admin',
+                  title: `WhatsApp ইনবাউন্ড বার্তা (${from})`,
+                  message: textBody,
+                  type: 'system',
+                  meta: { method: 'WhatsApp Cloud Webhook', action_view: 'whatsapp_bot' },
+                });
+              }
+            }
+          }
+        }
       }
 
-      // Real WhatsApp Cloud API Call (Graph API v21.0)
-      const response = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${whatsappToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: to,
-          type: 'text',
-          text: {
-            body: message,
-          },
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error?.message || 'Failed to send WhatsApp message');
-      }
-
-      await appendServerAuditLog(req, {
-        institution_id: tenantId,
-        action_type: 'CREATE',
-        module: 'WHATSAPP_NOTIFY',
-        target_id: to.slice(-6),
-        details: `হোয়াটসঅ্যাপ বার্তা প্রেরণ সম্পন্ন (${message.length} অক্ষর)`,
-      });
-
-      res.status(200).json({ success: true, data });
-    } catch (error: any) {
-      console.error('WhatsApp API Error:', error);
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'হোয়াটসঅ্যাপ বার্তা পাঠানো যায়নি।') });
+      return res.status(200).json({ success: true });
+    } catch {
+      return res.status(200).json({ success: true });
     }
   });
+
+  // WhatsApp Single Notification Route (Protected by verifyTenantGuard + Super Admin Master API & Per-Tenant Quota)
+  app.post(
+    '/api/whatsapp/notify',
+    rateLimiter(60000, 60, 'whatsapp_notify'),
+    verifyTenantGuard,
+    requireRoles(WHATSAPP_DISPATCH_ROLES),
+    async (req: AuthRequest, res) => {
+      let tenantId = '';
+      let quotaConsumed = false;
+      try {
+        await ensureMessagingControlHydrated();
+        tenantId = resolveAuthorizedTenantId(req);
+        const rawTo = String(req.body?.to || '').trim();
+        const e164To = normalizeWhatsAppE164(rawTo);
+        const message = String(req.body?.message || '').trim();
+        const templateName = req.body?.template_name ? String(req.body.template_name).trim() : undefined;
+        const templateLang = req.body?.template_lang ? String(req.body.template_lang).trim() : undefined;
+        const templateParams = Array.isArray(req.body?.template_params)
+          ? req.body.template_params.map((p: any) => String(p ?? ''))
+          : undefined;
+
+        if (!e164To || (!message && !templateName) || message.length > 2000) {
+          return res.status(400).json({
+            success: false,
+            error: 'সঠিক মোবাইল নম্বর (যেমন 017XXXXXXXX বা 88017XXXXXXXX) এবং বার্তা (সর্বোচ্চ ২০০০ অক্ষর) প্রদান করুন।',
+          });
+        }
+
+        const rawMaster = getGlobalMessagingConfigRaw().whatsapp;
+        const whatsappToken = rawMaster.access_token;
+        const phoneNumberId = rawMaster.phone_number_id;
+        const apiVersion = /^v\d+\.\d+$/.test(rawMaster.api_version || '') ? rawMaster.api_version : 'v21.0';
+
+        // Sandbox mode validates toggles & positive balance WITHOUT deducting real paid credits
+        if (!whatsappToken || !phoneNumberId) {
+          const check = await checkInstitutionMessagingQuotaOnly(tenantId, 'whatsapp', 1);
+          if (check.ok === false) {
+            return res.status(check.status).json({
+              success: false,
+              code: check.code,
+              error: check.error,
+              quota: check.quota,
+            });
+          }
+          await appendServerAuditLog(req, {
+            institution_id: tenantId,
+            action_type: 'CREATE',
+            module: 'WHATSAPP_NOTIFY',
+            target_id: e164To.slice(-6),
+            details: `হোয়াটসঅ্যাপ স্যান্ডবক্স বার্তা (${e164To}) — ক্রেডিট কাটা হয়নি, অবশিষ্ট কোটা: ${check.quota.whatsapp_remaining}`,
+          });
+          return res.status(200).json({
+            success: true,
+            mode: 'central_sandbox',
+            simulated: true,
+            configured: false,
+            units_used: 0,
+            quota: check.quota,
+            data: { status: 'queued_sandbox', to: e164To },
+          });
+        }
+
+        // Live API: atomically consume 1 credit, then dispatch via Meta Cloud API (auto-refund on failure)
+        const consumption = await consumeInstitutionMessagingQuotaAtomic(tenantId, 'whatsapp', 1);
+        if (consumption.ok === false) {
+          return res.status(consumption.status).json({
+            success: false,
+            code: consumption.code,
+            error: consumption.error,
+            quota: consumption.quota,
+          });
+        }
+        quotaConsumed = true;
+
+        const live = await dispatchLiveWhatsAppCloud({
+          apiVersion,
+          phoneNumberId,
+          accessToken: whatsappToken,
+          to: e164To,
+          message,
+          templateName,
+          templateLang,
+          templateParams,
+        });
+
+        if (!live.ok) {
+          const refunded = await refundInstitutionMessagingQuotaAtomic(tenantId, 'whatsapp', 1);
+          quotaConsumed = false;
+          return res.status(live.status === 504 ? 504 : 502).json({
+            success: false,
+            code: live.status === 504 ? 'PROVIDER_TIMEOUT' : 'PROVIDER_FAILED',
+            error: `${live.error || 'হোয়াটসঅ্যাপ ক্লাউড API থেকে বার্তা পাঠানো যায়নি।'} (আপনার ক্রেডিট ফেরত দেওয়া হয়েছে)`,
+            quota: refunded,
+          });
+        }
+
+        quotaConsumed = false;
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'CREATE',
+          module: 'WHATSAPP_NOTIFY',
+          target_id: e164To.slice(-6),
+          details: `হোয়াটসঅ্যাপ বার্তা প্রেরণ সম্পন্ন (${e164To}) — অবশিষ্ট কোটা: ${consumption.quota.whatsapp_remaining}`,
+        });
+
+        res.status(200).json({
+          success: true,
+          mode: 'live_master_api',
+          configured: true,
+          units_used: 1,
+          quota: consumption.quota,
+          data: live.data,
+        });
+      } catch (error: any) {
+        let refundedQuota: any;
+        if (quotaConsumed && tenantId) {
+          refundedQuota = await refundInstitutionMessagingQuotaAtomic(tenantId, 'whatsapp', 1).catch(
+            () => undefined
+          );
+        }
+        console.error('WhatsApp API Error:', error?.message || error);
+        const isTimeout = error?.name === 'AbortError';
+        res.status(isTimeout ? 504 : 502).json({
+          success: false,
+          code: isTimeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_FAILED',
+          error: isTimeout
+            ? 'হোয়াটসঅ্যাপ ক্লাউড API টাইমআউট হয়েছে। আপনার ক্রেডিট ফেরত দেওয়া হয়েছে।'
+            : toSafeClientError(error, 'হোয়াটসঅ্যাপ বার্তা পাঠানো যায়নি। আপনার ক্রেডিট ফেরত দেওয়া হয়েছে।'),
+          ...(refundedQuota ? { quota: refundedQuota } : {}),
+        });
+      }
+    }
+  );
+
+  // WhatsApp Batch Notification Route (up to 100 recipients per request)
+  app.post(
+    '/api/whatsapp/notify-batch',
+    rateLimiter(60000, 15, 'whatsapp_notify_batch'),
+    verifyTenantGuard,
+    requireRoles(WHATSAPP_DISPATCH_ROLES),
+    async (req: AuthRequest, res) => {
+      let tenantId = '';
+      let reservedUnits = 0;
+      try {
+        await ensureMessagingControlHydrated();
+        tenantId = resolveAuthorizedTenantId(req);
+        const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (rawItems.length === 0 || rawItems.length > 100) {
+          return res.status(400).json({
+            success: false,
+            error: 'একবারে ১ থেকে ১০০ জন প্রাপকের তালিকা প্রদান করুন।',
+          });
+        }
+
+        const sanitized = rawItems
+          .map((item: any) => ({
+            to: normalizeWhatsAppE164(item?.to),
+            message: String(item?.message || '').trim(),
+            templateName: item?.template_name ? String(item.template_name).trim() : undefined,
+            templateLang: item?.template_lang ? String(item.template_lang).trim() : undefined,
+            templateParams: Array.isArray(item?.template_params)
+              ? item.template_params.map((p: any) => String(p ?? ''))
+              : undefined,
+          }))
+          .filter((it: any) => it.to && (it.message || it.templateName) && it.message.length <= 2000);
+
+        if (sanitized.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: 'তালিকায় কোনো বৈধ WhatsApp মোবাইল নম্বর ও বার্তা পাওয়া যায়নি।',
+          });
+        }
+
+        const rawMaster = getGlobalMessagingConfigRaw().whatsapp;
+        const whatsappToken = rawMaster.access_token;
+        const phoneNumberId = rawMaster.phone_number_id;
+        const apiVersion = /^v\d+\.\d+$/.test(rawMaster.api_version || '') ? rawMaster.api_version : 'v21.0';
+
+        if (!whatsappToken || !phoneNumberId) {
+          const check = await checkInstitutionMessagingQuotaOnly(tenantId, 'whatsapp', sanitized.length);
+          if (check.ok === false) {
+            return res.status(check.status).json({
+              success: false,
+              code: check.code,
+              error: check.error,
+              quota: check.quota,
+            });
+          }
+          await appendServerAuditLog(req, {
+            institution_id: tenantId,
+            action_type: 'CREATE',
+            module: 'WHATSAPP_BATCH_NOTIFY',
+            target_id: `wa_batch_${sanitized.length}`,
+            details: `বাল্ক WhatsApp স্যান্ডবক্স ব্রডকাস্ট: ${sanitized.length} জন (ক্রেডিট কাটা হয়নি)`,
+          });
+          return res.status(200).json({
+            success: true,
+            mode: 'central_sandbox',
+            simulated: true,
+            sent_count: sanitized.length,
+            failed_count: 0,
+            units_used: 0,
+            quota: check.quota,
+          });
+        }
+
+        const consumption = await consumeInstitutionMessagingQuotaAtomic(tenantId, 'whatsapp', sanitized.length);
+        if (consumption.ok === false) {
+          return res.status(consumption.status).json({
+            success: false,
+            code: consumption.code,
+            error: consumption.error,
+            quota: consumption.quota,
+          });
+        }
+        reservedUnits = sanitized.length;
+        let finalQuota = consumption.quota;
+
+        let sentCount = 0;
+        let failedCount = 0;
+        let firstError = '';
+        const CONCURRENCY = 5;
+        for (let i = 0; i < sanitized.length; i += CONCURRENCY) {
+          const chunk = sanitized.slice(i, i + CONCURRENCY);
+          const results = await Promise.all(
+            chunk.map((it: any) =>
+              dispatchLiveWhatsAppCloud({
+                apiVersion,
+                phoneNumberId,
+                accessToken: whatsappToken,
+                to: it.to,
+                message: it.message,
+                templateName: it.templateName,
+                templateLang: it.templateLang,
+                templateParams: it.templateParams,
+              })
+            )
+          );
+          for (const r of results) {
+            if (r.ok) sentCount++;
+            else {
+              failedCount++;
+              if (!firstError && r.error) firstError = r.error;
+            }
+          }
+        }
+
+        if (failedCount > 0) {
+          finalQuota = await refundInstitutionMessagingQuotaAtomic(tenantId, 'whatsapp', failedCount);
+        }
+        reservedUnits = 0;
+
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'CREATE',
+          module: 'WHATSAPP_BATCH_NOTIFY',
+          target_id: `wa_batch_${sentCount}`,
+          details: `বাল্ক WhatsApp প্রেরণ: সফল ${sentCount}, ব্যর্থ ${failedCount}, অবশিষ্ট ${finalQuota.whatsapp_remaining}`,
+        });
+
+        res.status(200).json({
+          success: sentCount > 0,
+          mode: 'live_master_api',
+          sent_count: sentCount,
+          failed_count: failedCount,
+          units_used: sentCount,
+          quota: finalQuota,
+          ...(firstError && sentCount === 0 ? { error: firstError } : {}),
+        });
+      } catch (error: any) {
+        let refundedQuota: any;
+        if (reservedUnits > 0 && tenantId) {
+          refundedQuota = await refundInstitutionMessagingQuotaAtomic(
+            tenantId,
+            'whatsapp',
+            reservedUnits
+          ).catch(() => undefined);
+        }
+        res.status(502).json({
+          success: false,
+          error: toSafeClientError(error, 'বাল্ক হোয়াটসঅ্যাপ বার্তা পাঠানো যায়নি।'),
+          ...(refundedQuota ? { quota: refundedQuota } : {}),
+        });
+      }
+    }
+  );
 
   // -------------------------------------------------------------
   // Teacher - Guardian Direct Messaging Routes (Protected by verifyTenantGuard)

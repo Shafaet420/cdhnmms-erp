@@ -18,6 +18,7 @@ import {
 } from '../domainService.ts';
 import { ADMIN_INSTITUTION_ROLES } from '../serverHelpers.ts';
 import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
+import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import type { CustomDomainBinding } from '../../types/core.ts';
 
 const DOMAIN_LOCK_KEY = 'domains:governance';
@@ -493,6 +494,16 @@ export function registerDomainsRoutes(app: Express) {
               domain_bindings: bindings,
             });
 
+            await appendServerAuditLog(req, {
+              institution_id: targetInstId,
+              action_type: 'APPROVE',
+              module: 'Domain Governance',
+              target_id: cleanHost,
+              severity: forceApprove ? 'high' : 'medium',
+              compliance_tag: 'CUSTOM_DOMAIN_APPROVED',
+              details: `কাস্টম ডোমেইন অনুমোদিত: ${cleanHost} (প্রতিষ্ঠান: ${targetInst.name_bn || targetInstId}${forceApprove ? ', Force Override' : ''})`,
+            });
+
             return {
               status: 200,
               body: {
@@ -522,6 +533,16 @@ export function registerDomainsRoutes(app: Express) {
               domain: nextPrimaryDomain,
               custom_domains: remainingDomains,
               domain_bindings: bindings,
+            });
+
+            await appendServerAuditLog(req, {
+              institution_id: targetInstId,
+              action_type: 'REJECT',
+              module: 'Domain Governance',
+              target_id: cleanHost,
+              severity: 'medium',
+              compliance_tag: action === 'revoke' ? 'CUSTOM_DOMAIN_REVOKED' : 'CUSTOM_DOMAIN_REJECTED',
+              details: `কাস্টম ডোমেইন ${action === 'revoke' ? 'বাতিল (Revoke)' : 'প্রত্যাখ্যাত'}: ${cleanHost}${reason ? ` (কারণ: ${reason})` : ''}`,
             });
 
             return {
@@ -589,6 +610,16 @@ export function registerDomainsRoutes(app: Express) {
             subdomain: check.slug,
           });
 
+          await appendServerAuditLog(req, {
+            institution_id: targetInstId,
+            action_type: 'UPDATE',
+            module: 'Domain Governance',
+            target_id: check.slug,
+            severity: 'medium',
+            compliance_tag: 'SUBDOMAIN_UPDATED',
+            details: `সাব-ডোমেইন আপডেট: ${targetInst.subdomain || 'N/A'} -> ${check.slug}`,
+          });
+
           return {
             status: 200,
             body: {
@@ -653,6 +684,16 @@ export function registerDomainsRoutes(app: Express) {
             domain: nextPrimaryDomain,
             custom_domains: nextCustomDomains,
             domain_bindings: nextBindings,
+          });
+
+          await appendServerAuditLog(req, {
+            institution_id: targetInstId,
+            action_type: 'DELETE',
+            module: 'Domain Governance',
+            target_id: cleanHost,
+            severity: 'high',
+            compliance_tag: 'CUSTOM_DOMAIN_REMOVED',
+            details: `কাস্টম ডোমেইন মুছে ফেলা হয়েছে: ${cleanHost}`,
           });
 
           return {

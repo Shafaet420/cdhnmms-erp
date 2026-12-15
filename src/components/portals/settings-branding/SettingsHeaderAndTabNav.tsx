@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { Institution } from '../../../types';
 import { useERP } from '../../../context/ERPContext';
-import { isSafeHexColor } from '../../../utils/urlSanitizer';
+import { isSafeClientUrl, isSafeHexColor } from '../../../utils/urlSanitizer';
 import { SettingsTabId } from './settingsBrandingSaveHelpers';
 
 interface SettingsHeaderAndTabNavProps {
@@ -45,7 +45,7 @@ const SETTINGS_TABS = [
   { id: 'principal', label: '৩. অধ্যক্ষ / মুহতামিমের তথ্য', icon: User, desc: 'নাম, ছবি ও বাণী' },
   { id: 'session', label: '৪. সেশন ও শিক্ষাবর্ষ', icon: Calendar, desc: 'সক্রিয় শিক্ষাবর্ষ' },
   { id: 'academic', label: '৫. একাডেমিক সেটিংস', icon: Layers, desc: 'সেমিস্টার ও সাবজেক্ট' },
-  { id: 'theme', label: '৬. থিম কালার ও প্যালেট', icon: Palette, desc: 'ব্র্যান্ডিং কালার' },
+  { id: 'theme', label: '৬. থিম কালার ও আইডি কার্ড', icon: Palette, desc: 'ব্র্যান্ডিং ও আইডি টেম্পলেট' },
   { id: 'gateways', label: '৭. পেমেন্ট ও এসএমএস গেটওয়ে', icon: CreditCard, desc: 'বিকাশ, নগদ ও SMS API' },
   { id: 'preview', label: '৮. লাইভ ব্র্যান্ডিং প্রিভিউ', icon: Eye, desc: 'হেডার ও আইডি কার্ড' },
   { id: 'security', label: '৯. নিরাপত্তা, সেশন ও দুর্যোগ ব্যাকআপ', icon: ShieldCheck, desc: 'অটো-লগআউট, কনকারেন্সি ও HMAC' },
@@ -77,7 +77,10 @@ export const SettingsHeaderAndTabNav: React.FC<SettingsHeaderAndTabNavProps> = (
     setLogoBroken(false);
   }, [logoUrl]);
 
-  const showTopSaveButton = activeTab !== 'domain' || hasUnsavedChanges;
+  const safeLogoUrl = logoUrl && isSafeClientUrl(logoUrl, true) ? logoUrl : '';
+  const showTopSaveButton =
+    (activeTab !== 'domain' && activeTab !== 'security' && activeTab !== 'preview') ||
+    hasUnsavedChanges;
 
   return (
     <>
@@ -88,9 +91,9 @@ export const SettingsHeaderAndTabNav: React.FC<SettingsHeaderAndTabNavProps> = (
             className="w-12 h-12 rounded-2xl flex items-center justify-center text-white shadow-md font-bold shrink-0 transition-colors overflow-hidden"
             style={{ backgroundColor: safePrimary }}
           >
-            {logoUrl && !logoBroken ? (
+            {safeLogoUrl && !logoBroken ? (
               <img
-                src={logoUrl}
+                src={safeLogoUrl}
                 alt="Logo"
                 className="w-full h-full object-cover rounded-2xl"
                 onError={() => setLogoBroken(true)}

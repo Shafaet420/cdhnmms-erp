@@ -58,8 +58,15 @@ export const TeacherPayrollTab: React.FC<TeacherPayrollTabProps> = ({
           {myPayrolls.map((rec) => {
             const isPaid = String(rec.status || '').toLowerCase() === 'paid';
             const basicSalary = Number(rec.basic_salary || 0);
-            const allowances = Number(rec.housing_allowance || 0) + Number(rec.medical_allowance || 0);
+            const allowances =
+              Number(rec.housing_allowance || 0) +
+              Number(rec.medical_allowance || 0) +
+              Number(rec.special_bonus || 0);
             const pfDeduction = Number(rec.provident_fund || 0);
+            const totalDeductions =
+              pfDeduction +
+              Number(rec.attendance_deduction || 0) +
+              Number(rec.advance_deduction || 0);
             const netSalary = Number(rec.net_salary || 0);
 
             return (
@@ -94,15 +101,15 @@ export const TeacherPayrollTab: React.FC<TeacherPayrollTabProps> = ({
                       </span>
                     </div>
                     <div className="bg-slate-50 dark:bg-slate-900/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-700/50">
-                      <span className="text-slate-400 block text-[10px]">বাড়িভাড়া ও চিকিৎসা</span>
+                      <span className="text-slate-400 block text-[10px]">ভাতা ও বোনাস (Allowances)</span>
                       <span className="font-bold text-emerald-600 tabular-nums">
                         +৳{allowances.toLocaleString('bn-BD')}
                       </span>
                     </div>
                     <div className="bg-slate-50 dark:bg-slate-900/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-700/50">
-                      <span className="text-slate-400 block text-[10px]">ভবিষ্য তহবিল কর্তন (PF)</span>
+                      <span className="text-slate-400 block text-[10px]">মোট কর্তন (PF/ছুটি/অগ্রিম)</span>
                       <span className="font-bold text-rose-500 tabular-nums">
-                        -৳{pfDeduction.toLocaleString('bn-BD')}
+                        -৳{totalDeductions.toLocaleString('bn-BD')}
                       </span>
                     </div>
                     <div className="bg-emerald-50 dark:bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800/60">
@@ -148,6 +155,7 @@ export const TeacherPayrollTab: React.FC<TeacherPayrollTabProps> = ({
                             medical_allowance: Number(rec.medical_allowance || 0),
                             special_bonus: Number(rec.special_bonus || 0),
                             attendance_deduction: Number(rec.attendance_deduction || 0),
+                            advance_deduction: Number(rec.advance_deduction || 0),
                             provident_fund: pfDeduction,
                             net_salary: netSalary,
                             payment_method: rec.payment_method,

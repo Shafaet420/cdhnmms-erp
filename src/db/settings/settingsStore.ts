@@ -18,8 +18,37 @@ import {
 } from '../../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from '../tenant.ts';
 import { findInstitutionByIdExact, updateInstitutionDb } from '../institutions.ts';
+import { decryptSecretAtRest, encryptSecretAtRest } from '../../server/secretCipher.ts';
 
 const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'tenant_settings_db.json');
+
+function transformGatewaySecrets(record: TenantSettingsRecord, mode: 'encrypt' | 'decrypt'): TenantSettingsRecord {
+  const fn = mode === 'encrypt' ? encryptSecretAtRest : decryptSecretAtRest;
+  return {
+    ...record,
+    paymentGateways: Array.isArray(record.paymentGateways)
+      ? record.paymentGateways.map((g: any) =>
+          g && typeof g === 'object'
+            ? {
+                ...g,
+                ...(g.app_key ? { app_key: fn(g.app_key) } : {}),
+                ...(g.app_secret ? { app_secret: fn(g.app_secret) } : {}),
+              }
+            : g
+        )
+      : record.paymentGateways,
+    smsGateways: Array.isArray(record.smsGateways)
+      ? record.smsGateways.map((g: any) =>
+          g && typeof g === 'object'
+            ? {
+                ...g,
+                ...(g.api_key ? { api_key: fn(g.api_key) } : {}),
+              }
+            : g
+        )
+      : record.smsGateways,
+  };
+}
 
 export interface TenantSettingsRecord {
   institution_id: string;
@@ -151,11 +180,14 @@ function loadPersistedSettingsSync(): Record<string, TenantSettingsRecord> {
         for (const [k, val] of Object.entries(parsed)) {
           if (val && typeof val === 'object') {
             const base = defaults[k] || buildDefaultSettingsForTenant(k);
-            merged[k] = {
-              ...base,
-              ...(val as any),
-              institution_id: k,
-            };
+            merged[k] = transformGatewaySecrets(
+              {
+                ...base,
+                ...(val as any),
+                institution_id: k,
+              },
+              'decrypt'
+            );
           }
         }
         return merged;
@@ -171,7 +203,11 @@ export const memoryTenantSettings: Record<string, TenantSettingsRecord> = loadPe
 let settingsWriteQueue: Promise<void> = Promise.resolve();
 
 export async function savePersistedSettingsAsync(data: Record<string, TenantSettingsRecord>): Promise<void> {
-  const serialized = JSON.stringify(data, null, 2);
+  const encryptedMap: Record<string, TenantSettingsRecord> = {};
+  for (const [k, rec] of Object.entries(data)) {
+    encryptedMap[k] = transformGatewaySecrets(rec, 'encrypt');
+  }
+  const serialized = JSON.stringify(encryptedMap, null, 2);
   settingsWriteQueue = settingsWriteQueue
     .catch(() => {})
     .then(async () => {
@@ -213,11 +249,14 @@ export async function resolveTenantRecord(tenantId?: string | number): Promise<T
       if (syncedOwner === instId) {
         const current = memoryTenantSettings[instId];
         if (synced.updated_at && (!current.updated_at || synced.updated_at > current.updated_at)) {
-          memoryTenantSettings[instId] = {
-            ...current,
-            ...synced,
-            institution_id: instId,
-          };
+          memoryTenantSettings[instId] = transformGatewaySecrets(
+            {
+              ...current,
+              ...synced,
+              institution_id: instId,
+            },
+            'decrypt'
+          );
         }
       }
     }
@@ -244,30 +283,30 @@ export async function resolveTenantRecord(tenantId?: string | number): Promise<T
 
 export async function syncSettingsToInstitutionMeta(instId: string, record: TenantSettingsRecord): Promise<void> {
   try {
-    // Store lightweight settings & curriculum in institution metaPayload so PostgreSQL also persists it
+    const encryptedRec = transformGatewaySecrets(record, 'encrypt');
     const lightweightSync = {
       institution_id: instId,
-      departments: record.departments,
-      classes: record.classes,
-      subjects: record.subjects,
-      routines: record.routines,
-      paymentGateways: record.paymentGateways,
-      smsGateways: record.smsGateways,
-      securitySettings: record.securitySettings,
-      snapshots: record.snapshots,
-      dailyDiaries: record.dailyDiaries,
-      feeStructures: record.feeStructures,
-      payrollRecords: record.payrollRecords,
-      issuedDocuments: record.issuedDocuments,
-      seatingPlans: record.seatingPlans,
-      examRemarks: record.examRemarks || {},
-      syllabusItems: record.syllabusItems,
-      whatsappBotConfig: record.whatsappBotConfig,
-      customQuestionBank: record.customQuestionBank,
-      savedQuestionPapers: record.savedQuestionPapers,
-      futureModulesOps: record.futureModulesOps,
-      proxyEngineData: record.proxyEngineData,
-      updated_at: record.updated_at,
+      departments: encryptedRec.departments,
+      classes: encryptedRec.classes,
+      subjects: encryptedRec.subjects,
+      routines: encryptedRec.routines,
+      paymentGateways: encryptedRec.paymentGateways,
+      smsGateways: encryptedRec.smsGateways,
+      securitySettings: encryptedRec.securitySettings,
+      snapshots: encryptedRec.snapshots,
+      dailyDiaries: encryptedRec.dailyDiaries,
+      feeStructures: encryptedRec.feeStructures,
+      payrollRecords: encryptedRec.payrollRecords,
+      issuedDocuments: encryptedRec.issuedDocuments,
+      seatingPlans: encryptedRec.seatingPlans,
+      examRemarks: encryptedRec.examRemarks || {},
+      syllabusItems: encryptedRec.syllabusItems,
+      whatsappBotConfig: encryptedRec.whatsappBotConfig,
+      customQuestionBank: encryptedRec.customQuestionBank,
+      savedQuestionPapers: encryptedRec.savedQuestionPapers,
+      futureModulesOps: encryptedRec.futureModulesOps,
+      proxyEngineData: encryptedRec.proxyEngineData,
+      updated_at: encryptedRec.updated_at,
     };
     await updateInstitutionDb(instId, { _tenant_settings_sync: lightweightSync });
   } catch {

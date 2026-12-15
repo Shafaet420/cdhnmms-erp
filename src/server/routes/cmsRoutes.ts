@@ -27,6 +27,7 @@ import { extractTenantId, resolveInstitutionStringId } from '../../db/tenant.ts'
 import { ADMIN_INSTITUTION_ROLES, resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 
 const CMS_DANGEROUS_KEYS = new Set([
   '__proto__',
@@ -191,6 +192,15 @@ export function registerCmsRoutes(app: Express) {
         module: 'CMS_EVENTS',
         target_id: String(eventItem?.id || ''),
         details: `ইভেন্ট তৈরি: ${title}`,
+      });
+      createServerPortalNotification(tenantId, {
+        institution_id: tenantId,
+        target_portal: 'all',
+        title: `নতুন আয়োজন: ${title}`,
+        message: `${title}${body.date ? ` (তারিখ: ${String(body.date)})` : ''}। বিস্তারিত নোটিশ ও ইভেন্ট বোর্ডে দেখুন।`,
+        category: 'notice',
+        type: 'notice',
+        meta: { date: body.date ? String(body.date) : undefined, method: 'Institutional Event', action_view: 'notice_board' },
       });
       res.json({ success: true, data: eventItem });
     } catch (error: any) {

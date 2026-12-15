@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Teacher } from '../../../types';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
+import { ProfilePhotoUploader } from '../../common/ProfilePhotoUploader';
 import { ShieldCheck, User, Clock, Award, MapPin, Eye, EyeOff } from 'lucide-react';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
 import {
@@ -12,11 +13,15 @@ import {
 interface TeacherIdAndProfileTabProps {
   teacher: Teacher;
   mode: 'id_card' | 'profile';
+  onUpdatePhoto?: (nextUrl: string) => void;
+  showToast?: (msg: string, type?: any) => void;
 }
 
 export const TeacherIdAndProfileTab: React.FC<TeacherIdAndProfileTabProps> = ({
   teacher,
   mode,
+  onUpdatePhoto,
+  showToast,
 }) => {
   const [showNid, setShowNid] = useState(false);
 
@@ -59,6 +64,7 @@ export const TeacherIdAndProfileTab: React.FC<TeacherIdAndProfileTabProps> = ({
               designation: teacher.designation,
               department: teacher.department,
               blood_group: teacher.blood_group || 'নির্ধারিত নয়',
+              gender: teacher.gender || 'Male',
               joining_date: teacher.joining_date,
               mobile: teacher.mobile,
               photo_url: safePhotoUrl,
@@ -88,6 +94,16 @@ export const TeacherIdAndProfileTab: React.FC<TeacherIdAndProfileTabProps> = ({
         </div>
         <h3 className="font-bold text-lg text-slate-800 dark:text-slate-200">ব্যক্তিগত ও পেশাগত তথ্য</h3>
       </div>
+
+      {onUpdatePhoto && (
+        <ProfilePhotoUploader
+          photoUrl={teacher.photo_url || ''}
+          gender={teacher.gender}
+          name={teacher.name_bn}
+          onChange={onUpdatePhoto}
+          showToast={showToast || (() => {})}
+        />
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="space-y-4">

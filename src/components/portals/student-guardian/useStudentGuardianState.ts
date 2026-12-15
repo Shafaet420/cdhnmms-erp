@@ -70,7 +70,7 @@ export const useStudentGuardianState = () => {
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
   const [gatewayModalInvoice, setGatewayModalInvoice] = useState<any>(null);
   const [selectedGatewayProvider, setSelectedGatewayProvider] = useState<string>('bKash');
-  const [gatewayMobile, setGatewayMobile] = useState(institution?.phone || '');
+  const [gatewayMobile, setGatewayMobile] = useState('');
   const [gatewayPin, setGatewayPin] = useState('');
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
 
@@ -134,10 +134,6 @@ export const useStudentGuardianState = () => {
   );
 
   useEffect(() => {
-    setGatewayMobile(studentInstitution?.phone || '');
-  }, [studentInstitution?.phone]);
-
-  useEffect(() => {
     if (tenantExams.length > 0 && !tenantExams.some((e) => e.id === selectedExamId)) {
       setSelectedExamId(tenantExams[0].id);
     }
@@ -154,7 +150,7 @@ export const useStudentGuardianState = () => {
   const classObj = student
     ? tenantClasses.find((c) => c.id === student.class_id)
     : undefined;
-  const className = classObj?.name_bn || classObj?.name || tenantClasses[0]?.name_bn || 'প্রযোজ্য শ্রেণি';
+  const className = classObj?.name_bn || classObj?.name || 'প্রযোজ্য শ্রেণি';
 
   const fatherName =
     student?.father_name ||
@@ -207,7 +203,12 @@ export const useStudentGuardianState = () => {
   );
 
   const paidInvoices = useMemo(
-    () => studentInvoices.filter((i) => i.status === 'Paid'),
+    () =>
+      studentInvoices.filter((i) => {
+        const st = String(i.status || '');
+        if (st === 'Paid' || st === 'Refunded' || st === 'Cancelled') return true;
+        return st === 'Partial' && Number(i.paid_amount || 0) > 0;
+      }),
     [studentInvoices]
   );
 
@@ -266,10 +267,17 @@ export const useStudentGuardianState = () => {
       showToast('এই ইনভয়েসে কোনো বকেয়া অবশিষ্ট নেই।', 'info');
       return;
     }
+    if (
+      inv.verification_status === 'Pending Verification' ||
+      inv.verification_status === 'Pending_Verification'
+    ) {
+      showToast('এই ইনভয়েসের অনলাইন পেমেন্ট ইতিমধ্যে হিসাব বিভাগের যাচাইয়ের অপেক্ষায় রয়েছে।', 'info');
+      return;
+    }
     setGatewayModalInvoice(inv);
     const rawMobile = (student?.guardian_mobile || student?.mobile || guardian?.mobile || '').trim();
     const cleanPhone = rawMobile !== '--' ? rawMobile : '';
-    setGatewayMobile(cleanPhone || studentInstitution?.phone || '');
+    setGatewayMobile(cleanPhone);
     setGatewayPin('');
   };
 
@@ -316,8 +324,8 @@ export const useStudentGuardianState = () => {
             `মুবারকবাদ! ${studentInstitution?.name_bn || 'প্রতিষ্ঠান'}-এ ${selectedGatewayProvider} মাধ্যমে ৳${payableAmount} ফি পরিশোধ সফল হয়েছে।`,
             'success'
           );
+          setSelectedInvoice(result.invoice);
         }
-        setSelectedInvoice(result.invoice);
       }
     } finally {
       setIsProcessingPayment(false);

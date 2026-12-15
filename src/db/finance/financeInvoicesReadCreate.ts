@@ -56,11 +56,11 @@ export async function createInvoice(data: any) {
   const totalAmount = !isNaN(rawTotal) && isFinite(rawTotal) ? Math.max(0, Math.min(100_000_000, rawTotal)) : 0;
   const rawWaiver = Number(data.waiver_discount ?? data.waiverDiscount ?? 0);
   const waiverDiscount = !isNaN(rawWaiver) && isFinite(rawWaiver) ? Math.max(0, Math.min(totalAmount, rawWaiver)) : 0;
+  const netPayable = Math.max(0, totalAmount - waiverDiscount);
   const rawPaid = Number(data.paid_amount ?? data.paidAmount);
-  const paidAmount = !isNaN(rawPaid) && isFinite(rawPaid) ? Math.max(0, Math.min(totalAmount, rawPaid)) : 0;
+  const paidAmount = !isNaN(rawPaid) && isFinite(rawPaid) ? Math.max(0, Math.min(netPayable, rawPaid)) : 0;
   const requestedStatus = typeof data.status === 'string' ? data.status.trim() : '';
   const isTerminalStatus = requestedStatus === 'Cancelled' || requestedStatus === 'Refunded' || requestedStatus === 'Void';
-  const netPayable = Math.max(0, totalAmount - waiverDiscount);
   const dueAmount = isTerminalStatus ? 0 : Math.max(0, netPayable - paidAmount);
   const status = isTerminalStatus
     ? requestedStatus
@@ -88,23 +88,32 @@ export async function createInvoice(data: any) {
     issue_date: data.issue_date || data.issueDate || new Date().toISOString().split('T')[0],
   };
 
-  // Upsert in memory store if same id/invoice_no exists for this tenant
+  const TERMINAL_STATUSES = new Set(['Cancelled', 'Refunded', 'Void']);
+
+  // Guard against overwriting any existing invoice (immutable or active) in memory
   const existingIdx = financeInvoicesMemory.items.findIndex(
     i => (i.id === newInv.id || i.invoice_no === invoiceNo) && (i.institution_id || 'inst-001') === instStringId
   );
   if (existingIdx >= 0) {
-    financeInvoicesMemory.items[existingIdx] = { ...financeInvoicesMemory.items[existingIdx], ...newInv };
-  } else {
-    financeInvoicesMemory.items.unshift(newInv);
+    const isTerminal = TERMINAL_STATUSES.has(String(financeInvoicesMemory.items[existingIdx]?.status || ''));
+    const err: any = new Error(
+      isTerminal
+        ? 'বাতিল বা রিফান্ডকৃত ইনভয়েস আর পরিবর্তন বা ওভাররাইট করা যাবে না।'
+        : 'একই রশিদ নম্বর বা আইডি দিয়ে ইতিমধ্যে একটি ইনভয়েস বিদ্যমান রয়েছে।'
+    );
+    err.code = isTerminal ? 'IMMUTABLE_INVOICE' : 'DUPLICATE_INVOICE';
+    err.statusCode = 409;
+    throw err;
   }
-  await persistInvoicesMemoryAsync();
 
   if (!isSqlAvailable()) {
+    financeInvoicesMemory.items.unshift(newInv);
+    await persistInvoicesMemoryAsync();
     return newInv;
   }
 
   try {
-    return await withDbRetry(async () => {
+    const sqlSaved = await withDbRetry(async () => {
       let studentDbId: number | null = null;
       const rawSid = data.student_id ?? data.studentId;
       if (rawSid !== undefined && rawSid !== null && rawSid !== '') {
@@ -143,7 +152,7 @@ export async function createInvoice(data: any) {
 
       // Check if invoice already exists for this tenant in SQL
       const existingSql = await db
-        .select({ id: feeInvoices.id })
+        .select({ id: feeInvoices.id, status: feeInvoices.status })
         .from(feeInvoices)
         .where(
           and(
@@ -156,21 +165,15 @@ export async function createInvoice(data: any) {
         );
 
       if (existingSql.length > 0) {
-        const updated = await db
-          .update(feeInvoices)
-          .set({
-            totalAmount,
-            paidAmount,
-            dueAmount,
-            status,
-            metaPayload: newInv,
-          })
-          .where(eq(feeInvoices.id, existingSql[0].id))
-          .returning();
-        return {
-          ...newInv,
-          db_id: updated[0]?.id,
-        };
+        const isTerminal = TERMINAL_STATUSES.has(String(existingSql[0]?.status || ''));
+        const err: any = new Error(
+          isTerminal
+            ? 'বাতিল বা রিফান্ডকৃত ইনভয়েস আর পরিবর্তন বা ওভাররাইট করা যাবে না।'
+            : 'একই রশিদ নম্বর বা আইডি দিয়ে ইতিমধ্যে একটি ইনভয়েস বিদ্যমান রয়েছে।'
+        );
+        err.code = isTerminal ? 'IMMUTABLE_INVOICE' : 'DUPLICATE_INVOICE';
+        err.statusCode = 409;
+        throw err;
       }
 
       const result = await db.insert(feeInvoices)
@@ -190,7 +193,11 @@ export async function createInvoice(data: any) {
         db_id: result[0]?.id,
       };
     });
-  } catch {
-    return newInv;
+
+    financeInvoicesMemory.items.unshift(sqlSaved);
+    await persistInvoicesMemoryAsync();
+    return sqlSaved;
+  } catch (err) {
+    throw err;
   }
 }

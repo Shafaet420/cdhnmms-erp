@@ -39,7 +39,7 @@ export const AccountingBalanceSheetTab: React.FC<AccountingBalanceSheetTabProps>
     .reduce((acc: { [key: string]: { amount: number; count: number } }, t) => {
       const h = t.category_head || t.head || t.description || 'সাধারণ আয়';
       if (!acc[h]) acc[h] = { amount: 0, count: 0 };
-      acc[h].amount += t.amount;
+      acc[h].amount += Number(t.amount) || 0;
       acc[h].count += 1;
       return acc;
     }, {});
@@ -49,7 +49,7 @@ export const AccountingBalanceSheetTab: React.FC<AccountingBalanceSheetTabProps>
     .reduce((acc: { [key: string]: { amount: number; count: number } }, t) => {
       const h = t.category_head || t.head || t.description || 'সাধারণ ব্যয়';
       if (!acc[h]) acc[h] = { amount: 0, count: 0 };
-      acc[h].amount += t.amount;
+      acc[h].amount += Number(t.amount) || 0;
       acc[h].count += 1;
       return acc;
     }, {});

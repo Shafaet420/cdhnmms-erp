@@ -648,8 +648,21 @@ export function validateAndNormalizeEmployeeInput(
     cleaned.nid = '';
   }
 
-  if (cleaned.photo_url !== undefined && !isSafeMediaUrl(cleaned.photo_url, true)) {
-    return { ok: false, error: 'অবৈধ ছবির লিংক (Photo URL) প্রদান করা হয়েছে।' };
+  if (cleaned.photo_url !== undefined) {
+    const trimmedPhoto = typeof cleaned.photo_url === 'string' ? cleaned.photo_url.trim() : '';
+    if (typeof cleaned.photo_url !== 'string' || !isSafeMediaUrl(trimmedPhoto, true)) {
+      return { ok: false, error: 'অবৈধ ছবির লিংক (Photo URL) প্রদান করা হয়েছে।' };
+    }
+    cleaned.photo_url = trimmedPhoto;
+  }
+
+  if (cleaned.gender !== undefined) {
+    const g = String(cleaned.gender || '').trim().toLowerCase();
+    cleaned.gender = g === 'female' ? 'Female' : 'Male';
+  }
+
+  if (cleaned.blood_group !== undefined) {
+    cleaned.blood_group = String(cleaned.blood_group || '').trim().slice(0, 16);
   }
 
   if (cleaned.salary_amount !== undefined) {

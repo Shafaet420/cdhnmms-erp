@@ -23,6 +23,7 @@ import {
   resolveAuthorizedTenantId,
   sanitizeEmployeePayrollFields,
   sanitizeEmployeeForLearnerView,
+  isSafeMediaUrl,
 } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { validateAndNormalizeEmployeeInput } from '../studentAdmissionValidators.ts';
@@ -48,6 +49,46 @@ function canEditEmployeeRoles(req: AuthRequest): boolean {
     ? [req.user.role]
     : [];
   return roles.some((r) => INSTITUTION_ADMIN_ROLES.includes(String(r)));
+}
+
+function hasStaffManagementRole(req: AuthRequest): boolean {
+  if (req.user?.is_super_admin) return true;
+  const roles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
+    ? (req.user as any).roles
+    : req.user?.role
+    ? [req.user.role]
+    : [];
+  return roles.some((r) => STAFF_MANAGEMENT_ROLES.includes(String(r)));
+}
+
+function isCallerSelfEmployeeRecord(req: AuthRequest, record: any): boolean {
+  const callerEmail = req.user && 'email' in req.user ? req.user.email : undefined;
+  const callerIds = new Set(
+    [req.user?.uid, callerEmail]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase())
+  );
+  if (callerIds.size === 0 || !record) return false;
+  const meta = record.metaPayload || {};
+  const recordIds = [
+    record.id,
+    record.teacher_id,
+    record.teacherId,
+    record.employee_id,
+    record.staff_id,
+    record.staffId,
+    record.mobile,
+    record.email,
+    meta.id,
+    meta.teacher_id,
+    meta.employee_id,
+    meta.staff_id,
+    meta.mobile,
+    meta.email,
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
+  return recordIds.some((id) => callerIds.has(id));
 }
 
 export function registerStaffAndTeachersRoutes(app: Express) {
@@ -116,7 +157,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
     }
   });
 
-  app.put('/api/teachers/:id', verifyTenantGuard, requireRoles(STAFF_MANAGEMENT_ROLES), async (req: AuthRequest, res) => {
+  app.put('/api/teachers/:id', verifyTenantGuard, async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const targetId = String(req.params.id || '').trim();
@@ -134,6 +175,41 @@ export function registerStaffAndTeachersRoutes(app: Express) {
           success: false,
           error: 'সংশ্লিষ্ট শিক্ষক খুঁজে পাওয়া যায়নি।',
         });
+      }
+
+      if (!hasStaffManagementRole(req)) {
+        if (!isCallerSelfEmployeeRecord(req, existing)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: শিক্ষকের প্রোফাইল পরিবর্তনের অনুমতি আপনার নেই।',
+          });
+        }
+        const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+        const bodyKeys = rawBody ? Object.keys(rawBody) : [];
+        if (!rawBody || bodyKeys.length === 0 || !bodyKeys.every((k) => k === 'photo_url')) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: শিক্ষক নিজে শুধুমাত্র প্রোফাইল ছবি পরিবর্তন করতে পারবেন।',
+          });
+        }
+        const nextPhotoUrl = typeof rawBody.photo_url === 'string' ? rawBody.photo_url.trim() : '';
+        if (typeof rawBody.photo_url !== 'string' || !isSafeMediaUrl(nextPhotoUrl, true)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ প্রোফাইল ছবির লিংক বা ফরম্যাট প্রদান করা হয়েছে।',
+          });
+        }
+        const t = await updateTeacher(targetId, { photo_url: nextPhotoUrl }, tenantId);
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'UPDATE',
+          module: 'TeacherManagement',
+          target_id: String(existing.teacherId || existing.metaPayload?.teacher_id || targetId),
+          details: `শিক্ষক নিজে প্রোফাইল ছবি হালনাগাদ করেছেন: ${existing.metaPayload?.name_bn || targetId}।`,
+          severity: 'info',
+          compliance_tag: 'TEACHER_PHOTO_UPDATED',
+        });
+        return res.json({ success: true, data: t });
       }
 
       const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);
@@ -290,7 +366,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
     }
   });
 
-  app.put('/api/staff/:id', verifyTenantGuard, requireRoles(STAFF_MANAGEMENT_ROLES), async (req: AuthRequest, res) => {
+  app.put('/api/staff/:id', verifyTenantGuard, async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const targetId = String(req.params.id || '').trim();
@@ -308,6 +384,41 @@ export function registerStaffAndTeachersRoutes(app: Express) {
           success: false,
           error: 'সংশ্লিষ্ট কর্মকর্তা বা স্টাফ খুঁজে পাওয়া যায়নি।',
         });
+      }
+
+      if (!hasStaffManagementRole(req)) {
+        if (!isCallerSelfEmployeeRecord(req, existing)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: স্টাফ প্রোফাইল পরিবর্তনের অনুমতি আপনার নেই।',
+          });
+        }
+        const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+        const bodyKeys = rawBody ? Object.keys(rawBody) : [];
+        if (!rawBody || bodyKeys.length === 0 || !bodyKeys.every((k) => k === 'photo_url')) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: কর্মকর্তা/স্টাফ নিজে শুধুমাত্র প্রোফাইল ছবি পরিবর্তন করতে পারবেন।',
+          });
+        }
+        const nextPhotoUrl = typeof rawBody.photo_url === 'string' ? rawBody.photo_url.trim() : '';
+        if (typeof rawBody.photo_url !== 'string' || !isSafeMediaUrl(nextPhotoUrl, true)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ প্রোফাইল ছবির লিংক বা ফরম্যাট প্রদান করা হয়েছে।',
+          });
+        }
+        const s = await updateStaff(targetId, { photo_url: nextPhotoUrl }, tenantId);
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'UPDATE',
+          module: 'StaffManagement',
+          target_id: String(existing.staffId || existing.metaPayload?.employee_id || targetId),
+          details: `স্টাফ নিজে প্রোফাইল ছবি হালনাগাদ করেছেন: ${existing.metaPayload?.name_bn || targetId}।`,
+          severity: 'info',
+          compliance_tag: 'STAFF_PHOTO_UPDATED',
+        });
+        return res.json({ success: true, data: s });
       }
 
       const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);

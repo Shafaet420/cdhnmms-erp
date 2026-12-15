@@ -113,11 +113,16 @@ export interface AcademicExamPromotionModuleType {
   seatingPlans: ExamSeatingPlan[];
   examRemarks: Record<string, string>;
   getExamRemark: (examId: string, studentId: string, altStudentId?: string) => string;
-  saveExamRemark: (examId: string, studentId: string, remark: string, altStudentId?: string) => void;
+  saveExamRemark: (
+    examId: string,
+    studentId: string,
+    remark: string,
+    altStudentId?: string
+  ) => Promise<boolean> | void;
   saveExamRemarksBatch: (
     examId: string,
     entries: Array<{ studentId: string; altStudentId?: string; remark: string }>
-  ) => void;
+  ) => Promise<boolean> | void;
   saveMarks: (
     data: any,
     options?: { silentToast?: boolean }
@@ -129,7 +134,7 @@ export interface AcademicExamPromotionModuleType {
   lockExamResults: (id: string) => Promise<boolean> | void;
   unlockExamResults: (id: string, unlockReason?: string) => Promise<boolean> | void;
   approveAndPublishResults: (id: string) => Promise<boolean> | void;
-  updateMarksheetRecord: (record: any) => void;
+  updateMarksheetRecord: (record: any) => Promise<boolean> | void;
   generateSeatingPlan: (
     examId: string,
     rooms: Array<{ room_no: string; benches: number; per_bench: number; teacher_id?: string; teacher_name?: string }>,

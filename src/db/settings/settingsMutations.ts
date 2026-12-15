@@ -91,12 +91,13 @@ function isMaskedSecretPlaceholder(value: unknown): boolean {
   return /^[•*●]+$/.test(trimmed) || trimmed.includes('••••') || /^\*{4,}/.test(trimmed);
 }
 
-function resolveUpdatedSecret(incoming: unknown, existing: unknown): string {
+function resolveUpdatedSecret(incoming: unknown, existing: unknown, explicitClear = false): string {
+  if (explicitClear) return '';
   if (incoming === undefined || incoming === null) {
     return typeof existing === 'string' ? existing : '';
   }
   const str = String(incoming).trim();
-  if (isMaskedSecretPlaceholder(str)) {
+  if (!str || isMaskedSecretPlaceholder(str)) {
     return typeof existing === 'string' ? existing : '';
   }
   return str;
@@ -123,27 +124,38 @@ export async function updateTenantGatewaysDb(
         paymentGateways: Array.isArray(payload.paymentGateways)
           ? payload.paymentGateways.map((g) => {
               const prevGw = existingGwMap.get(g.provider) || {};
-              return {
+              const nextGw: Record<string, any> = {
                 ...prevGw,
                 ...g,
-                app_key: resolveUpdatedSecret(g.app_key, prevGw.app_key),
-                app_secret: resolveUpdatedSecret(g.app_secret, prevGw.app_secret),
+                app_key: resolveUpdatedSecret(g.app_key, prevGw.app_key, Boolean(g.clear_app_key)),
+                app_secret: resolveUpdatedSecret(g.app_secret, prevGw.app_secret, Boolean(g.clear_app_secret)),
                 webhook_url: g.webhook_url !== undefined ? String(g.webhook_url).trim() : prevGw.webhook_url,
                 institution_id: instId,
               };
+              delete nextGw.clear_app_key;
+              delete nextGw.clear_app_secret;
+              delete nextGw.has_app_key;
+              delete nextGw.app_key_masked;
+              delete nextGw.has_app_secret;
+              delete nextGw.app_secret_masked;
+              return nextGw;
             })
           : current.paymentGateways,
         smsGateways: Array.isArray(payload.smsGateways)
           ? payload.smsGateways.map((g) => {
               const prevSms = existingSmsMap.get(g.provider) || {};
-              return {
+              const nextSms = {
                 ...prevSms,
                 ...g,
-                api_key: resolveUpdatedSecret(g.api_key, prevSms.api_key),
+                api_key: resolveUpdatedSecret(g.api_key, prevSms.api_key, Boolean(g.clear_api_key)),
                 sender_id: g.sender_id !== undefined ? String(g.sender_id).trim() : prevSms.sender_id,
                 api_endpoint: g.api_endpoint !== undefined ? String(g.api_endpoint).trim() : prevSms.api_endpoint,
                 institution_id: instId,
               };
+              delete nextSms.clear_api_key;
+              delete nextSms.has_api_key;
+              delete nextSms.api_key_masked;
+              return nextSms;
             })
           : current.smsGateways,
       },
@@ -176,6 +188,15 @@ export async function updateTenantSecuritySettingsDb(
         ? Math.min(120, Math.max(5, Math.round(Number(rawTimeout))))
         : current.securitySettings?.inactivity_timeout_minutes ?? 15;
 
+    const nextAllowedIps = Array.isArray(securityPayload?.allowed_ips)
+      ? securityPayload.allowed_ips
+          .map((ip: unknown) => String(ip || '').trim())
+          .filter(Boolean)
+          .slice(0, 50)
+      : Array.isArray(current.securitySettings?.allowed_ips)
+      ? current.securitySettings.allowed_ips
+      : [];
+
     return {
       next: {
         securitySettings: {
@@ -189,6 +210,23 @@ export async function updateTenantSecuritySettingsDb(
             typeof securityPayload?.enable_concurrent_session_block === 'boolean'
               ? securityPayload.enable_concurrent_session_block
               : current.securitySettings?.enable_concurrent_session_block ?? true,
+          maintenance_mode:
+            typeof securityPayload?.maintenance_mode === 'boolean'
+              ? securityPayload.maintenance_mode
+              : current.securitySettings?.maintenance_mode ?? false,
+          maintenance_message:
+            typeof securityPayload?.maintenance_message === 'string'
+              ? securityPayload.maintenance_message.trim().slice(0, 300)
+              : current.securitySettings?.maintenance_message ?? '',
+          require_2fa:
+            typeof securityPayload?.require_2fa === 'boolean'
+              ? securityPayload.require_2fa
+              : current.securitySettings?.require_2fa ?? false,
+          strict_ip_whitelist:
+            typeof securityPayload?.strict_ip_whitelist === 'boolean'
+              ? securityPayload.strict_ip_whitelist
+              : current.securitySettings?.strict_ip_whitelist ?? false,
+          allowed_ips: nextAllowedIps,
           last_snapshot_at:
             typeof securityPayload?.last_snapshot_at === 'string' && securityPayload.last_snapshot_at.trim()
               ? securityPayload.last_snapshot_at.trim().slice(0, 64)

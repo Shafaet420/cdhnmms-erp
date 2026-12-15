@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Check, Tag, X } from 'lucide-react';
 import { FeeStructure } from '../../../types';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 
 interface FeeConfigModalsProps {
   currentInstId: string;
@@ -50,6 +51,11 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
   const [scholarshipPercent, setScholarshipPercent] = useState<number>(0);
   const [scholarshipRemarks, setScholarshipRemarks] = useState<string>('');
 
+  const filteredClassesForDept = useMemo(() => {
+    if (feeFormDept === 'all') return classes;
+    return classes.filter((c) => (c?.department || c?.department_id) === feeFormDept);
+  }, [classes, feeFormDept]);
+
   useEffect(() => {
     if (isFeeModalOpen) {
       if (editingFeeStructure) {
@@ -94,12 +100,19 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
       return;
     }
 
+    const effectiveClassId =
+      feeFormDept !== 'all' &&
+      feeFormClass !== 'all' &&
+      !classes.some((c) => c.id === feeFormClass && (c?.department || c?.department_id) === feeFormDept)
+        ? 'all'
+        : feeFormClass;
+
     const isDuplicate = existingFeeStructures.some(
       (f) =>
         f.id !== editingFeeStructure?.id &&
         (f.fee_name_bn || '').trim().toLowerCase() === trimmedName.toLowerCase() &&
         (f.department_id || 'all') === feeFormDept &&
-        (f.class_id || 'all') === feeFormClass
+        (f.class_id || 'all') === effectiveClassId
     );
     if (isDuplicate) {
       showToast('একই বিভাগ ও শ্রেণির জন্য এই নামের ফি খাত ইতিমধ্যেই রয়েছে।', 'warning');
@@ -113,7 +126,7 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
         fee_type: feeFormType,
         frequency: feeFormFrequency,
         department_id: feeFormDept,
-        class_id: feeFormClass,
+        class_id: effectiveClassId,
         description: feeFormDescription.trim(),
       });
     } else {
@@ -124,7 +137,7 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
         fee_type: feeFormType,
         frequency: feeFormFrequency,
         department_id: feeFormDept,
-        class_id: feeFormClass,
+        class_id: effectiveClassId,
         description: feeFormDescription.trim(),
         is_active: true,
       });
@@ -221,6 +234,9 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
                     <option value="Monthly Tuition">মাসিক বেতন (Monthly Tuition)</option>
                     <option value="Exam Fee">পরীক্ষা ফি (Exam Fee)</option>
                     <option value="Admission">ভর্তি ও সেশন চার্জ (Admission)</option>
+                    <option value="Hostel">বোর্ডিং / হোস্টেল ফি (Hostel)</option>
+                    <option value="Transport">যাতায়াত / পরিবহন ফি (Transport)</option>
+                    <option value="Library">লাইব্রেরি ও কিতাব ফি (Library)</option>
                     <option value="Development">উন্নয়ন তহবিল (Development)</option>
                     <option value="Id Card">স্মার্ট আইডি কার্ড (Id Card)</option>
                     <option value="Special">বিশেষ ফি (Special)</option>
@@ -250,7 +266,16 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
                   <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">প্রযোজ্য বিভাগ</label>
                   <select
                     value={feeFormDept}
-                    onChange={(e) => setFeeFormDept(e.target.value)}
+                    onChange={(e) => {
+                      const nextDept = e.target.value;
+                      setFeeFormDept(nextDept);
+                      if (nextDept !== 'all' && feeFormClass !== 'all') {
+                        const stillValid = classes.some(
+                          (c) => c.id === feeFormClass && (c?.department || c?.department_id) === nextDept
+                        );
+                        if (!stillValid) setFeeFormClass('all');
+                      }
+                    }}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
                   >
                     <option value="all">সকল বিভাগ (সার্বজনীন)</option>
@@ -270,8 +295,10 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
                   onChange={(e) => setFeeFormClass(e.target.value)}
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
                 >
-                  <option value="all">সকল শ্রেণি (All Classes)</option>
-                  {classes.map((c) => (
+                  <option value="all">
+                    {feeFormDept === 'all' ? 'সকল শ্রেণি (All Classes)' : 'এই বিভাগের সকল শ্রেণি'}
+                  </option>
+                  {filteredClassesForDept.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name_bn}
                     </option>
@@ -332,17 +359,12 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
 
             <form onSubmit={handleSaveScholarship} className="p-5 space-y-3.5 text-xs">
               <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-900/40 flex items-center gap-3">
-                {scholarshipStudent.photo_url ? (
-                  <img
-                    src={scholarshipStudent.photo_url}
-                    alt={scholarshipStudent.name_bn}
-                    className="w-10 h-10 rounded-lg object-cover border"
-                  />
-                ) : (
-                  <div className="w-10 h-10 rounded-lg bg-amber-200 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-bold flex items-center justify-center border border-amber-300 shrink-0">
-                    {(scholarshipStudent.name_bn || 'শ').charAt(0)}
-                  </div>
-                )}
+                <EmployeeAvatar
+                  photoUrl={scholarshipStudent.photo_url}
+                  gender={scholarshipStudent.gender}
+                  name={scholarshipStudent.name_bn}
+                  className="w-10 h-10 rounded-lg border-amber-300"
+                />
                 <div>
                   <h4 className="font-bold text-slate-900 dark:text-white text-sm">{scholarshipStudent.name_bn}</h4>
                   <p className="text-[11px] text-slate-500 font-mono">
@@ -413,7 +435,8 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
                   <input
                     type="number"
                     required
-                    min={0}
+                    min={1}
+                    max={500000}
                     value={scholarshipAmount}
                     onChange={(e) => setScholarshipAmount(Number(e.target.value))}
                     placeholder="যেমন: ৩০০ বা ৫০০"

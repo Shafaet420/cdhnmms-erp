@@ -1,5 +1,5 @@
-import React from 'react';
-import { Receipt, Download, FileText, Search, RotateCcw } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Receipt, Download, FileText, Search, RotateCcw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { AccountingTransaction } from '../../../types';
 
 interface AccountingVouchersTableProps {
@@ -18,6 +18,7 @@ interface AccountingVouchersTableProps {
   onExportPDF: () => void;
   onSelectVoucher: (v: AccountingTransaction) => void;
   onDeleteVoucher?: (v: AccountingTransaction) => void;
+  reversedVoucherNos?: Set<string>;
 }
 
 export const AccountingVouchersTable: React.FC<AccountingVouchersTableProps> = ({
@@ -36,7 +37,22 @@ export const AccountingVouchersTable: React.FC<AccountingVouchersTableProps> = (
   onExportPDF,
   onSelectVoucher,
   onDeleteVoucher,
+  reversedVoucherNos,
 }) => {
+  const PAGE_SIZE = 25;
+  const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterType, dateFilter, customStartDate, customEndDate, filteredTransactions.length]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedTransactions = filteredTransactions.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE
+  );
+
   return (
     <div className="xl:col-span-2 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs overflow-hidden flex flex-col">
       <div className="p-4 border-b border-slate-200 dark:border-slate-700 flex flex-col gap-3 bg-slate-50 dark:bg-slate-900">
@@ -141,9 +157,10 @@ export const AccountingVouchersTable: React.FC<AccountingVouchersTableProps> = (
                 </td>
               </tr>
             ) : (
-              filteredTransactions.map((v) => {
+              paginatedTransactions.map((v) => {
                 const displayNo = v.voucher_no || v.id;
                 const displayHead = v.category_head || v.head || v.description || 'সাধারণ লেনদেন';
+                const safeAmount = Number(v.amount ?? 0);
                 return (
                   <tr key={v.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                     <td className="p-3 font-mono font-bold text-indigo-600 dark:text-indigo-400">{displayNo}</td>
@@ -170,7 +187,7 @@ export const AccountingVouchersTable: React.FC<AccountingVouchersTableProps> = (
                         v.type === 'Income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {v.type === 'Income' ? '+' : '-'} ৳{v.amount.toLocaleString()}
+                      {v.type === 'Income' ? '+' : '-'} ৳{(Number.isFinite(safeAmount) ? safeAmount : 0).toLocaleString()}
                     </td>
                     <td className="p-3 text-center">
                       <div className="flex items-center justify-center gap-1.5">
@@ -181,15 +198,42 @@ export const AccountingVouchersTable: React.FC<AccountingVouchersTableProps> = (
                         >
                           <FileText className="w-4 h-4" />
                         </button>
-                        {onDeleteVoucher && (
-                          <button
-                            onClick={() => onDeleteVoucher(v)}
-                            className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950 transition-colors cursor-pointer"
-                            title="বিপরীত (Contra) ভাউচার তৈরি করুন"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
-                        )}
+                        {(() => {
+                          const isContraOrRefunded =
+                            Boolean((v as any).reversed_voucher_no) ||
+                            v.status === 'Refunded' ||
+                            /contra|রিভার্সাল/i.test(String(v.category_head || v.head || ''));
+                          const isAlreadyReversed = Boolean(v.voucher_no && reversedVoucherNos?.has(v.voucher_no));
+                          if (isContraOrRefunded) {
+                            return (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 text-[10px] font-bold"
+                                title="এটি একটি রিভার্সাল / রিফান্ড ভাউচার"
+                              >
+                                Contra
+                              </span>
+                            );
+                          }
+                          if (isAlreadyReversed) {
+                            return (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-bold"
+                                title="এই ভাউচারটি ইতিমধ্যেই রিভার্স করা হয়েছে"
+                              >
+                                রিভার্সকৃত
+                              </span>
+                            );
+                          }
+                          return onDeleteVoucher ? (
+                            <button
+                              onClick={() => onDeleteVoucher(v)}
+                              className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950 transition-colors cursor-pointer"
+                              title="বিপরীত (Contra) ভাউচার তৈরি করুন"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </button>
+                          ) : null;
+                        })()}
                       </div>
                     </td>
                   </tr>
@@ -199,6 +243,32 @@ export const AccountingVouchersTable: React.FC<AccountingVouchersTableProps> = (
           </tbody>
         </table>
       </div>
+
+      {totalPages > 1 && (
+        <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center justify-between text-xs">
+          <span className="text-slate-500 dark:text-slate-400">
+            পৃষ্ঠা {safePage} / {totalPages} (মোট {filteredTransactions.length} টি ভাউচার)
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={safePage <= 1}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold disabled:opacity-40 cursor-pointer flex items-center gap-1"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> পূর্ববর্তী
+            </button>
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              disabled={safePage >= totalPages}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold disabled:opacity-40 cursor-pointer flex items-center gap-1"
+            >
+              পরবর্তী <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

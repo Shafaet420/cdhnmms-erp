@@ -5,13 +5,10 @@ import { printElement } from '../../utils/printUtils';
 import {
   Printer,
   X,
-  Download,
   ShieldCheck,
   Building2,
-  Phone,
-  MapPin,
-  Sparkles,
   QrCode,
+  AlertTriangle,
 } from 'lucide-react';
 
 export interface BanglaQRStandeeModalProps {
@@ -48,18 +45,24 @@ export const BanglaQRStandeeModal: React.FC<BanglaQRStandeeModalProps> = ({
   const targetInst = institutions.find((i) => i.id === selectedInstId) || institution;
   const instGateways = getInstitutionPaymentGateways(selectedInstId);
   const banglaQRGateway = instGateways.find((g) => g.provider === 'BanglaQR');
-  const merchantId = banglaQRGateway?.merchant_id || `BANGLA-QR-${targetInst.code || 'INST'}`;
-  const terminalId = banglaQRGateway?.terminal_id || 'TID-01';
-  const bankName = banglaQRGateway?.bank_name || 'ইসলামী ব্যাংক বাংলাদেশ পিএলসি';
-  const bankAccountNo = banglaQRGateway?.bank_account_no || '২০৫০৭৭০০১০১২৩৪৫৬৭';
+  const configuredMerchantId = banglaQRGateway?.merchant_id?.trim() || '';
+  const merchantId = configuredMerchantId || `BANGLA-QR-${targetInst?.code || 'INST'}`;
+  const terminalId = banglaQRGateway?.terminal_id?.trim() || 'TID-01';
+  const bankName = banglaQRGateway?.bank_name?.trim() || '';
+  const bankAccountNo = banglaQRGateway?.bank_account_no?.trim() || '';
+  const isGatewayConfigured = Boolean(configuredMerchantId && bankAccountNo);
 
   useEffect(() => {
     if (!isOpen) return;
+    if (!isGatewayConfigured) {
+      setQrUrl('');
+      return;
+    }
     const resolvedCity = (targetInst.address_en?.split(',').pop()?.trim() || 'Bangladesh').slice(0, 15);
     createBanglaQRDataUrl(
       {
         merchantName: targetInst.name_en || 'Educational Institution',
-        merchantId,
+        merchantId: configuredMerchantId,
         terminalId,
         city: resolvedCity,
         categoryCode: '8211',
@@ -67,9 +70,10 @@ export const BanglaQRStandeeModal: React.FC<BanglaQRStandeeModalProps> = ({
       },
       360
     ).then((url) => setQrUrl(url));
-  }, [isOpen, selectedInstId, targetInst, merchantId, terminalId]);
+  }, [isOpen, isGatewayConfigured, selectedInstId, targetInst, configuredMerchantId, terminalId]);
 
   const handlePrint = () => {
+    if (!isGatewayConfigured) return;
     printElement(printRef.current, `Bangla-QR-Standee-${targetInst.code || 'INST'}`);
   };
 
@@ -117,7 +121,9 @@ export const BanglaQRStandeeModal: React.FC<BanglaQRStandeeModalProps> = ({
 
             <button
               onClick={handlePrint}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 shadow-xs transition-all cursor-pointer shrink-0"
+              disabled={!isGatewayConfigured}
+              title={!isGatewayConfigured ? 'আগে পেমেন্ট গেটওয়ে সেটিংস থেকে মার্চেন্ট আইডি ও ব্যাংক হিসাব নম্বর সংরক্ষণ করুন' : 'স্ট্যান্ডি প্রিন্ট করুন'}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center gap-2 shadow-xs transition-all cursor-pointer shrink-0"
             >
               <Printer className="w-4 h-4" />
               <span>প্রিন্ট করুন</span>
@@ -130,6 +136,16 @@ export const BanglaQRStandeeModal: React.FC<BanglaQRStandeeModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Unconfigured BanglaQR Warning Banner */}
+        {!isGatewayConfigured && (
+          <div className="px-4 py-2.5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <strong>সতর্কতা:</strong> এই প্রতিষ্ঠানের জন্য বাংলা কিউআর মার্চেন্ট আইডি বা ব্যাংক হিসাব নম্বর এখনো সেট করা হয়নি। কাউন্টারে প্রিন্ট করে বসানোর আগে <strong>পেমেন্ট গেটওয়ে সেটিংস</strong> থেকে আসল তথ্য সংরক্ষণ করুন।
+            </p>
+          </div>
+        )}
 
         {/* Printable Standee Sheet */}
         <div className="p-6 bg-slate-200/60 dark:bg-slate-950 overflow-y-auto max-h-[80vh] flex justify-center">
@@ -188,26 +204,35 @@ export const BanglaQRStandeeModal: React.FC<BanglaQRStandeeModalProps> = ({
             {/* Centered Large QR Code */}
             <div className="flex flex-col items-center justify-center py-2">
               <div className="p-4 rounded-3xl bg-emerald-50/60 border-2 border-emerald-600 shadow-md relative">
-                {qrUrl ? (
-                  <img
-                    src={qrUrl}
-                    alt="Bangla QR"
-                    className="w-56 h-56 object-contain block mx-auto"
-                  />
+                {!isGatewayConfigured ? (
+                  <div className="w-56 h-56 flex flex-col items-center justify-center text-center p-4 bg-amber-50 rounded-2xl border border-dashed border-amber-400 text-amber-900">
+                    <AlertTriangle className="w-10 h-10 text-amber-600 mb-2" />
+                    <span className="text-xs font-extrabold">বাংলা কিউআর কনফিগার করা হয়নি</span>
+                    <span className="text-[10px] text-amber-800 mt-1 leading-relaxed">
+                      আসল মার্চেন্ট আইডি (MID) ও ব্যাংক হিসাব নম্বর সেভ করার পর স্ক্যানযোগ্য কিউআর ও প্রিন্ট চালু হবে।
+                    </span>
+                  </div>
+                ) : qrUrl ? (
+                  <>
+                    <img
+                      src={qrUrl}
+                      alt="Bangla QR"
+                      className="w-56 h-56 object-contain block mx-auto"
+                    />
+                    {/* Center Badge */}
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                      <div className="w-12 h-12 rounded-full bg-white shadow-lg border-2 border-emerald-700 flex flex-col items-center justify-center p-0.5">
+                        <div className="w-5 h-5 rounded-full bg-rose-600 flex items-center justify-center">
+                          <span className="text-[7px] font-black text-white">কিউআর</span>
+                        </div>
+                      </div>
+                    </div>
+                  </>
                 ) : (
                   <div className="w-56 h-56 flex items-center justify-center">
                     <QrCode className="w-16 h-16 text-emerald-600 animate-spin" />
                   </div>
                 )}
-
-                {/* Center Badge */}
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="w-12 h-12 rounded-full bg-white shadow-lg border-2 border-emerald-700 flex flex-col items-center justify-center p-0.5">
-                    <div className="w-5 h-5 rounded-full bg-rose-600 flex items-center justify-center">
-                      <span className="text-[7px] font-black text-white">কিউআর</span>
-                    </div>
-                  </div>
-                </div>
               </div>
 
               {/* Tagline */}
@@ -234,11 +259,15 @@ export const BanglaQRStandeeModal: React.FC<BanglaQRStandeeModalProps> = ({
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500 font-bold">সেটেলমেন্ট ব্যাংক:</span>
-                <span className="font-bold text-slate-700">{bankName}</span>
+                <span className={`font-bold ${bankName ? 'text-slate-700' : 'text-amber-700'}`}>
+                  {bankName || 'কনফিগার করা হয়নি'}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500 font-bold">হিসাব নম্বর:</span>
-                <span className="font-mono font-bold text-slate-700">{bankAccountNo}</span>
+                <span className={`font-mono font-bold ${bankAccountNo ? 'text-slate-700' : 'text-amber-700 font-sans'}`}>
+                  {bankAccountNo || 'কনফিগার করা হয়নি'}
+                </span>
               </div>
             </div>
 
@@ -287,7 +316,9 @@ export const BanglaQRStandeeModal: React.FC<BanglaQRStandeeModalProps> = ({
           </span>
           <button
             onClick={handlePrint}
-            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-2 cursor-pointer shadow-md"
+            disabled={!isGatewayConfigured}
+            title={!isGatewayConfigured ? 'আগে পেমেন্ট গেটওয়ে সেটিংস থেকে মার্চেন্ট আইডি ও ব্যাংক হিসাব নম্বর সংরক্ষণ করুন' : 'স্ট্যান্ডি প্রিন্ট করুন'}
+            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center gap-2 cursor-pointer shadow-md"
           >
             <Printer className="w-4 h-4" />
             <span>প্রিন্ট করুন</span>

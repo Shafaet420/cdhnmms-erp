@@ -17,6 +17,7 @@ import {
   getInvoiceDueAmount,
   getInvoiceWaiverAmount,
   isInvoiceCancelled,
+  isInvoicePendingVerification,
 } from './feeFinanceHelpers';
 
 interface FeeInvoicesLedgerTabProps {
@@ -36,6 +37,7 @@ interface FeeInvoicesLedgerTabProps {
     mode: 'Cancelled' | 'Refunded',
     reason: string
   ) => boolean;
+  hasWriteAuthority?: boolean;
 }
 
 export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
@@ -47,10 +49,11 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
   setQrModalInvoice,
   handleOpenReceipt,
   handleCancelOrRefundInvoice,
+  hasWriteAuthority = true,
 }) => {
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<
-    'all' | 'Paid' | 'Partial' | 'Unpaid' | 'Cancelled' | 'Refunded'
+    'all' | 'Paid' | 'Partial' | 'Unpaid' | 'PendingVerification' | 'Cancelled' | 'Refunded'
   >('all');
   const [invoiceMonthFilter, setInvoiceMonthFilter] = useState<string>('all');
   const [invoicePage, setInvoicePage] = useState(1);
@@ -60,20 +63,39 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
   const [targetCancelInvoice, setTargetCancelInvoice] = useState<FeeInvoice | null>(null);
   const [cancelReason, setCancelReason] = useState('');
 
+  // Reject Online Payment Reason Modal State
+  const [targetRejectInvoice, setTargetRejectInvoice] = useState<FeeInvoice | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [verifyingInvoiceId, setVerifyingInvoiceId] = useState<string | null>(null);
+
+  const isPendingVerification = (inv: FeeInvoice) => isInvoicePendingVerification(inv);
+
+  const pendingVerificationCount = instInvoices.filter(
+    (inv) => isPendingVerification(inv)
+  ).length;
+
   const availableInvoiceMonths = Array.from(
     new Set(instInvoices.map((i) => i.month).filter(Boolean))
   );
 
   const filteredInvoices = instInvoices.filter((inv) => {
-    const matchStatus = invoiceStatusFilter === 'all' || inv.status === invoiceStatusFilter;
+    const matchStatus =
+      invoiceStatusFilter === 'all'
+        ? true
+        : invoiceStatusFilter === 'PendingVerification'
+        ? !isInvoiceCancelled(inv) && isPendingVerification(inv)
+        : inv.status === invoiceStatusFilter;
     const matchMonth = invoiceMonthFilter === 'all' || inv.month === invoiceMonthFilter;
     const q = invoiceSearchQuery.toLowerCase().trim();
+    const pendingRef = String((inv as any).pending_payment?.reference_code || '').toLowerCase();
     const matchSearch =
       !q ||
       (inv.invoice_no || '').toLowerCase().includes(q) ||
       (inv.student_name || '').toLowerCase().includes(q) ||
       (inv.student_id || '').toLowerCase().includes(q) ||
-      (inv.payment_method && inv.payment_method.toLowerCase().includes(q));
+      (inv.payment_method && inv.payment_method.toLowerCase().includes(q)) ||
+      (inv.transaction_id && inv.transaction_id.toLowerCase().includes(q)) ||
+      (pendingRef && pendingRef.includes(q));
     return matchStatus && matchMonth && matchSearch;
   });
 
@@ -139,28 +161,38 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
     }
   };
 
-  const isPendingVerification = (inv: FeeInvoice) =>
-    inv.verification_status === 'Pending Verification' ||
-    inv.verification_status === 'Pending_Verification';
-
-  const handleVerifyOnlinePayment = async (inv: FeeInvoice, action: 'approve' | 'reject') => {
-    if (verifyStudentPayment) {
-      const res = await verifyStudentPayment(inv.id, action);
-      if (res.success) {
-        showToast(
-          action === 'approve'
-            ? `রশিদ ${inv.invoice_no}-এর অনলাইন পেমেন্ট যাচাই ও অনুমোদন হয়েছে।`
-            : `রশিদ ${inv.invoice_no}-এর অনলাইন পেমেন্ট আবেদন প্রত্যাখ্যান করা হয়েছে।`,
-          action === 'approve' ? 'success' : 'warning'
-        );
-      } else {
-        showToast(res.error || 'পেমেন্ট যাচাই করতে ব্যর্থ হয়েছে।', 'error');
+  const handleVerifyOnlinePayment = async (
+    inv: FeeInvoice,
+    action: 'approve' | 'reject',
+    reason?: string
+  ) => {
+    if (verifyingInvoiceId) return;
+    setVerifyingInvoiceId(inv.id);
+    try {
+      if (verifyStudentPayment) {
+        // verifyStudentPayment in FinanceContext handles server sync & single toast feedback
+        await verifyStudentPayment(inv.id, action, reason);
+        return;
       }
+      if (action === 'approve') {
+        updateInvoiceStatus(inv.id, 'Paid');
+      }
+    } finally {
+      setVerifyingInvoiceId(null);
+    }
+  };
+
+  const handleConfirmRejectOnlinePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetRejectInvoice || verifyingInvoiceId) return;
+    const cleanReason = rejectReason.trim();
+    if (!cleanReason) {
+      showToast('প্রত্যাখ্যানের সুনির্দিষ্ট কারণ লিখুন।', 'error');
       return;
     }
-    if (action === 'approve') {
-      updateInvoiceStatus(inv.id, 'Paid');
-    }
+    await handleVerifyOnlinePayment(targetRejectInvoice, 'reject', cleanReason);
+    setTargetRejectInvoice(null);
+    setRejectReason('');
   };
 
   return (
@@ -183,6 +215,9 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
             className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold focus:outline-emerald-600 cursor-pointer"
           >
             <option value="all">সকল অবস্থা (All Status)</option>
+            <option value="PendingVerification">
+              যাচাইাধীন (Pending Verification){pendingVerificationCount > 0 ? ` (${pendingVerificationCount})` : ''}
+            </option>
             <option value="Paid">পরিশোধিত (Paid)</option>
             <option value="Partial">আংশিক বকেয়া (Partial)</option>
             <option value="Unpaid">অপরিশোধিত (Unpaid)</option>
@@ -273,13 +308,21 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                         </span>
                         <p className="font-bold text-xs text-slate-900 dark:text-white mt-0.5">{inv.student_name}</p>
                         <span className="text-[10px] text-slate-400 font-mono">
-                          আইডি: {inv.student_id} • {inv.payment_method || 'Cash'}
+                          আইডি: {inv.student_id} •{' '}
+                          {inv.payment_method || (inv.status === 'Unpaid' && Number(inv.paid_amount || 0) <= 0 ? '—' : 'Cash')}
                         </span>
                         {auditReason && (
                           <span className="block text-[10px] text-rose-600 dark:text-rose-400 mt-0.5">
                             কারণ: {auditReason}
                             {inv.contra_voucher_no ? ` (${inv.contra_voucher_no})` : ''}
                           </span>
+                        )}
+                        {!cancelled && isPendingVerification(inv) && (inv as any).pending_payment && (
+                          <div className="mt-1.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] text-amber-900 dark:text-amber-200">
+                            <span className="font-bold">জমাকৃত প্রমাণ:</span> {(inv as any).pending_payment.payment_method} •{' '}
+                            <span className="font-mono font-bold">{(inv as any).pending_payment.reference_code || (inv as any).pending_payment.transaction_id}</span> •{' '}
+                            {(inv as any).pending_payment.payer_mobile} (৳{Number((inv as any).pending_payment.amount || dueAmt).toLocaleString()})
+                          </div>
                         )}
                       </div>
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${badge.cls}`}>
@@ -312,27 +355,32 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
-                      {!cancelled && isPendingVerification(inv) && (
+                      {hasWriteAuthority && !cancelled && isPendingVerification(inv) && (
                         <>
                           <button
+                            disabled={verifyingInvoiceId === inv.id}
                             onClick={() => handleVerifyOnlinePayment(inv, 'approve')}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
                             <CheckCircle2 className="w-3 h-3" />
-                            <span>অনুমোদন</span>
+                            <span>{verifyingInvoiceId === inv.id ? 'যাচাই হচ্ছে...' : 'অনুমোদন'}</span>
                           </button>
                           {verifyStudentPayment && (
                             <button
-                              onClick={() => handleVerifyOnlinePayment(inv, 'reject')}
-                              className="px-2 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                              disabled={verifyingInvoiceId === inv.id}
+                              onClick={() => {
+                                setTargetRejectInvoice(inv);
+                                setRejectReason('');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-[10px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                             >
                               <X className="w-3 h-3" />
-                              <span>বাতিল</span>
+                              <span>প্রত্যাখ্যান</span>
                             </button>
                           )}
                         </>
                       )}
-                      {!cancelled && dueAmt > 0 && (
+                      {hasWriteAuthority && !cancelled && !isPendingVerification(inv) && dueAmt > 0 && (
                         <button
                           onClick={() => handleStartCollectDue(inv)}
                           className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer"
@@ -341,7 +389,7 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                           <span>বকেয়া আদায়</span>
                         </button>
                       )}
-                      {!cancelled && (
+                      {hasWriteAuthority && !cancelled && !isPendingVerification(inv) && dueAmt > 0 && (
                         <button
                           onClick={() => setQrModalInvoice(inv)}
                           className="p-1.5 rounded-lg bg-emerald-50 dark:bg-slate-700 text-emerald-700 dark:text-emerald-400 cursor-pointer"
@@ -357,7 +405,7 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                       >
                         <Printer className="w-3.5 h-3.5" />
                       </button>
-                      {!cancelled && (
+                      {hasWriteAuthority && !cancelled && (
                         <button
                           onClick={() => handleOpenCancelModal(inv)}
                           className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 cursor-pointer"
@@ -425,6 +473,15 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                               কারণ: {auditReason}
                             </span>
                           )}
+                          {!cancelled && isPendingVerification(inv) && (inv as any).pending_payment && (
+                            <div className="mt-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] font-normal text-amber-900 dark:text-amber-200">
+                              <strong className="font-bold">{(inv as any).pending_payment.payment_method}</strong> • TrxID:{' '}
+                              <span className="font-mono font-bold">
+                                {(inv as any).pending_payment.reference_code || (inv as any).pending_payment.transaction_id}
+                              </span>{' '}
+                              • {(inv as any).pending_payment.payer_mobile}
+                            </div>
+                          )}
                         </td>
                         <td className="p-3.5 font-medium">{inv.month}</td>
                         <td className="p-3.5 text-right font-mono font-semibold text-slate-700 dark:text-slate-300">
@@ -447,7 +504,7 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                         </td>
                         <td className="p-3.5 text-center">
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-600">
-                            {inv.payment_method || 'Cash'}
+                            {inv.payment_method || (inv.status === 'Unpaid' && Number(inv.paid_amount || 0) <= 0 ? '—' : 'Cash')}
                           </span>
                         </td>
                         <td className="p-3.5 text-center">
@@ -464,20 +521,25 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                         </td>
                         <td className="p-3.5 text-right">
                           <div className="flex items-center justify-end gap-1">
-                            {!cancelled && isPendingVerification(inv) && (
+                            {hasWriteAuthority && !cancelled && isPendingVerification(inv) && (
                               <>
                                 <button
+                                  disabled={verifyingInvoiceId === inv.id}
                                   onClick={() => handleVerifyOnlinePayment(inv, 'approve')}
-                                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 shadow-2xs cursor-pointer transition-all"
+                                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 shadow-2xs cursor-pointer transition-all disabled:opacity-50"
                                   title="পেমেন্ট যাচাই ও অনুমোদন করুন"
                                 >
                                   <CheckCircle2 className="w-3 h-3" />
-                                  <span>অনুমোদন</span>
+                                  <span>{verifyingInvoiceId === inv.id ? 'যাচাই হচ্ছে...' : 'অনুমোদন'}</span>
                                 </button>
                                 {verifyStudentPayment && (
                                   <button
-                                    onClick={() => handleVerifyOnlinePayment(inv, 'reject')}
-                                    className="px-2 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-[10px] flex items-center gap-1 cursor-pointer transition-all"
+                                    disabled={verifyingInvoiceId === inv.id}
+                                    onClick={() => {
+                                      setTargetRejectInvoice(inv);
+                                      setRejectReason('');
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-[10px] flex items-center gap-1 cursor-pointer transition-all disabled:opacity-50"
                                     title="অনলাইন পেমেন্ট দাবি প্রত্যাখ্যান করুন"
                                   >
                                     <X className="w-3 h-3" />
@@ -485,7 +547,7 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                                 )}
                               </>
                             )}
-                            {!cancelled && dueAmt > 0 && (
+                            {hasWriteAuthority && !cancelled && !isPendingVerification(inv) && dueAmt > 0 && (
                               <button
                                 onClick={() => handleStartCollectDue(inv)}
                                 className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10px] flex items-center gap-1 shadow-2xs cursor-pointer transition-all"
@@ -495,7 +557,7 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                                 <span>আদায়</span>
                               </button>
                             )}
-                            {!cancelled && (
+                            {hasWriteAuthority && !cancelled && !isPendingVerification(inv) && dueAmt > 0 && (
                               <button
                                 onClick={() => setQrModalInvoice(inv)}
                                 className="p-1.5 rounded-lg text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-700 cursor-pointer"
@@ -511,7 +573,7 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                             >
                               <Printer className="w-4 h-4" />
                             </button>
-                            {!cancelled && (
+                            {hasWriteAuthority && !cancelled && (
                               <button
                                 onClick={() => handleOpenCancelModal(inv)}
                                 className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
@@ -662,6 +724,80 @@ export const FeeInvoicesLedgerTab: React.FC<FeeInvoicesLedgerTabProps> = ({
                   {Number(targetCancelInvoice.paid_amount || 0) > 0
                     ? 'রিফান্ড নিশ্চিত করুন'
                     : 'বাতিল নিশ্চিত করুন'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reject Online Payment Reason Modal */}
+      {targetRejectInvoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs animate-in fade-in">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+            <div className="p-4 bg-rose-700 text-white flex items-center justify-between">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-200" />
+                <span>অনলাইন পেমেন্ট আবেদন প্রত্যাখ্যান</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTargetRejectInvoice(null)}
+                className="p-1 rounded-lg text-rose-100 hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmRejectOnlinePayment} className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">রশিদ নম্বর:</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white">{targetRejectInvoice.invoice_no}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">শিক্ষার্থী:</span>
+                  <span className="font-bold text-slate-900 dark:text-white">{targetRejectInvoice.student_name}</span>
+                </div>
+                {(targetRejectInvoice as any).pending_payment && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">জমাকৃত TrxID:</span>
+                    <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                      {(targetRejectInvoice as any).pending_payment.reference_code ||
+                        (targetRejectInvoice as any).pending_payment.transaction_id}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                  প্রত্যাখ্যানের কারণ (শিক্ষার্থী/অভিভাবক পোর্টালে প্রদর্শিত হবে) *
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="যেমন: TrxID ব্যাংক স্টেটমেন্টে পাওয়া যায়নি / টাকার অংকে অমিল রয়েছে..."
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-rose-600 resize-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setTargetRejectInvoice(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold cursor-pointer"
+                >
+                  ফিরে যান
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(verifyingInvoiceId)}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {verifyingInvoiceId ? 'প্রসেস হচ্ছে...' : 'প্রত্যাখ্যান নিশ্চিত করুন'}
                 </button>
               </div>
             </form>

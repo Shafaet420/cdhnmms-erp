@@ -5,9 +5,10 @@ import { printElement } from '../../../utils/printUtils';
 import {
   calculateGradeAndPoint,
   formatMarksheetPositionBn,
+  getOverallGradeFromGpa,
   MarkEntryRowState,
 } from './examResultHelpers';
-import { doesMarkMatchStudent } from '../../../utils/examGradingEngine';
+import { doesMarkMatchStudent, resolveObtainedMarks } from '../../../utils/examGradingEngine';
 
 interface ExamMarksheetPreviewModalProps {
   showMarksheetModal: boolean;
@@ -56,6 +57,7 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
   let totalObtained = 0;
   let totalFull = 0;
   let failCount = 0;
+  let absentCount = 0;
   let totalGpaPoints = 0;
   let enteredCount = 0;
 
@@ -75,6 +77,7 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
       rawLiveEntry &&
         (rawLiveEntry.is_absent ||
           (rawLiveEntry.writtenText !== undefined ? rawLiveEntry.writtenText !== '' : true) ||
+          (rawLiveEntry.mcqText !== undefined && rawLiveEntry.mcqText !== '') ||
           (rawLiveEntry.vivaText !== undefined ? rawLiveEntry.vivaText !== '' : true))
     );
     const liveEntry = liveHasValue ? rawLiveEntry : undefined;
@@ -94,17 +97,17 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
     let isSubAbsent = false;
     if (liveEntry) {
       isSubAbsent = Boolean(liveEntry.is_absent);
-      ob = isSubAbsent ? 0 : (Number(liveEntry.written) || 0) + (Number(liveEntry.viva) || 0);
-    } else if (found) {
-      isSubAbsent = Boolean(found.is_absent);
       ob = isSubAbsent
         ? 0
-        : Number(
-            found.obtained_marks ??
-              found.total_marks ??
-              found.marks ??
-              (found.written_marks || 0) + (found.viva_or_practical || 0)
-          ) || 0;
+        : Math.round(
+            ((Number(liveEntry.written) || 0) +
+              (Number(liveEntry.mcq) || 0) +
+              (Number(liveEntry.viva) || 0)) *
+              100
+          ) / 100;
+    } else if (found) {
+      isSubAbsent = Boolean(found.is_absent);
+      ob = resolveObtainedMarks(found);
     }
 
     enteredCount += 1;
@@ -114,7 +117,10 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
     const evalSub = calculateGradeAndPoint(ob, isSubAbsent, subFull, isMadrasa, subPass);
     const grade = evalSub.letter;
     const gpa = evalSub.gpa.toFixed(2);
-    if (isSubAbsent || evalSub.gpa === 0) {
+    if (isSubAbsent) {
+      absentCount++;
+      failCount++;
+    } else if (evalSub.gpa === 0) {
       failCount++;
     } else {
       totalGpaPoints += evalSub.gpa;
@@ -130,19 +136,14 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
     };
   });
 
-  let finalGpa = enteredCount === 0 ? '-' : '0.00';
-  let finalGrade = enteredCount === 0 ? 'অপ্রকাশিত' : 'F';
-
-  if (failCount === 0 && enteredCount > 0) {
-    const avg = totalGpaPoints / enteredCount;
-    finalGpa = avg.toFixed(2);
-    if (avg >= 5) finalGrade = 'A+';
-    else if (avg >= 4) finalGrade = 'A';
-    else if (avg >= 3.5) finalGrade = 'A-';
-    else if (avg >= 3) finalGrade = 'B';
-    else if (avg >= 2) finalGrade = 'C';
-    else finalGrade = 'D';
-  }
+  totalObtained = Math.round(totalObtained * 100) / 100;
+  const avg = enteredCount > 0 && failCount === 0 ? Number((totalGpaPoints / enteredCount).toFixed(2)) : 0;
+  const overallEval =
+    enteredCount === 0
+      ? { letter: 'অপ্রকাশিত' }
+      : getOverallGradeFromGpa(avg, failCount, absentCount, enteredCount, isMadrasa);
+  const finalGpa = enteredCount === 0 ? '-' : avg.toFixed(2);
+  const finalGrade = overallEval.letter;
 
   const summaryRecord = (resultSummaries || []).find(
     (r) =>

@@ -13,6 +13,26 @@ export const PROTECTED_ROOT_SUPER_ADMIN_IDS = new Set<string>([
   'shafaet1111@gmail.com',
 ]);
 
+export const AUTO_LOGOUT_EXEMPT_ROLES = new Set<string>([
+  'teacher',
+  'student',
+  'guardian',
+]);
+
+/**
+ * Returns true ONLY when every non-guest role on an account belongs strictly to
+ * general teacher, student, or guardian portals (no admin/principal/staff privileges).
+ */
+export const isAutoLogoutExemptRoles = (
+  rolesInput: ReadonlyArray<string | undefined | null>
+): boolean => {
+  const normalized = rolesInput
+    .map((r) => String(r ?? '').trim().toLowerCase())
+    .filter((r) => r.length > 0 && r !== 'guest');
+  if (normalized.length === 0) return false;
+  return normalized.every((r) => AUTO_LOGOUT_EXEMPT_ROLES.has(r));
+};
+
 export interface DeleteActorContext {
   currentUserDetails?: {
     id?: string;
@@ -67,6 +87,19 @@ export const isSuperAdminActor = (actor: DeleteActorContext): boolean => {
     return true;
   }
   return false;
+};
+
+export const isAutoLogoutExemptActor = (actor: DeleteActorContext): boolean => {
+  if (!actor.currentUserDetails?.id) return false;
+  if (isSuperAdminActor(actor)) return false;
+  const userType = String(actor.currentUserDetails.type || '').trim().toLowerCase();
+  const userIdLower = String(actor.currentUserDetails.id || '').trim().toLowerCase();
+  if (userType === 'admin' || userType === 'staff' || userIdLower.startsWith('usr-admin-')) {
+    return false;
+  }
+  const roles = collectActorRoles(actor);
+  if (roles.size === 0) return false;
+  return isAutoLogoutExemptRoles(Array.from(roles));
 };
 
 export const STAFF_MANAGEMENT_ROLES: ReadonlyArray<UserRole> = [

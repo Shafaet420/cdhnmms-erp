@@ -63,6 +63,7 @@ export const ExamResultManagement: React.FC = () => {
           handleOpenMarksheet={s.handleOpenMarksheet}
           canEnterMarks={s.permissions.canEnterMarks}
           canPublishUnlockDeletePromote={s.permissions.canPublishUnlockDeletePromote}
+          teacherScopeWarning={s.teacherScopeWarning}
         />
       )}
 
@@ -79,6 +80,7 @@ export const ExamResultManagement: React.FC = () => {
           tabulationData={s.tabulationData}
           handleOpenMarksheet={s.handleOpenMarksheet}
           showToast={s.showToast}
+          dirtyCount={s.dirtyCount}
         />
       )}
 
@@ -114,7 +116,7 @@ export const ExamResultManagement: React.FC = () => {
           setSelectedClassId={s.setSelectedClassId}
           isMadrasa={s.isMadrasa}
           isExamLocked={s.isExamLocked}
-          canEnterMarks={s.permissions.canEnterMarks}
+          canEnterMarks={s.canEnterRemarksForCurrentClass}
           tabulationData={s.tabulationData}
           getActiveRemarkValue={s.getActiveRemarkValue}
           setDraftRemarks={s.setDraftRemarks}

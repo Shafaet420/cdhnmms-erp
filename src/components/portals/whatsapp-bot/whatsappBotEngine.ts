@@ -1,4 +1,20 @@
-import { AcademicRoutine, AttendanceRecord, AcademicClass, ExamMarkItem, FeeInvoice, CMSNotice, Student } from '../../../types';
+import {
+  AcademicRoutine,
+  AcademicSubject,
+  AttendanceRecord,
+  AcademicClass,
+  Exam,
+  ExamMarkItem,
+  FeeInvoice,
+  CMSNotice,
+  Student,
+} from '../../../types';
+import {
+  compareMeritCandidates,
+  doesMarkMatchStudent,
+  evaluateStudentMarksAggregate,
+  formatBengaliOrdinal,
+} from '../../../utils/examGradingEngine';
 
 export interface ChatMessage {
   id: string;
@@ -15,6 +31,7 @@ export interface BotTriggerItem {
   description: string;
   isActive: boolean;
   sentToday: number;
+  sentDate?: string;
   lastRun: string;
   template: string;
 }
@@ -31,25 +48,15 @@ export interface BotConfigState {
 
 export function buildDefaultBotTriggers({
   isMadrasa,
-  attendanceRecords,
-  invoices,
-  examMarks,
   todayStr,
 }: {
   isMadrasa: boolean;
-  attendanceRecords: AttendanceRecord[];
-  invoices: FeeInvoice[];
-  examMarks: ExamMarkItem[];
+  attendanceRecords?: AttendanceRecord[];
+  invoices?: FeeInvoice[];
+  examMarks?: ExamMarkItem[];
   todayStr: string;
 }): BotTriggerItem[] {
   const instLabel = isMadrasa ? 'মাদরাসায়' : 'প্রতিষ্ঠানে';
-  const todayAbsentCount = attendanceRecords.filter(
-    (r) => r.date === todayStr && r.person_type === 'student' && (r.status === 'absent' || r.status === 'Absent')
-  ).length;
-  const dueInvoiceCount = invoices.filter(
-    (inv) => inv.status !== 'Paid' && (inv.due_amount ?? inv.total_amount ?? 0) > 0
-  ).length;
-  const resultStudentCount = new Set(examMarks.map((m) => m.student_id)).size;
 
   return [
     {
@@ -57,27 +64,30 @@ export function buildDefaultBotTriggers({
       name: 'সকাল ১০:০০ টার ইনস্ট্যান্ট অনুপস্থিতি এলার্ট',
       description: 'শিক্ষার্থী ক্লাসে অনুপস্থিত থাকলে অভিভাবকের হোয়াটসঅ্যাপে স্বয়ংক্রিয় সতর্কবার্তা প্রেরণ।',
       isActive: true,
-      sentToday: todayAbsentCount,
-      lastRun: 'আজ সকাল ১০:০৫',
-      template: `শ্রদ্ধেয় অভিভাবক, আপনার সন্তান [নাম] আজ ক্লাসে অনুপস্থিত রয়েছে। কোনো সমস্যা থাকলে ${instLabel} যোগাযোগ করুন।`,
+      sentToday: 0,
+      sentDate: todayStr,
+      lastRun: 'এখনো চালানো হয়নি',
+      template: `শ্রদ্ধেয় অভিভাবক, আপনার সন্তান [নাম] (রোল: [রোল]) আজ ([তারিখ]) ক্লাসে অনুপস্থিত রয়েছে। কোনো সমস্যা থাকলে ${instLabel} যোগাযোগ করুন।`,
     },
     {
       id: 'trg-02',
       name: 'মাসিক ফি বকেয়া রিমাইন্ডার ও বাংলা কিউআর',
       description: 'প্রতি মাসের ৫ ও ১০ তারিখে বকেয়া বেতন ও ফি পরিশোধের জন্য বাংলা কিউআর লিংকসহ বার্তা।',
       isActive: true,
-      sentToday: dueInvoiceCount,
-      lastRun: 'গতকাল দুপুর ১২:০০',
-      template: 'শ্রদ্ধেয় অভিভাবক, [নাম]-এর চলতি মাসের বকেয়া [পরিমাণ] টাকা। ঘরে বসেই বিকাশ/নগদে পরিশোধের জন্য ক্লিক করুন: [পেমেন্ট লিংক]',
+      sentToday: 0,
+      sentDate: todayStr,
+      lastRun: 'এখনো চালানো হয়নি',
+      template: 'শ্রদ্ধেয় অভিভাবক, [নাম]-এর চলতি বকেয়া [পরিমাণ] টাকা। ঘরে বসেই পরিশোধের জন্য ভিজিট করুন: [পেমেন্ট লিংক]',
     },
     {
       id: 'trg-03',
       name: 'পরীক্ষার ফলাফল প্রকাশ তাৎক্ষণিক নোটিফিকেশন',
       description: 'ফলাফল প্রকাশের সাথে সাথে অভিভাবকের হোয়াটসঅ্যাপে স্বয়ংক্রিয় রেজাল্ট কার্ড পাঠানো।',
       isActive: true,
-      sentToday: resultStudentCount,
-      lastRun: 'সর্বশেষ পরীক্ষায়',
-      template: 'আলহামদুলিল্লাহ! [নাম]-এর সাময়িক পরীক্ষার ফলাফল প্রকাশিত হয়েছে। জিপিএ: [জিপিএ]। ডিজিটাল মার্কশিট দেখুন: [লিংক]',
+      sentToday: 0,
+      sentDate: todayStr,
+      lastRun: 'এখনো চালানো হয়নি',
+      template: 'আলহামদুলিল্লাহ! [নাম]-এর সাময়িক পরীক্ষার ফলাফল প্রকাশিত হয়েছে। প্রাপ্ত জিপিএ: [জিপিএ]। পোর্টালে ডিজিটাল মার্কশিট দেখুন: [লিংক]',
     },
     {
       id: 'trg-04',
@@ -85,8 +95,9 @@ export function buildDefaultBotTriggers({
       description: 'অপ্রত্যাশিত ছুটি বা নোটিশ অভিভাবক ও শিক্ষকদের হোয়াটসঅ্যাপে একযোগে ব্রডকাস্ট।',
       isActive: false,
       sentToday: 0,
-      lastRun: 'প্রযোজ্য নয়',
-      template: 'জরুরি বিজ্ঞপ্তি: প্রতিকূল আবহাওয়ার কারণে আগামীকাল পাঠদান স্থগিত থাকবে।',
+      sentDate: todayStr,
+      lastRun: 'এখনো চালানো হয়নি',
+      template: 'জরুরি বিজ্ঞপ্তি ([প্রতিষ্ঠান]): বিশেষ কারণে আগামীকাল পাঠদান স্থগিত থাকবে।',
     },
   ];
 }
@@ -96,6 +107,8 @@ interface ProcessBotParams {
   students: Student[];
   selectedSimStudentId: string;
   classes: AcademicClass[];
+  exams?: Exam[];
+  subjects?: AcademicSubject[];
   examMarks: ExamMarkItem[];
   invoices: FeeInvoice[];
   attendanceRecords: AttendanceRecord[];
@@ -112,6 +125,8 @@ export function computeBotReply({
   students,
   selectedSimStudentId,
   classes,
+  exams = [],
+  subjects = [],
   examMarks,
   invoices,
   attendanceRecords,
@@ -157,92 +172,88 @@ export function computeBotReply({
     class_name_bn: matchedClass?.name_bn || 'নির্ধারিত শ্রেণি',
   };
 
-  // Calculate real marks if available (scoped to the student's latest exam)
+  // Restrict marks strictly to published/principal-approved exams to prevent unpublished result leakage
+  const publishedExamIds = new Set(
+    (exams || [])
+      .filter((e) => e && (e.status === 'Published' || Boolean(e.approved_by_principal)))
+      .map((e) => String(e.id))
+  );
+  const publishedMarks =
+    publishedExamIds.size > 0
+      ? examMarks.filter((m) => publishedExamIds.has(String(m.exam_id || '')))
+      : [];
+
   const allStudentMarks = studentObj
-    ? examMarks.filter((m) => m.student_id === studentObj.id || m.student_id === studentObj.student_id)
+    ? publishedMarks.filter((m) => doesMarkMatchStudent(m, studentObj))
     : [];
-  const targetExamId = allStudentMarks.length > 0 ? allStudentMarks[allStudentMarks.length - 1].exam_id : null;
+  const targetExamId =
+    allStudentMarks.length > 0 ? allStudentMarks[allStudentMarks.length - 1].exam_id : null;
   const studentMarks = targetExamId
     ? allStudentMarks.filter((m) => m.exam_id === targetExamId)
-    : allStudentMarks;
+    : [];
 
   // 1. Result / ফল
   if (q === '1' || q.includes('result') || q.includes('ফল') || q.includes('ফলাফল') || q.includes('marksheet')) {
     if (studentMarks.length === 0) {
       return {
-        text: `🎓 ফলাফল রিপোর্ট কার্ড: ${defaultStudent.name_bn}\n• শ্রেণি: ${defaultStudent.class_name_bn}\n• রোল: ${defaultStudent.roll}\n• অবস্থা: এই শিক্ষার্থীর পরীক্ষার ফলাফল এখনো ডাটাবেসে এন্ট্রি বা প্রকাশিত হয়নি।`,
+        text: `🎓 ফলাফল রিপোর্ট কার্ড: ${defaultStudent.name_bn}\n• শ্রেণি: ${defaultStudent.class_name_bn}\n• রোল: ${defaultStudent.roll}\n• অবস্থা: এই শিক্ষার্থীর কোনো প্রকাশিত পরীক্ষার ফলাফল এখনো পাওয়া যায়নি।`,
         type: 'text',
       };
     }
-    const hasFailed = studentMarks.some(
-      (m) =>
-        Boolean((m as any).is_absent) ||
-        Number(m.gpa ?? 0) === 0 ||
-        m.grade === 'F' ||
-        (m.total_marks || 0) < Math.ceil((m.max_marks || 100) * 0.33)
+
+    const classSubjects = (subjects || []).filter(
+      (s) => !s.class_id || s.class_id === 'all' || s.class_id === studentObj?.class_id
     );
-    const avgGpa = hasFailed
-      ? '0.00'
-      : (
-          studentMarks.reduce((acc, curr) => acc + Number(curr.gpa ?? 0), 0) /
-          studentMarks.length
-        ).toFixed(2);
-    const gpaVal = Number(avgGpa);
-    const topGrade = hasFailed
-      ? 'F'
-      : gpaVal >= 5
-      ? 'A+'
-      : gpaVal >= 4
-      ? 'A'
-      : gpaVal >= 3.5
-      ? 'A-'
-      : gpaVal >= 3
-      ? 'B'
-      : gpaVal >= 2
-      ? 'C'
-      : gpaVal >= 1
-      ? 'D'
-      : 'F';
+    const agg = evaluateStudentMarksAggregate({
+      marks: studentMarks,
+      subjects: classSubjects,
+      isMadrasa,
+    });
+    const hasFailed = !agg.isPassed;
+    const avgGpa = agg.gpa.toFixed(2);
+    const topGrade = agg.grade;
 
     const classmates = studentObj ? students.filter((s) => s.class_id === studentObj.class_id) : [];
+    const requiredSubjectsCount = classSubjects.length;
     const ranked = classmates
       .map((cm) => {
-        const cmMarks = examMarks.filter(
-          (m) =>
-            (m.student_id === cm.id || m.student_id === cm.student_id) &&
-            (!targetExamId || m.exam_id === targetExamId)
+        const cmMarks = publishedMarks.filter(
+          (m) => (!targetExamId || m.exam_id === targetExamId) && doesMarkMatchStudent(m, cm)
         );
-        if (cmMarks.length === 0) return { id: cm.id, passed: false, gpa: 0, total: -1 };
-        const cmFailed = cmMarks.some(
-          (m) =>
-            Boolean((m as any).is_absent) ||
-            Number(m.gpa ?? 0) === 0 ||
-            m.grade === 'F' ||
-            (m.total_marks || 0) < Math.ceil((m.max_marks || 100) * 0.33)
-        );
-        const cmGpa = cmFailed
-          ? 0
-          : cmMarks.reduce((s, m) => s + Number(m.gpa ?? 0), 0) / cmMarks.length;
+        if (cmMarks.length === 0) {
+          return {
+            id: cm.id,
+            isPassed: false,
+            hasMarks: false,
+            isFullyEvaluated: false,
+            gpa: 0,
+            totalObtained: -1,
+            rollNo: cm.roll_no || '9999',
+          };
+        }
+        const cmAgg = evaluateStudentMarksAggregate({
+          marks: cmMarks,
+          subjects: classSubjects,
+          isMadrasa,
+        });
         return {
           id: cm.id,
-          passed: !cmFailed,
-          gpa: cmGpa,
-          total: cmMarks.reduce((s, m) => s + (m.total_marks || 0), 0),
+          isPassed: cmAgg.isPassed,
+          hasMarks: cmAgg.enteredCount > 0,
+          isFullyEvaluated:
+            requiredSubjectsCount > 0 ? cmAgg.enteredCount >= requiredSubjectsCount : cmAgg.enteredCount > 0,
+          gpa: cmAgg.gpa,
+          totalObtained: cmAgg.totalObtained,
+          rollNo: cm.roll_no || '9999',
         };
       })
-      .filter((r) => r.total >= 0 && r.passed)
-      .sort((a, b) => b.gpa - a.gpa || b.total - a.total);
+      .filter((r) => r.hasMarks && r.isPassed)
+      .sort(compareMeritCandidates);
     const rankIdx = studentObj && !hasFailed ? ranked.findIndex((r) => r.id === studentObj.id) : -1;
     const posLabel = hasFailed
       ? 'অনুত্তীর্ণ'
-      : rankIdx === 0
-      ? '১ম স্থান'
-      : rankIdx === 1
-      ? '২য় স্থান'
-      : rankIdx === 2
-      ? '৩য় স্থান'
-      : rankIdx > 2
-      ? `${rankIdx + 1}তম স্থান`
+      : rankIdx >= 0
+      ? formatBengaliOrdinal(rankIdx + 1, 'with_sthan')
       : 'উত্তীর্ণ';
 
     return {
@@ -366,7 +377,7 @@ export function computeBotReply({
   // 6. Leave / আবেদন
   if (q === '6' || q.includes('leave') || q.includes('ছুটির আবেদন') || q.includes('ছুটি চাই')) {
     return {
-      text: `📝 ছুটির আবেদন গৃহীত হয়েছে!\nশিক্ষার্থী: ${defaultStudent.name_bn} (রোল: ${defaultStudent.roll || '১০১'})\n\nআপনার ছুটির আবেদনটি ${isMadrasa ? 'অধ্যক্ষ/মুহতামিমের' : 'অধ্যক্ষ/প্রধান শিক্ষকের'} নিকট পর্যালোচনার জন্য জমা হয়েছে। আবেদন অনুমোদন হলে স্বয়ংক্রিয় এসএমএস পাবেন। ট্র্যাকিং কোড: LV-${Math.floor(1000 + Math.random() * 9000)}।`,
+      text: `📝 [সিমুলেটর প্রিভিউ] ছুটির আবেদন খসড়া!\nশিক্ষার্থী: ${defaultStudent.name_bn} (রোল: ${defaultStudent.roll || '—'})\n\nএটি লাইভ চ্যাট সিমুলেটর প্রিভিউ। প্রকৃত হোয়াটসঅ্যাপ ওয়েবহুকের মাধ্যমে অভিভাবক বার্তা পাঠালে তা স্বয়ংক্রিয়ভাবে ${isMadrasa ? 'অধ্যক্ষ/মুহতামিমের' : 'অধ্যক্ষ/প্রধান শিক্ষকের'} অ্যাডমিন নোটিফিকেশন সেন্টারে পৌঁছে যাবে।`,
       type: 'text',
     };
   }

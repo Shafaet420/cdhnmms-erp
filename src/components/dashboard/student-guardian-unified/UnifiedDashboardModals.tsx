@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { Institution } from '../../../types';
+import { getInvoiceDueAmount } from '../../portals/fee-finance/feeFinanceHelpers';
 
 interface UnifiedDashboardModalsProps {
   activeStudent: any;
@@ -141,7 +142,7 @@ export const UnifiedDashboardModals: React.FC<UnifiedDashboardModalsProps> = ({
                   পরিশোধযোগ্য মোট টাকা:
                 </span>
                 <span className="text-lg font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                  ৳{Number(gatewayModalInvoice.due_amount || gatewayModalInvoice.total_amount || 0).toLocaleString('bn-BD')}
+                  ৳{getInvoiceDueAmount(gatewayModalInvoice).toLocaleString('bn-BD')}
                 </span>
               </div>
 
@@ -165,29 +166,34 @@ export const UnifiedDashboardModals: React.FC<UnifiedDashboardModalsProps> = ({
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {selectedGatewayProvider} একাউন্ট নম্বর
+                    প্রেরকের {selectedGatewayProvider} মোবাইল নম্বর *
                   </label>
                   <input
                     type="text"
                     value={gatewayMobile}
                     onChange={(e) => setGatewayMobile(e.target.value)}
                     placeholder="01XXXXXXXXX"
+                    required
                     className="w-full px-3.5 py-2 rounded-xl text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 outline-none focus:border-emerald-500"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    পিন / ওটিপি কোড (ডেমো: যেকোনো ৪ সংখ্যা)
+                    ট্রানজেকশন আইডি (TrxID / রেফারেন্স নম্বর) *
                   </label>
                   <input
-                    type="password"
+                    type="text"
                     value={gatewayPin}
                     onChange={(e) => setGatewayPin(e.target.value)}
-                    placeholder="••••"
-                    maxLength={6}
+                    placeholder="যেমন: 9K7A2B4C8D"
+                    maxLength={40}
+                    required
                     className="w-full px-3.5 py-2 rounded-xl text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 outline-none focus:border-emerald-500"
                   />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    জমা দেওয়ার পর হিসাব বিভাগ TrxID যাচাই করে অনুমোদন করলে রশিদ পরিশোধিত হিসেবে আপডেট হবে।
+                  </p>
                 </div>
               </div>
 
@@ -204,7 +210,7 @@ export const UnifiedDashboardModals: React.FC<UnifiedDashboardModalsProps> = ({
                   disabled={isProcessingPayment}
                   className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                 >
-                  {isProcessingPayment ? 'প্রসেস হচ্ছে...' : 'পেমেন্ট নিশ্চিত করুন'}
+                  {isProcessingPayment ? 'জমা হচ্ছে...' : 'পেমেন্ট তথ্য জমা দিন'}
                 </button>
               </div>
             </form>

@@ -110,7 +110,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   } = tenantState;
 
   // 3. Authentication & Security Base State
-  const authState = useAuthBaseState();
+  const authState = useAuthBaseState({ showToast });
   const {
     currentUserDetails,
     setCurrentUserDetailsState,
@@ -177,6 +177,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     institutions,
     isSuperAdminUser,
     currentUserRole,
+    currentUserId: currentUserDetails?.id,
     addAuditLog,
     showToast,
   });
@@ -185,6 +186,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     smsLogs,
     setSmsQueue,
     sendSMSNotification,
+    dispatchServerSMS,
+    dispatchServerSMSBatch,
+    tenantMessagingSummary,
+    isMessagingQuotaLoading,
+    refreshMessagingQuota,
+    applyQuotaUpdate,
     allPaymentGateways,
     setAllPaymentGateways,
     paymentGateways,
@@ -343,8 +350,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logout,
   } = authModule;
 
-  // 9. Factory Reset Orchestration across all modules
+  // 9. Factory Reset Orchestration across all modules (Super Admin only)
   const resetToDefaults = useCallback(() => {
+    if (!isSuperAdminUser) {
+      showToast('ফ্যাক্টরি রিসেট করার অনুমতি শুধুমাত্র সুপার অ্যাডমিনের রয়েছে।', 'error');
+      return;
+    }
     addAuditLog('OVERRIDE', 'SYSTEM_CORE', 'FACTORY_RESET', 'সিস্টেমের সকল ডেটা ফ্যাক্টরি সেটিংসে রিসেট করা হয়েছে।', {
       severity: 'critical',
       compliance_tag: 'FACTORY_RESET_DISASTER_RECOVERY',
@@ -373,6 +384,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.location.reload();
     }, 150);
   }, [
+    isSuperAdminUser,
     addAuditLog,
     showToast,
     setInstitutions,
@@ -473,6 +485,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCurrentUserRoles,
       hasRole,
       hasPermission,
+      isSuperAdminUser,
       currentUserDetails,
       setCurrentUserDetails,
       changePassword,
@@ -550,6 +563,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateDownload,
       deleteDownload,
       sendSMSNotification,
+      dispatchServerSMS,
+      dispatchServerSMSBatch,
+      tenantMessagingSummary,
+      isMessagingQuotaLoading,
+      refreshMessagingQuota,
+      applyQuotaUpdate,
       addAuditLog,
       clearAuditLogs,
       resetToDefaults,

@@ -66,7 +66,7 @@ export const SandboxCheckoutModal: React.FC<SandboxCheckoutModalProps> = ({
             studentRoll="০১"
             merchantName={selectedInstitution.name_en || institution.name_en || 'EDUCATIONAL INSTITUTION'}
             merchantId={simulatedGateway.merchant_id || `BANGLA-QR-${selectedInstitution.code || 'INST'}`}
-            terminalId="TID-01"
+            terminalId={simulatedGateway.terminal_id?.trim() || 'TID-01'}
             onOpenStandeeModal={() => {
               onClose();
               onOpenStandeeModal();

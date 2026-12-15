@@ -12,10 +12,8 @@ import {
   Printer,
   Copy,
   Download,
-  Sparkles,
   Smartphone,
   RefreshCw,
-  Info,
 } from 'lucide-react';
 
 export interface BanglaQRCodeDisplayProps {
@@ -36,18 +34,19 @@ export interface BanglaQRCodeDisplayProps {
     transactionId: string;
     amount: number;
     method: string;
+    wallet?: string;
     timestamp: string;
-  }) => void;
+  }) => boolean | void;
   onOpenStandeeModal?: () => void;
   showSimulatePayButton?: boolean;
   className?: string;
 }
 
 export const BanglaQRCodeDisplay: React.FC<BanglaQRCodeDisplayProps> = ({
-  amount = 800,
+  amount = 0,
   invoiceNo = `INV-${new Date().getFullYear()}-0881`,
   studentName = 'নির্ধারিত শিক্ষার্থী',
-  studentRoll = '০১',
+  studentRoll = '—',
   studentClass = 'প্রযোজ্য শ্রেণি',
   merchantName = 'Educational Institution',
   merchantId = 'BANGLA-QR-INST',
@@ -64,7 +63,6 @@ export const BanglaQRCodeDisplay: React.FC<BanglaQRCodeDisplayProps> = ({
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [timeLeft, setTimeLeft] = useState<number>(300); // 5 minutes validity
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isPaid, setIsPaid] = useState<boolean>(false);
   const [paidTxnId, setPaidTxnId] = useState<string>('');
   const [copiedPayload, setCopiedPayload] = useState<boolean>(false);
@@ -125,30 +123,39 @@ export const BanglaQRCodeDisplay: React.FC<BanglaQRCodeDisplayProps> = ({
       referenceNo: invoiceNo,
       isDynamic: true,
       city: resolvedCity,
+      categoryCode: '8211',
     });
     navigator.clipboard.writeText(payload);
     setCopiedPayload(true);
     setTimeout(() => setCopiedPayload(false), 2000);
   };
 
-  const handleSimulatePayment = () => {
-    setIsProcessing(true);
-    setTimeout(() => {
-      const generatedTxn = `BQR-${Date.now().toString().slice(-8)}`;
-      setIsProcessing(false);
-      setIsPaid(true);
-      setPaidTxnId(generatedTxn);
+  const [manualTrxId, setManualTrxId] = useState('');
+  const [trxError, setTrxError] = useState('');
 
-      if (onPaymentSuccess) {
-        const wallet = BANGLA_QR_SUPPORTED_APPS.find((w) => w.id === selectedSimWallet)?.nameBn || 'বাংলা কিউআর';
-        onPaymentSuccess({
-          transactionId: generatedTxn,
-          amount,
-          method: `বাংলা কিউআর (${wallet})`,
-          timestamp: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }),
-        });
+  const handleConfirmTrxPayment = () => {
+    const cleanTrx = manualTrxId.trim();
+    if (cleanTrx.length < 4 || !/^[A-Za-z0-9_-]{4,40}$/.test(cleanTrx)) {
+      setTrxError('সঠিক ট্রানজেকশন আইডি (কমপক্ষে ৪ অক্ষর, ইংরেজি অক্ষর বা সংখ্যা) দিন।');
+      return;
+    }
+    setTrxError('');
+    const wallet = BANGLA_QR_SUPPORTED_APPS.find((w) => w.id === selectedSimWallet)?.nameBn || 'বাংলা কিউআর';
+
+    if (onPaymentSuccess) {
+      const accepted = onPaymentSuccess({
+        transactionId: cleanTrx,
+        amount,
+        method: 'BanglaQR',
+        wallet,
+        timestamp: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }),
+      });
+      if (accepted === false) {
+        return;
       }
-    }, 1200);
+    }
+    setIsPaid(true);
+    setPaidTxnId(cleanTrx);
   };
 
   const handleRefreshQR = () => {
@@ -161,6 +168,8 @@ export const BanglaQRCodeDisplay: React.FC<BanglaQRCodeDisplayProps> = ({
       amount,
       referenceNo: invoiceNo,
       isDynamic: true,
+      city: resolvedCity,
+      categoryCode: '8211',
     }, 280).then((url) => setQrDataUrl(url));
   };
 
@@ -243,7 +252,7 @@ export const BanglaQRCodeDisplay: React.FC<BanglaQRCodeDisplayProps> = ({
           </div>
 
           <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-2xl border border-emerald-200 dark:border-emerald-800 max-w-sm mx-auto text-xs text-emerald-900 dark:text-emerald-300">
-            স্বয়ংক্রিয়ভাবে মানি রিসিট ইস্যু হয়েছে ও অভিভাবকের মোবাইলে কনফার্মেশন এসএমএস পাঠানো হয়েছে।
+            স্বয়ংক্রিয়ভাবে ডিজিটাল মানি রিসিট প্রস্তুত ও ক্যাশবুক এন্ট্রি সম্পন্ন হয়েছে।
           </div>
 
           <button
@@ -397,16 +406,16 @@ export const BanglaQRCodeDisplay: React.FC<BanglaQRCodeDisplayProps> = ({
               </ol>
             </div>
 
-            {/* Simulation Block */}
+            {/* Authentic TrxID Confirmation Block (Cashier / Counter Mode) */}
             {showSimulatePayButton && (
               <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-100 to-emerald-50 dark:from-slate-900 dark:to-emerald-950/20 border border-emerald-300 dark:border-emerald-800/80 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                    <span>সরাসরি পেমেন্ট টেস্ট / সিমুলেশন:</span>
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>স্ক্যান পরবর্তী পেমেন্ট নিশ্চিতকরণ (TrxID):</span>
                   </span>
-                  <span className="text-[10px] text-emerald-600 font-bold bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded-md">
-                    Instant Demo
+                  <span className="text-[10px] text-emerald-700 font-bold bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded-md">
+                    যাচাইকৃত আদায়
                   </span>
                 </div>
 
@@ -427,25 +436,33 @@ export const BanglaQRCodeDisplay: React.FC<BanglaQRCodeDisplayProps> = ({
                   ))}
                 </div>
 
+                <div>
+                  <input
+                    type="text"
+                    value={manualTrxId}
+                    onChange={(e) => {
+                      setManualTrxId(e.target.value);
+                      if (trxError) setTrxError('');
+                    }}
+                    placeholder="অভিভাবকের অ্যাপ থেকে প্রাপ্ত TrxID / রেফারেন্স লিখুন..."
+                    maxLength={40}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-emerald-600"
+                  />
+                  {trxError && (
+                    <p className="text-[10px] font-semibold text-rose-600 mt-1">{trxError}</p>
+                  )}
+                </div>
+
                 <button
                   type="button"
-                  onClick={handleSimulatePayment}
-                  disabled={isProcessing || timeLeft <= 0}
+                  onClick={handleConfirmTrxPayment}
+                  disabled={timeLeft <= 0 || manualTrxId.trim().length < 4}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  {isProcessing ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>পেমেন্ট প্রসেসিং হচ্ছে...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>
-                        {BANGLA_QR_SUPPORTED_APPS.find((w) => w.id === selectedSimWallet)?.nameBn || 'অ্যাপ'} দিয়ে পেমেন্ট নিশ্চিত করুন (৳{amount})
-                      </span>
-                    </>
-                  )}
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>
+                    {BANGLA_QR_SUPPORTED_APPS.find((w) => w.id === selectedSimWallet)?.nameBn || 'বাংলা কিউআর'} TrxID দিয়ে পেমেন্ট নিশ্চিত করুন (৳{amount})
+                  </span>
                 </button>
               </div>
             )}

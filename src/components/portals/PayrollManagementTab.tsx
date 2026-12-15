@@ -106,7 +106,7 @@ export const PayrollManagementTab: React.FC = () => {
           id: t.teacher_id,
           name_bn: t.name_bn,
           designation: t.designation || 'শিক্ষক',
-          salary_amount: t.salary_amount || 22000,
+          salary_amount: Number(t.salary_amount) || 0,
           type: 'teacher',
         });
       });
@@ -118,7 +118,7 @@ export const PayrollManagementTab: React.FC = () => {
           id: s.employee_id,
           name_bn: s.name_bn,
           designation: s.designation || 'কর্মকর্তা',
-          salary_amount: s.salary_amount || 16000,
+          salary_amount: Number(s.salary_amount) || 0,
           type: 'staff',
         });
       });
@@ -197,8 +197,8 @@ export const PayrollManagementTab: React.FC = () => {
           selectedMonth={selectedMonth}
           monthOptions={monthOptions}
           currentYear={currentYear}
-          teachers={teachers}
-          staffList={staffList}
+          teachers={teachers.filter((t) => t.status !== 'inactive' && t.status !== 'resigned')}
+          staffList={staffList.filter((s) => s.status !== 'inactive' && s.status !== 'resigned')}
           onAddPayrollRecord={addPayrollRecord}
           showToast={showToast}
           onClose={() => setShowAddCustomModal(false)}

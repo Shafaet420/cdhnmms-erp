@@ -111,7 +111,13 @@ export interface Staff {
   salary_amount: number;
   mobile: string;
   email: string;
+  gender?: 'Male' | 'Female';
+  blood_group?: string;
+  nid?: string;
+  address?: string;
+  photo_url?: string;
+  qr_token?: string;
   joining_date: string;
-  status: 'active' | 'inactive';
+  status: 'active' | 'inactive' | 'leave' | 'resigned';
   login_disabled?: boolean;
 }

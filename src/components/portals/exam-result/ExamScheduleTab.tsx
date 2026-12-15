@@ -22,7 +22,7 @@ interface ExamScheduleTabProps {
   lockExamResults: (id: string) => void;
   unlockExamResults: (id: string) => void;
   approveAndPublishResults: (id: string) => void;
-  deleteExam: (id: string) => void;
+  deleteExam: (id: string) => Promise<any> | void;
   canManageExamsAndLock: boolean;
   canPublishUnlockDeletePromote: boolean;
 }
@@ -43,6 +43,7 @@ export const ExamScheduleTab: React.FC<ExamScheduleTabProps> = ({
   canPublishUnlockDeletePromote,
 }) => {
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
+  const [deletingExamId, setDeletingExamId] = React.useState<string | null>(null);
 
   return (
     <div className="space-y-4">
@@ -58,15 +59,15 @@ export const ExamScheduleTab: React.FC<ExamScheduleTabProps> = ({
                 <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
                   <span>সেমিস্টার মোড ও পরীক্ষা নিয়ন্ত্রণ ইঞ্জিন</span>
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-200">
-                    {institution?.semester_mode === '2-semester'
-                      ? '২ সেমিস্টার মোড (অর্ধ-বার্ষিক ও বার্ষিক)'
-                      : institution?.semester_mode === '4-semester'
+                    {institution?.semester_mode === '4-semester'
                       ? '৪ সেমিস্টার মোড (১ম, ২য়, ৩য় ও ৪র্থ সেমিস্টার)'
-                      : '৩ সেমিস্টার মোড (১ম, ২য় ও বার্ষিক)'}
+                      : institution?.semester_mode === '3-semester'
+                      ? '৩ সেমিস্টার মোড (১ম, ২য় ও বার্ষিক)'
+                      : '২ সেমিস্টার মোড (অর্ধ-বার্ষিক ও বার্ষিক)'}
                   </span>
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  সেশন: {institution?.current_session || '২০২৬'} • মোট পরীক্ষা: {exams.length}টি • সেটিংস ও রেজাল্ট মডিউলের সাথে সরাসরি সংযুক্ত
+                  সেশন: {institution?.current_session || new Date().getFullYear()} • মোট পরীক্ষা: {exams.length}টি • সেটিংস ও রেজাল্ট মডিউলের সাথে সরাসরি সংযুক্ত
                 </p>
               </div>
             </div>
@@ -152,7 +153,9 @@ export const ExamScheduleTab: React.FC<ExamScheduleTabProps> = ({
                   </span>
                 </td>
                 <td className="p-3.5 text-center font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                  {ex.start_date || '২০২৬-০৬-১০'} - {ex.end_date || '২০২৬-০৬-২৫'}
+                  {ex.start_date && ex.end_date
+                    ? `${ex.start_date} - ${ex.end_date}`
+                    : ex.start_date || ex.end_date || 'নির্ধারিত নয়'}
                 </td>
                 <td className="p-3.5 text-center">
                   <span
@@ -240,18 +243,26 @@ export const ExamScheduleTab: React.FC<ExamScheduleTabProps> = ({
                       <span className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => {
-                            deleteExam(ex.id);
-                            setConfirmDeleteId(null);
+                          disabled={deletingExamId === ex.id}
+                          onClick={async () => {
+                            if (deletingExamId) return;
+                            setDeletingExamId(ex.id);
+                            try {
+                              await deleteExam(ex.id);
+                            } finally {
+                              setDeletingExamId(null);
+                              setConfirmDeleteId(null);
+                            }
                           }}
-                          className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                          className="px-2 py-1 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold cursor-pointer"
                         >
-                          নিশ্চিত?
+                          {deletingExamId === ex.id ? 'মুছছে...' : 'নিশ্চিত?'}
                         </button>
                         <button
                           type="button"
+                          disabled={deletingExamId === ex.id}
                           onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg text-[11px] font-bold cursor-pointer"
+                          className="px-2 py-1 bg-slate-100 dark:bg-slate-700 disabled:opacity-50 text-slate-600 dark:text-slate-300 rounded-lg text-[11px] font-bold cursor-pointer"
                         >
                           না
                         </button>

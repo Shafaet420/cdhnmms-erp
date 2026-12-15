@@ -177,8 +177,13 @@ export function usePromotionEngineSubModule({
       `মোট ${promotions.length} জন শিক্ষার্থীর প্রমোশন ও রোল নম্বর অ্যাটমিকভাবে কার্যকর করা হয়েছে (${modeBasisText})।`
     );
 
+    const certSkippedNote =
+      promotions.length > 25
+        ? ' (২৫ জনের বেশি হওয়ায় অটো প্রমোশন সার্টিফিকেট ইস্যু করা হয়নি — ডকুমেন্ট ইঞ্জিন থেকে প্রিন্ট করুন)'
+        : '';
+
     showToast(
-      `সফলভাবে ${promotions.length} জন শিক্ষার্থীর প্রমোশন ও নতুন রোল নম্বর কার্যকর করা হয়েছে (${modeBasisText})!`,
+      `সফলভাবে ${promotions.length} জন শিক্ষার্থীর প্রমোশন ও নতুন রোল নম্বর কার্যকর করা হয়েছে (${modeBasisText})!${certSkippedNote}`,
       'success'
     );
     return true;

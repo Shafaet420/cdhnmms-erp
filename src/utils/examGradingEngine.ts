@@ -47,6 +47,7 @@ export interface StudentAggregateEvaluation {
 export interface MeritSortable {
   isPassed: boolean;
   hasMarks?: boolean;
+  isFullyEvaluated?: boolean;
   gpa: number;
   totalObtained: number;
   rollNo?: string | number;
@@ -399,6 +400,13 @@ export function compareMeritCandidates(a: MeritSortable, b: MeritSortable): numb
   if (a.isPassed !== b.isPassed) return a.isPassed ? -1 : 1;
   if (a.hasMarks !== undefined && b.hasMarks !== undefined && a.hasMarks !== b.hasMarks) {
     return a.hasMarks ? -1 : 1;
+  }
+  if (
+    a.isFullyEvaluated !== undefined &&
+    b.isFullyEvaluated !== undefined &&
+    a.isFullyEvaluated !== b.isFullyEvaluated
+  ) {
+    return a.isFullyEvaluated ? -1 : 1;
   }
   if (Math.abs(b.gpa - a.gpa) > 0.001) return b.gpa - a.gpa;
   if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;

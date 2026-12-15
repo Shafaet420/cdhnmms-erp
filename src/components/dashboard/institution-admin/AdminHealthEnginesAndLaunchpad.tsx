@@ -7,6 +7,7 @@ import {
   Layers,
   Activity,
 } from 'lucide-react';
+import { useERP } from '../../../context/ERPContext';
 
 export interface FlagshipEngineItem {
   id: string;
@@ -42,6 +43,15 @@ export const AdminHealthEnginesAndLaunchpad: React.FC<AdminHealthEnginesAndLaunc
   quickActions,
   onNavigate,
 }) => {
+  const { tenantMessagingSummary } = useERP();
+  const smsQuota = tenantMessagingSummary?.quota;
+  const smsActive = Boolean(
+    (tenantMessagingSummary?.global_sms_enabled ?? true) && (smsQuota?.sms_enabled ?? true)
+  );
+  const smsStatusText = !smsActive
+    ? 'এসএমএস: বন্ধ'
+    : `এসএমএস বাকি: ${Number(smsQuota?.sms_remaining ?? 0).toLocaleString('en-US')} টি`;
+
   return (
     <>
       {/* 2. INSTITUTIONAL HEALTH & INTEGRATION PULSE */}
@@ -49,15 +59,15 @@ export const AdminHealthEnginesAndLaunchpad: React.FC<AdminHealthEnginesAndLaunc
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-              <Activity className="w-5 h-5 animate-pulse" />
+              <Activity className="w-5 h-5" />
             </div>
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <span>প্রাতিষ্ঠানিক সার্বিক স্ট্যাটাস ও কানেক্টিভিটি</span>
-                <span className="text-emerald-400 text-xs font-semibold">● সকল সার্ভিস সচল</span>
+                <span className="text-emerald-400 text-xs font-semibold">সকল সার্ভিস সচল</span>
               </h3>
               <p className="text-xs text-slate-400 tabular-nums">
-                শিক্ষক উপস্থিতি: {teachersPresent}/{totalTeachers} জন · এসএমএস গেটওয়ে ক্রেডিট: সক্রিয় · কিউআর পেমেন্ট: এনাবল্ড
+                শিক্ষক উপস্থিতি: {teachersPresent}/{totalTeachers} জন · {smsStatusText} · কিউআর পেমেন্ট: এনাবল্ড
               </p>
             </div>
           </div>

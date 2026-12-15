@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Institution, AcademicClass, AcademicSubject } from '../../../types';
 import { Users, X, Sparkles } from 'lucide-react';
-import { normalizeBdMobile, isValidBdMobile } from '../../../utils/numberValidation';
+import {
+  normalizeBdMobile,
+  isValidBdMobile,
+  isValidNid,
+  normalizeDigitsOnly,
+} from '../../../utils/numberValidation';
+import { ProfilePhotoUploader } from '../../common/ProfilePhotoUploader';
 
 interface AddTeacherStaffModalProps {
   modalType: 'teacher' | 'staff';
@@ -46,6 +52,7 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
     gender: 'Male' as 'Male' | 'Female',
     blood_group: 'A+',
     nid: '',
+    photo_url: '',
     address: institution.address_bn || institution.address || 'বাংলাদেশ',
     assigned_classes: classes[0]?.id ? [classes[0].id] : [],
     assigned_subjects: subjects[0]?.name_bn ? [subjects[0].name_bn] : ['সাধারণ বিষয়'],
@@ -89,6 +96,12 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
       return;
     }
 
+    const cleanedNid = normalizeDigitsOnly(formData.nid);
+    if (canEditSensitiveHr && cleanedNid && !isValidNid(cleanedNid)) {
+      showToast('জাতীয় পরিচয়পত্র (NID) ১০, ১৩ অথবা ১৭ ডিজিটের হতে হবে।', 'warning');
+      return;
+    }
+
     const salaryNum = Number(formData.salary_amount);
     if (!Number.isFinite(salaryNum) || salaryNum < 0) {
       showToast('মাসিক বেতন ঋণাত্মক হতে পারবে না।', 'warning');
@@ -107,7 +120,7 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
         qualification: formData.qualification.trim(),
         experience_years: Math.max(0, Number(formData.experience_years) || 0),
         joining_date: formData.joining_date,
-        ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: formData.nid.trim() } : {}),
+        ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
         mobile: normalizedMobile,
         email: formData.email.trim() || `${(formData.name_en || 'teacher').toLowerCase().replace(/\s+/g, '')}@${emailDomain}`,
         gender: formData.gender,
@@ -116,10 +129,7 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
         assigned_classes: formData.assigned_classes,
         assigned_subjects: formData.assigned_subjects,
         status: 'active',
-        photo_url:
-          formData.gender === 'Female'
-            ? 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80'
-            : 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80',
+        photo_url: formData.photo_url.trim(),
       });
     } else {
       onAddStaff({
@@ -128,9 +138,13 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
         name_en: (formData.name_en || trimmedNameBn).trim(),
         designation: trimmedDesignation || 'অফিস সহকারী',
         department: formData.department.trim() || 'সাধারণ প্রশাসন',
-        ...(canEditSensitiveHr ? { salary_amount: salaryNum } : {}),
+        ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
         mobile: normalizedMobile,
         email: formData.email.trim() || `${(formData.name_en || 'staff').toLowerCase().replace(/\s+/g, '')}@${emailDomain}`,
+        gender: formData.gender,
+        blood_group: formData.blood_group,
+        address: formData.address.trim(),
+        photo_url: formData.photo_url.trim(),
         status: 'active',
         joining_date: formData.joining_date,
       });
@@ -148,6 +162,7 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
             <span>{modalType === 'teacher' ? (isMadrasa ? 'নতুন শিক্ষক / উস্তাদ যোগ' : 'নতুন শিক্ষক যোগ') : 'নতুন কর্মকর্তা / স্টাফ যোগ'}</span>
           </h3>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 rounded-lg text-emerald-100 hover:bg-white/10"
           >
@@ -155,7 +170,7 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-xs max-h-[75vh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-xs max-h-[78vh] overflow-y-auto">
           {/* Type Switcher */}
           <div className="flex p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-2">
             <button
@@ -181,6 +196,16 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
               কর্মকর্তা ও কর্মচারী
             </button>
           </div>
+
+          {/* Profile Photo Uploader (optional — defaults to modest gender-aware Islamic avatar) */}
+          <ProfilePhotoUploader
+            photoUrl={formData.photo_url}
+            gender={formData.gender}
+            name={formData.name_bn || (modalType === 'teacher' ? 'নতুন শিক্ষক' : 'নতুন স্টাফ')}
+            onChange={(nextUrl) => setFormData((prev) => ({ ...prev, photo_url: nextUrl }))}
+            showToast={showToast}
+            compact
+          />
 
           {/* Automation Explainer Banner */}
           <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
@@ -233,15 +258,17 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
                 className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
-            <div>
-              <label className="block font-semibold mb-1">শিক্ষাগত যোগ্যতা</label>
-              <input
-                type="text"
-                value={formData.qualification}
-                onChange={(e) => setFormData({ ...formData, qualification: e.target.value })}
-                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
-            </div>
+            {modalType === 'teacher' && (
+              <div>
+                <label className="block font-semibold mb-1">শিক্ষাগত যোগ্যতা</label>
+                <input
+                  type="text"
+                  value={formData.qualification}
+                  onChange={(e) => setFormData({ ...formData, qualification: e.target.value })}
+                  className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
+            )}
             <div>
               <label className="block font-semibold mb-1">মোবাইল নম্বর *</label>
               <input
@@ -250,8 +277,41 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
                 value={formData.mobile}
                 onChange={(e) => setFormData({ ...formData, mobile: e.target.value })}
                 placeholder="017xxxxxxxx"
-                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
               />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">ইমেইল</label>
+              <input
+                type="email"
+                value={formData.email}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                placeholder="name@institution.edu.bd"
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">লিঙ্গ (Gender)</label>
+              <select
+                value={formData.gender}
+                onChange={(e) => setFormData({ ...formData, gender: e.target.value as 'Male' | 'Female' })}
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                <option value="Male">পুরুষ (Male)</option>
+                <option value="Female">মহিলা (Female)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">রক্তের গ্রুপ</label>
+              <select
+                value={formData.blood_group}
+                onChange={(e) => setFormData({ ...formData, blood_group: e.target.value })}
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((bg) => (
+                  <option key={bg} value={bg}>{bg}</option>
+                ))}
+              </select>
             </div>
             {canEditSensitiveHr && (
               <div>
@@ -265,6 +325,18 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
                 />
               </div>
             )}
+            {canEditSensitiveHr && (
+              <div>
+                <label className="block font-semibold mb-1">জাতীয় পরিচয়পত্র (NID)</label>
+                <input
+                  type="text"
+                  value={formData.nid}
+                  onChange={(e) => setFormData({ ...formData, nid: e.target.value })}
+                  placeholder="১০ / ১৩ / ১৭ ডিজিট"
+                  className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+                />
+              </div>
+            )}
             <div>
               <label className="block font-semibold mb-1">যোগদানের তারিখ</label>
               <input
@@ -274,33 +346,16 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
                 className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
-            {modalType === 'teacher' && (
-              <>
-                <div>
-                  <label className="block font-semibold mb-1">লিঙ্গ (Gender)</label>
-                  <select
-                    value={formData.gender}
-                    onChange={(e) => setFormData({ ...formData, gender: e.target.value as 'Male' | 'Female' })}
-                    className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  >
-                    <option value="Male">পুরুষ (Male)</option>
-                    <option value="Female">মহিলা (Female)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">রক্তের গ্রুপ</label>
-                  <select
-                    value={formData.blood_group}
-                    onChange={(e) => setFormData({ ...formData, blood_group: e.target.value })}
-                    className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  >
-                    {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((bg) => (
-                      <option key={bg} value={bg}>{bg}</option>
-                    ))}
-                  </select>
-                </div>
-              </>
-            )}
+            <div className="sm:col-span-2">
+              <label className="block font-semibold mb-1">বর্তমান ঠিকানা</label>
+              <input
+                type="text"
+                value={formData.address}
+                onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                placeholder="গ্রাম/মহল্লা, উপজেলা, জেলা"
+                className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t">

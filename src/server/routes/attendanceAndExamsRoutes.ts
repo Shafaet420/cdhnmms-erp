@@ -15,12 +15,14 @@ import { getTeachers, getStaff } from '../../db/teachers.ts';
 import { getExams, createExam, updateExamDb, deleteExamDb, getExamMarks, createExamMarks } from '../../db/exams.ts';
 import { getInstitutionRawById } from '../../db/institutions.ts';
 import { resolveTenantRecord } from '../../db/settings/settingsStore.ts';
+import { mutateTenantSettingsAtomic } from '../../db/settings.ts';
 import {
   resolveAuthorizedTenantId,
   resolveCallerStudentIds,
 } from '../serverHelpers.ts';
 import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import {
   EXAM_MARKS_WRITE_ROLES,
   EXAM_CONTROLLER_ROLES,
@@ -31,6 +33,8 @@ import {
   validateExamCreatePayload,
   validateExamUpdateTransition,
   validateAndRecalculateMarksBatch,
+  resolveTeacherAssignmentScope,
+  sanitizeSeatingPlanEntry,
 } from '../examValidators.ts';
 import { registerExamAdvancedRoutes } from './examAdvancedRoutes.ts';
 import {
@@ -247,6 +251,16 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         severity: 'info',
         compliance_tag: 'EXAM_CREATED',
       });
+      createServerPortalNotification(tenantId, {
+        institution_id: tenantId,
+        target_portal: 'all',
+        title: `নতুন পরীক্ষা ঘোষণা: ${validation.payload.title_bn}`,
+        message: `${validation.payload.title_bn} (সেশন: ${validation.payload.academic_session || 'চলতি'}) যুক্ত করা হয়েছে। বিস্তারিত পরীক্ষা মডিউলে দেখুন।`,
+        category: 'exam',
+        type: 'notice',
+        meta: { method: 'Exam Schedule', action_view: 'exams' },
+      });
+
       res.json({ success: true, data: created });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });
@@ -302,6 +316,27 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         compliance_tag: result.transition.actionTag,
       });
 
+      const patchObj: any = result.transition.patch || {};
+      const updatedObj: any = result.updated || {};
+      const examTitle = String(
+        updatedObj?.metaPayload?.title_bn || updatedObj?.title_bn || updatedObj?.title || examId
+      );
+      if (
+        patchObj.is_published === true ||
+        String(patchObj.status || '').toLowerCase() === 'published' ||
+        result.transition.actionTag === 'EXAM_PUBLISHED'
+      ) {
+        createServerPortalNotification(tenantId, {
+          institution_id: tenantId,
+          target_portal: 'all',
+          title: `পরীক্ষার ফলাফল প্রকাশিত: ${examTitle}`,
+          message: `${examTitle}-এর চূড়ান্ত ফলাফল প্রকাশিত হয়েছে। শিক্ষার্থী ও অভিভাবক পোর্টাল থেকে মার্কশিট দেখুন।`,
+          category: 'exam',
+          type: 'notice',
+          meta: { method: 'Exam Result Published', action_view: 'exams' },
+        });
+      }
+
       res.json({ success: true, data: result.updated });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });
@@ -320,6 +355,18 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         });
         if (!target) return null;
         await deleteExamDb(examId, tenantId);
+        // Cascade-clean orphaned examRemarks and seatingPlans on the server
+        await mutateTenantSettingsAtomic(tenantId, (bundle) => {
+          const prevRemarks = bundle.examRemarks || {};
+          const nextRemarks: Record<string, string> = {};
+          const prefix = `${examId}::`;
+          for (const [k, v] of Object.entries(prevRemarks)) {
+            if (!k.startsWith(prefix)) nextRemarks[k] = v as string;
+          }
+          const prevPlans = Array.isArray(bundle.seatingPlans) ? bundle.seatingPlans : [];
+          const nextPlans = prevPlans.filter((p: any) => String(p?.exam_id || '') !== examId);
+          return { next: { examRemarks: nextRemarks, seatingPlans: nextPlans } };
+        }).catch((err) => console.warn('[DeleteExam] Cascade settings cleanup warning:', err));
         return String(target.metaPayload?.title_bn || target.title_bn || target.title || examId);
       });
 
@@ -335,7 +382,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         action_type: 'DELETE',
         module: 'ExamResultManagement',
         target_id: examId,
-        details: `পরীক্ষা ও সংশ্লিষ্ট নম্বরপত্র মুছে ফেলা হয়েছে: ${deletedExamTitle} (ID: ${examId})।`,
+        details: `পরীক্ষা ও সংশ্লিষ্ট নম্বরপত্র, মন্তব্য ও সিটিং প্ল্যান মুছে ফেলা হয়েছে: ${deletedExamTitle} (ID: ${examId})।`,
         severity: 'high',
         compliance_tag: 'EXAM_DELETED',
       });
@@ -345,6 +392,160 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });
     }
   });
+
+  // Atomic Exam Restore from Recycle Bin (restores exam + marks even if Locked/Published + seating plans)
+  app.post(
+    '/api/exams/restore',
+    verifyTenantGuard,
+    requireRoles(EXAM_FINAL_AUTHORITY_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        const tenantId = resolveAuthorizedTenantId(req);
+        const body = req.body || {};
+        const examBody = body.exam || body;
+        const rawMarks = Array.isArray(body.marks) ? body.marks : [];
+        const rawSeatingPlans = Array.isArray(body.seating_plans) ? body.seating_plans : [];
+        const rawRemarks =
+          body.remarks && typeof body.remarks === 'object' && !Array.isArray(body.remarks)
+            ? (body.remarks as Record<string, unknown>)
+            : {};
+
+        const validation = validateExamCreatePayload(examBody, req.user, tenantId, {
+          preserveAuditMetadata: true,
+        });
+        if (validation.ok === false) {
+          return res.status(validation.status).json({ success: false, error: validation.error });
+        }
+
+        const examId = String(examBody?.id || examBody?.examId || `exam-${Date.now()}`).trim();
+        const outcome = await withKeyLock(`exam:${tenantId}:${examId}`, async () => {
+          const examRecordPayload = {
+            ...validation.payload,
+            id: examId,
+            examId,
+            institution_id: tenantId,
+          };
+
+          // Validate marks BEFORE creating the exam so invalid marks never leave an orphan exam
+          let validatedMarksToInsert: any[] = [];
+          if (rawMarks.length > 0) {
+            const [tenantExams, tenantStudents, tenantSettings, instRaw] = await Promise.all([
+              getExams(tenantId),
+              getStudents(tenantId),
+              resolveTenantRecord(tenantId),
+              getInstitutionRawById(tenantId).catch(() => null),
+            ]);
+
+            const syntheticTenantExams = [
+              ...tenantExams.filter((e: any) => String(e?.id || e?.examId) !== examId),
+              examRecordPayload,
+            ];
+
+            const normalizedMarks = rawMarks.map((m: any) => ({
+              ...m,
+              exam_id: m?.exam_id || examId,
+              institution_id: tenantId,
+            }));
+
+            const marksValidation = validateAndRecalculateMarksBatch({
+              items: normalizedMarks,
+              tenantId,
+              tenantExams: syntheticTenantExams,
+              tenantStudents,
+              tenantSubjects: tenantSettings?.subjects || [],
+              tenantClasses: tenantSettings?.classes || [],
+              isMadrasa: isMadrasaCategory(instRaw?.category),
+              actorUid: String(req.user?.uid || 'unknown'),
+              actorRole: String(req.user?.role || 'principal'),
+              bypassLockCheck: true,
+            });
+            if (marksValidation.ok === false) {
+              return marksValidation;
+            }
+            const isLockedExam =
+              validation.payload.status === 'Marks Locked' || validation.payload.status === 'Published';
+            validatedMarksToInsert = marksValidation.items.map((m: any) => ({
+              ...m,
+              is_locked: isLockedExam,
+            }));
+          }
+
+          const restoredExam = await createExam(examRecordPayload);
+          let restoredMarksCount = 0;
+
+          try {
+            if (validatedMarksToInsert.length > 0) {
+              await createExamMarks(validatedMarksToInsert, tenantId);
+              restoredMarksCount = validatedMarksToInsert.length;
+            }
+
+            const cleanPlans = rawSeatingPlans
+              .map((p: any) => sanitizeSeatingPlanEntry({ ...p, exam_id: p?.exam_id || examId }, tenantId))
+              .filter(Boolean);
+
+            const remarkPrefix = `${examId}::`;
+            const cleanRemarks: Record<string, string> = {};
+            for (const [k, v] of Object.entries(rawRemarks)) {
+              const keyStr = String(k || '').trim();
+              if (!keyStr.startsWith(remarkPrefix) || keyStr.length > 180) continue;
+              const valStr = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+              if (valStr) cleanRemarks[keyStr] = valStr;
+            }
+
+            if (cleanPlans.length > 0 || Object.keys(cleanRemarks).length > 0) {
+              await mutateTenantSettingsAtomic(tenantId, (bundle) => {
+                const nextPatch: Record<string, any> = {};
+                if (cleanPlans.length > 0) {
+                  const existing = Array.isArray(bundle.seatingPlans) ? bundle.seatingPlans : [];
+                  const existingIds = new Set(existing.map((p: any) => String(p?.id || '')));
+                  const uniqueNew = cleanPlans.filter((p: any) => !existingIds.has(String(p?.id || '')));
+                  nextPatch.seatingPlans = [...uniqueNew, ...existing];
+                }
+                if (Object.keys(cleanRemarks).length > 0) {
+                  const existingRemarks =
+                    bundle.examRemarks && typeof bundle.examRemarks === 'object' ? bundle.examRemarks : {};
+                  nextPatch.examRemarks = { ...existingRemarks, ...cleanRemarks };
+                }
+                return { next: nextPatch };
+              });
+            }
+          } catch (innerErr) {
+            // Rollback created exam & any partially restored marks on error
+            await deleteExamDb(examId, tenantId).catch((rbErr) =>
+              console.warn('[RestoreExam] Rollback cleanup warning:', rbErr)
+            );
+            throw innerErr;
+          }
+
+          return { ok: true as const, exam: restoredExam, restoredMarksCount };
+        });
+
+        if (outcome.ok === false) {
+          return res.status(outcome.status).json({ success: false, error: outcome.error });
+        }
+
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'OVERRIDE',
+          module: 'ExamResultManagement',
+          target_id: examId,
+          details: `রিসাইকেল বিন থেকে পরীক্ষা পুনরুদ্ধার করা হয়েছে: ${validation.payload.title_bn} (${outcome.restoredMarksCount}টি নম্বরসহ)।`,
+          severity: 'high',
+          compliance_tag: 'EXAM_RESTORED',
+        });
+
+        return res.json({
+          success: true,
+          data: { exam: outcome.exam, restoredMarksCount: outcome.restoredMarksCount },
+        });
+      } catch (error: any) {
+        return res.status(500).json({
+          success: false,
+          error: toSafeClientError(error, 'পরীক্ষা পুনরুদ্ধার করতে সার্ভারে সমস্যা হয়েছে।'),
+        });
+      }
+    }
+  );
 
   app.get('/api/exams/marks', verifyTenantGuard, async (req: AuthRequest, res) => {
     try {
@@ -390,12 +591,15 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
           return res.json({ success: true, data: ownPublishedMarks });
         }
 
-        // Non-academic staff (accountant, librarian, hostel_super, admission_officer, etc.) only see published exam marks
-        const publishedOnlyMarks = (list || []).filter((m: any) => {
-          const exId = String(m.exam_id || m.examId || m.metaPayload?.exam_id || '');
-          return Boolean(exId && publishedExamIds.has(exId));
-        });
-        return res.json({ success: true, data: publishedOnlyMarks });
+        // Academic office_staff can view published results for document/certificate generation; unrelated roles (librarian, hostel_super, accountant, admission_officer) do not receive class-wide academic marks
+        if (hasRoleMatch(req.user, ['office_staff'])) {
+          const publishedOnlyMarks = (list || []).filter((m: any) => {
+            const exId = String(m.exam_id || m.examId || m.metaPayload?.exam_id || '');
+            return Boolean(exId && publishedExamIds.has(exId));
+          });
+          return res.json({ success: true, data: publishedOnlyMarks });
+        }
+        return res.json({ success: true, data: [] });
       }
 
       res.json({ success: true, data: list });
@@ -438,12 +642,20 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         };
 
         const outcome = await runWithExamLocks(lockKeys, async () => {
-          const [tenantExams, tenantStudents, tenantSettings, instRaw] = await Promise.all([
+          const [tenantExams, tenantStudents, tenantTeachers, tenantSettings, instRaw] = await Promise.all([
             getExams(tenantId),
             getStudents(tenantId),
+            getTeachers(tenantId),
             resolveTenantRecord(tenantId),
             getInstitutionRawById(tenantId).catch(() => null),
           ]);
+
+          const teacherScope = resolveTeacherAssignmentScope({
+            user: req.user,
+            tenantTeachers: tenantTeachers || [],
+            tenantClasses: tenantSettings?.classes || [],
+            tenantSubjects: tenantSettings?.subjects || [],
+          });
 
           const validated = validateAndRecalculateMarksBatch({
             items: rawItems,
@@ -451,9 +663,11 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
             tenantExams,
             tenantStudents,
             tenantSubjects: tenantSettings?.subjects || [],
+            tenantClasses: tenantSettings?.classes || [],
             isMadrasa: isMadrasaCategory(instRaw?.category),
             actorUid: String(req.user?.uid || 'unknown'),
             actorRole: String(req.user?.role || 'teacher'),
+            teacherScope,
           });
 
           if (validated.ok === false) {

@@ -9,9 +9,7 @@ import {
   Clock,
   Sparkles,
   Smartphone,
-  PhoneCall,
-  Mail,
-  Filter,
+  AlertTriangle,
 } from 'lucide-react';
 
 import { WhatsAppBotPortal } from './WhatsAppBotPortal';
@@ -38,9 +36,10 @@ export const CommunicationPortal: React.FC = () => {
   const {
     institution,
     smsLogs,
-    sendSMSNotification,
+    dispatchServerSMS,
+    dispatchServerSMSBatch,
+    tenantMessagingSummary,
     showToast,
-    getInstitutionSmsGateways,
     currentUserRole,
     currentUserRoles = [],
     currentUserDetails,
@@ -65,13 +64,11 @@ export const CommunicationPortal: React.FC = () => {
     isSuperAdmin || effectiveRoles.some((r) => WHATSAPP_BOT_ROLES.includes(r))
   );
 
-  const instSmsGateways = getInstitutionSmsGateways ? getInstitutionSmsGateways(institution.id) : [];
-  const totalSmsCredits = instSmsGateways.reduce((sum: number, gw: any) => {
-    const explicit = Number(gw.balance_credits);
-    if (Number.isFinite(explicit) && explicit > 0) return sum + explicit;
-    const bal = Number(gw.balance) || 0;
-    return sum + Math.round(bal / 0.35);
-  }, 0);
+  const smsQuota = tenantMessagingSummary?.quota;
+  const globalSmsOn = tenantMessagingSummary?.global_sms_enabled ?? true;
+  const isSmsActive = Boolean(globalSmsOn && (smsQuota?.sms_enabled ?? true));
+  const totalSmsCredits = Number(smsQuota?.sms_remaining ?? 0);
+  const [isSendingBulk, setIsSendingBulk] = useState(false);
 
   const activeStudents = (students || []).filter((s) => s.status !== 'transferred');
   const activeTeachers = (teachers || []).filter((t) => t.status !== 'inactive' && t.status !== 'resigned');
@@ -107,10 +104,14 @@ export const CommunicationPortal: React.FC = () => {
     if (tmpl) setSmsText(tmpl.text);
   };
 
-  const handleSend = (e: React.FormEvent) => {
+  const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canBroadcastSms) {
       showToast('বাল্ক এসএমএস পাঠানোর অনুমতি আপনার নেই।', 'error');
+      return;
+    }
+    if (!isSmsActive) {
+      showToast('আপনার প্রতিষ্ঠানের বাল্ক SMS সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে।', 'warning');
       return;
     }
     const trimmedMsg = smsText.trim();
@@ -119,43 +120,96 @@ export const CommunicationPortal: React.FC = () => {
       return;
     }
 
+    const targets: Array<{ mobile: string; name: string; template: 'Notice' | 'General' }> = [];
     if (recipientGroup === 'all_students') {
-      const targets = activeStudents.filter((s) => Boolean((s.guardian_mobile || s.mobile || '').trim()));
+      activeStudents.forEach((s) => {
+        const mob = (s.guardian_mobile || s.mobile || '').trim();
+        if (mob) targets.push({ mobile: mob, name: s.name_bn, template: 'Notice' });
+      });
       if (targets.length === 0) {
         showToast('সক্রিয় কোনো শিক্ষার্থীর অভিভাবকের মোবাইল নম্বর পাওয়া যায়নি।', 'warning');
         return;
       }
-      targets.forEach((s) => {
-        sendSMSNotification((s.guardian_mobile || s.mobile || '').trim(), s.name_bn, 'Bulk Broadcast', trimmedMsg);
-      });
-      showToast(`মোট ${targets.length} জন শিক্ষার্থীর অভিভাবকের নিকট বাল্ক এসএমএস পাঠানো হয়েছে।`, 'success');
     } else if (recipientGroup === 'all_teachers') {
-      const teacherTargets = activeTeachers.filter((t) => Boolean((t.mobile || '').trim()));
-      const staffTargets = activeStaff.filter((st) => Boolean((st.mobile || '').trim()));
-      const totalTargets = teacherTargets.length + staffTargets.length;
-      if (totalTargets === 0) {
+      activeTeachers.forEach((t) => {
+        if ((t.mobile || '').trim()) targets.push({ mobile: t.mobile.trim(), name: t.name_bn, template: 'Notice' });
+      });
+      activeStaff.forEach((st) => {
+        if ((st.mobile || '').trim()) targets.push({ mobile: st.mobile.trim(), name: st.name_bn, template: 'Notice' });
+      });
+      if (targets.length === 0) {
         showToast('কোনো সক্রিয় শিক্ষক বা স্টাফের মোবাইল নম্বর পাওয়া যায়নি।', 'warning');
         return;
       }
-      teacherTargets.forEach((t) => {
-        sendSMSNotification(t.mobile.trim(), t.name_bn, 'Teacher Alert', trimmedMsg);
-      });
-      staffTargets.forEach((st) => {
-        sendSMSNotification(st.mobile.trim(), st.name_bn, 'Staff Alert', trimmedMsg);
-      });
-      showToast(`মোট ${totalTargets} জন শিক্ষক ও স্টাফের নিকট এসএমএস পাঠানো হয়েছে।`, 'success');
     } else {
       const cleanMobile = customMobile.trim();
       if (!cleanMobile || !/^[0-9+\-\s]{7,20}$/.test(cleanMobile)) {
         showToast('অনুগ্রহ করে একটি বৈধ মোবাইল নম্বর লিখুন (যেমন: 017xxxxxxxx)।', 'warning');
         return;
       }
-      sendSMSNotification(cleanMobile, 'নির্ধারিত প্রাপক', 'Custom SMS', trimmedMsg);
-      showToast(`এসএমএস সফলভাবে পাঠানো হয়েছে: ${cleanMobile}`, 'success');
+      targets.push({ mobile: cleanMobile, name: 'নির্ধারিত প্রাপক', template: 'General' });
     }
 
-    setSmsText('');
-    setSelectedTemplate('none');
+    const isUnicode = /[^\x00-\x7F]/.test(trimmedMsg);
+    const partsPerSms = trimmedMsg.length <= (isUnicode ? 70 : 160) ? 1 : Math.ceil(trimmedMsg.length / (isUnicode ? 67 : 153));
+    const estimatedUnits = targets.length * partsPerSms;
+    if (estimatedUnits > totalSmsCredits) {
+      showToast(
+        `পর্যাপ্ত SMS ব্যালেন্স নেই (প্রয়োজন: ${estimatedUnits} টি, বাকি: ${totalSmsCredits} টি)। নতুন প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।`,
+        'warning'
+      );
+      return;
+    }
+
+    setIsSendingBulk(true);
+    try {
+      if (targets.length === 1) {
+        const t = targets[0];
+        const res = await dispatchServerSMS({
+          to: t.mobile,
+          recipient_name: t.name,
+          template_type: t.template,
+          message: trimmedMsg,
+          silent: true,
+        });
+        if (res.success) {
+          showToast(
+            res.mode === 'central_sandbox'
+              ? '১ টি এসএমএস স্যান্ডবক্স মোডে প্রেরিত হয়েছে (ক্রেডিট কাটা হয়নি)।'
+              : '১ টি এসএমএস সফলভাবে পাঠানো হয়েছে।',
+            'success'
+          );
+          setSmsText('');
+          setSelectedTemplate('none');
+        } else {
+          showToast(res.error || 'এসএমএস পাঠানো যায়নি।', 'warning');
+        }
+      } else {
+        const res = await dispatchServerSMSBatch({
+          items: targets.map((t) => ({
+            to: t.mobile,
+            recipient_name: t.name,
+            template_type: t.template,
+            message: trimmedMsg,
+          })),
+          silent: true,
+        });
+        if (res.success) {
+          const modeSuffix =
+            res.mode === 'central_sandbox' ? ' (স্যান্ডবক্স মোড — ক্রেডিট কাটা হয়নি)' : '';
+          showToast(
+            `মোট ${res.sent_count} টি এসএমএস সফলভাবে পাঠানো হয়েছে${res.failed_count > 0 ? ` (${res.failed_count} টি ব্যর্থ)` : ''}${modeSuffix}।`,
+            res.failed_count > 0 ? 'warning' : 'success'
+          );
+          setSmsText('');
+          setSelectedTemplate('none');
+        } else {
+          showToast(res.error || 'বাল্ক এসএমএস পাঠানো যায়নি।', 'warning');
+        }
+      }
+    } finally {
+      setIsSendingBulk(false);
+    }
   };
 
   const instSmsLogs = smsLogs.filter((log: any) => !log.institution_id || log.institution_id === institution.id);
@@ -234,10 +288,32 @@ export const CommunicationPortal: React.FC = () => {
           </div>
 
           {canBroadcastSms && (
-            <div className="flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950 px-3 py-1.5 rounded-xl border border-emerald-200">
-              <Smartphone className="w-4 h-4 text-emerald-600" />
-              <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                ক্রেডিট: <strong>{totalSmsCredits.toLocaleString('bn-BD')} টি</strong>
+            <div
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
+                !isSmsActive || totalSmsCredits <= 0
+                  ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900'
+              }`}
+            >
+              <Smartphone
+                className={`w-4 h-4 ${
+                  !isSmsActive || totalSmsCredits <= 0 ? 'text-rose-600' : 'text-emerald-600'
+                }`}
+              />
+              <span
+                className={`text-xs font-bold tabular-nums ${
+                  !isSmsActive || totalSmsCredits <= 0
+                    ? 'text-rose-800 dark:text-rose-300'
+                    : 'text-emerald-800 dark:text-emerald-300'
+                }`}
+              >
+                {isSmsActive ? (
+                  <>
+                    বাকি SMS: <strong>{totalSmsCredits.toLocaleString('en-US')} টি</strong>
+                  </>
+                ) : (
+                  'SMS সার্ভিস বন্ধ'
+                )}
               </span>
             </div>
           )}
@@ -314,7 +390,16 @@ export const CommunicationPortal: React.FC = () => {
               <div className="flex items-center justify-between mb-1">
                 <label className="font-semibold">এসএমএস বার্তা লিখুন (বাংলা/English) *</label>
                 <span className="text-[10px] text-slate-400 font-mono">
-                  {smsText.length} অক্ষর | {Math.ceil(smsText.length / 70) || 1} SMS
+                  {(() => {
+                    const isUni = /[^\x00-\x7F]/.test(smsText);
+                    const parts =
+                      smsText.length === 0
+                        ? 1
+                        : smsText.length <= (isUni ? 70 : 160)
+                        ? 1
+                        : Math.ceil(smsText.length / (isUni ? 67 : 153));
+                    return `${smsText.length} অক্ষর (${isUni ? 'Unicode' : 'ASCII'}) | ${parts} SMS`;
+                  })()}
                 </span>
               </div>
               <textarea
@@ -347,12 +432,24 @@ export const CommunicationPortal: React.FC = () => {
               </div>
             </div>
 
+            {(!isSmsActive || totalSmsCredits <= 0) && (
+              <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {!isSmsActive
+                    ? 'আপনার প্রতিষ্ঠানের বাল্ক SMS সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে।'
+                    : 'আপনার SMS ব্যালেন্স শূন্য। নতুন SMS প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।'}
+                </span>
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md flex items-center justify-center gap-2"
+              disabled={!isSmsActive || totalSmsCredits <= 0 || isSendingBulk}
+              className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer"
             >
               <Send className="w-4 h-4" />
-              <span>এসএমএস ব্রডকাস্ট করুন (Send Now)</span>
+              <span>{isSendingBulk ? 'এসএমএস পাঠানো হচ্ছে...' : 'এসএমএস ব্রডকাস্ট করুন (Send Now)'}</span>
             </button>
           </form>
         </div>
@@ -372,18 +469,32 @@ export const CommunicationPortal: React.FC = () => {
                 <p className="text-[10px] text-slate-400 mt-0.5">এসএমএস পাঠালে তাৎক্ষণিক ডেলিভারি স্ট্যাটাস এখানে দেখা যাবে</p>
               </div>
             ) : (
-              instSmsLogs.slice(0, 8).map((log) => (
-                <div key={log.id} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border text-[11px]">
-                  <div className="flex items-center justify-between text-slate-400">
-                    <span className="font-mono font-bold text-indigo-700 dark:text-indigo-400">{log.recipient_mobile}</span>
-                    <span>{log.sent_at}</span>
+              instSmsLogs.slice(0, 25).map((log) => {
+                const isFailed = log.status === 'Failed';
+                const isSandbox = log.mode === 'central_sandbox';
+                const badgeClass = isFailed
+                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                  : isSandbox
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+                const badgeLabel = isFailed
+                  ? log.delivery_status || 'ব্যর্থ (Failed)'
+                  : isSandbox
+                  ? log.delivery_status || 'স্যান্ডবক্স মোড'
+                  : log.delivery_status || 'ডেলিভার্ড';
+                return (
+                  <div key={log.id} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 text-[11px]">
+                    <div className="flex items-center justify-between text-slate-400">
+                      <span className="font-mono font-bold text-indigo-700 dark:text-indigo-400">{log.recipient_mobile}</span>
+                      <span>{log.sent_at}</span>
+                    </div>
+                    <p className="text-slate-700 dark:text-slate-300 font-medium mt-1">{log.message}</p>
+                    <span className={`mt-1.5 inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClass}`}>
+                      {badgeLabel}
+                    </span>
                   </div>
-                  <p className="text-slate-700 dark:text-slate-300 font-medium mt-1">{log.message}</p>
-                  <span className="mt-1 inline-block px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-800">
-                    {log.delivery_status} (ডেলিভার্ড)
-                  </span>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

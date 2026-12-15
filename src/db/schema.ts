@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { integer, pgTable, serial, text, timestamp, jsonb, boolean } from 'drizzle-orm/pg-core';
+import { integer, pgTable, real, serial, text, timestamp, jsonb, boolean } from 'drizzle-orm/pg-core';
 
 export const institutions = pgTable('institutions', {
   id: serial('id').primaryKey(),
@@ -201,7 +201,7 @@ export const examMarks = pgTable('exam_marks', {
   examId: text('exam_id').notNull(),
   studentId: text('student_id').notNull(),
   subjectId: text('subject_id').notNull(),
-  marks: integer('marks').notNull(),
+  marks: real('marks').notNull(),
   metaPayload: jsonb('meta_payload'),
   createdAt: timestamp('created_at').defaultNow(),
 });

@@ -21,8 +21,10 @@ export type ExamResultTab =
 
 export interface MarkEntryRowState {
   written: number;
+  mcq: number;
   viva: number;
   writtenText?: string;
+  mcqText?: string;
   vivaText?: string;
   is_absent?: boolean;
   hasSavedRecord?: boolean;
@@ -44,6 +46,8 @@ export interface TabulationRowItem {
   student: any;
   subjectBreakdown: SubjectBreakdownItem[];
   enteredCount: number;
+  requiredSubjectsCount: number;
+  isFullyEvaluated: boolean;
   totalObtained: number;
   totalFull: number;
   failCount: number;
@@ -121,6 +125,8 @@ export function computeTabulationData(params: {
     isMadrasa,
   } = params;
 
+  const requiredSubjectsCount = classSubjects.length;
+
   const list = classStudents.map((std) => {
     const stdMarks = examMarks.filter(
       (m) => m.exam_id === selectedExamId && doesMarkMatchStudent(m, std)
@@ -141,6 +147,7 @@ export function computeTabulationData(params: {
         rawActiveInput &&
           (rawActiveInput.is_absent ||
             (rawActiveInput.writtenText !== undefined ? rawActiveInput.writtenText !== '' : true) ||
+            (rawActiveInput.mcqText !== undefined && rawActiveInput.mcqText !== '') ||
             (rawActiveInput.vivaText !== undefined ? rawActiveInput.vivaText !== '' : true))
       );
       const activeInput = activeInputHasValue ? rawActiveInput : undefined;
@@ -165,7 +172,14 @@ export function computeTabulationData(params: {
       let isSubAbsent = false;
       if (activeInput) {
         isSubAbsent = Boolean(activeInput.is_absent);
-        ob = isSubAbsent ? 0 : (Number(activeInput.written) || 0) + (Number(activeInput.viva) || 0);
+        ob = isSubAbsent
+          ? 0
+          : Math.round(
+              ((Number(activeInput.written) || 0) +
+                (Number(activeInput.mcq) || 0) +
+                (Number(activeInput.viva) || 0)) *
+                100
+            ) / 100;
       } else if (found) {
         isSubAbsent = Boolean(found.is_absent);
         ob = resolveObtainedMarks(found);
@@ -198,6 +212,7 @@ export function computeTabulationData(params: {
       };
     });
 
+    totalObtained = Math.round(totalObtained * 100) / 100;
     const avgGpa =
       enteredCount > 0 ? (failCount > 0 ? 0.0 : Number((totalGpaPoints / enteredCount).toFixed(2))) : 0;
 
@@ -206,11 +221,15 @@ export function computeTabulationData(params: {
         ? { grade: 'অপ্রকাশিত', letter: 'অপ্রকাশিত', color: 'text-slate-400' }
         : getOverallGradeFromGpa(avgGpa, failCount, absentCount, enteredCount, isMadrasa);
     const isPassed = enteredCount > 0 && failCount === 0 && avgGpa >= 1.0;
+    const isFullyEvaluated =
+      requiredSubjectsCount > 0 ? enteredCount >= requiredSubjectsCount : enteredCount > 0;
 
     return {
       student: std,
       subjectBreakdown,
       enteredCount,
+      requiredSubjectsCount,
+      isFullyEvaluated,
       totalObtained,
       totalFull,
       failCount,
@@ -228,6 +247,7 @@ export function computeTabulationData(params: {
       {
         isPassed: a.isPassed,
         hasMarks: a.enteredCount > 0,
+        isFullyEvaluated: a.isFullyEvaluated,
         gpa: a.gpa,
         totalObtained: a.totalObtained,
         rollNo: a.student?.roll_no,
@@ -235,6 +255,7 @@ export function computeTabulationData(params: {
       {
         isPassed: b.isPassed,
         hasMarks: b.enteredCount > 0,
+        isFullyEvaluated: b.isFullyEvaluated,
         gpa: b.gpa,
         totalObtained: b.totalObtained,
         rollNo: b.student?.roll_no,

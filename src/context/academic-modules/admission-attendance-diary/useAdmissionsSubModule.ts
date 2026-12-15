@@ -177,12 +177,6 @@ export function useAdmissionsSubModule({
       `ভর্তি আবেদন দাখিল হয়েছে: ${savedApp.applicant_name_bn}`
     );
 
-    sendSMSNotification(
-      savedApp.guardian_mobile,
-      savedApp.applicant_name_bn,
-      'Admission',
-      `মুহতারাম অভিভাবক, আপনার সন্তান ${savedApp.applicant_name_bn} এর ভর্তি আবেদন (নং ${savedApp.application_no}) সফলভাবে গৃহীত হয়েছে। ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}।`
-    );
     showToast(
       syncedToServer
         ? `ভর্তি আবেদন সার্ভারে সফলভাবে দাখিল হয়েছে (আবেদন নং: ${savedApp.application_no})`
@@ -219,10 +213,11 @@ export function useAdmissionsSubModule({
       options?.official_admission_fee ??
       target.official_admission_fee ??
       classObj?.admission_fee ??
-      target.application_fee ??
-      1500;
-    const parsedFee = Number(rawAdmissionFee);
-    const resolvedAdmissionFee = Number.isFinite(parsedFee) ? Math.max(0, parsedFee) : 1500;
+      target.application_fee;
+    const hasExplicitAdmissionFee =
+      rawAdmissionFee !== undefined && rawAdmissionFee !== null && String(rawAdmissionFee).trim() !== '';
+    const parsedFee = hasExplicitAdmissionFee ? Number(rawAdmissionFee) : NaN;
+    const resolvedAdmissionFee = Number.isFinite(parsedFee) ? Math.max(0, parsedFee) : 0;
     const resolvedPaymentStatus: 'Paid' | 'Unpaid' =
       options?.admission_payment_status ??
       (target.payment_status === 'Paid' ? 'Paid' : 'Unpaid');
@@ -257,10 +252,11 @@ export function useAdmissionsSubModule({
       nextStdNumForId = built.nextStdNumForId;
       let finalStd = built.newStd;
       let atomicApprovedOnServer = false;
+      let serverApprovedInvoice: any = null;
 
       if (online) {
         try {
-          const isPaidOnApproval = resolvedPaymentStatus === 'Paid' || resolvedAdmissionFee === 0;
+          const isPaidOnApproval = resolvedPaymentStatus === 'Paid' || (hasExplicitAdmissionFee && resolvedAdmissionFee === 0);
           const approveRes = await fetchWithAuthRetry(
             `/api/admissions/${encodeURIComponent(id)}/approve`,
             {
@@ -271,7 +267,7 @@ export function useAdmissionsSubModule({
                 section_id: finalStd.section_id || 'ক',
                 review_notes: reviewNotes ?? target.review_notes,
                 uploaded_documents: mergedDocs,
-                admission_fee_amount: resolvedAdmissionFee,
+                ...(hasExplicitAdmissionFee ? { admission_fee_amount: resolvedAdmissionFee } : {}),
                 paid_amount: isPaidOnApproval ? resolvedAdmissionFee : 0,
               }),
             },
@@ -282,6 +278,7 @@ export function useAdmissionsSubModule({
             const srvStd = approveJson?.data?.student;
             const srvAdm = approveJson?.data?.admission;
             const srvInv = approveJson?.data?.invoice;
+            serverApprovedInvoice = srvInv || null;
             if (srvStd) {
               finalStd = {
                 ...finalStd,
@@ -355,24 +352,39 @@ export function useAdmissionsSubModule({
       });
 
       try {
-        const isPaidOnApproval = resolvedPaymentStatus === 'Paid' || resolvedAdmissionFee === 0;
+        const syncedTotal = Number(serverApprovedInvoice?.total_amount ?? resolvedAdmissionFee) || 0;
+        const isPaidOnApproval =
+          serverApprovedInvoice?.status === 'Paid' ||
+          resolvedPaymentStatus === 'Paid' ||
+          syncedTotal === 0;
+        const syncedPaid =
+          serverApprovedInvoice?.paid_amount !== undefined
+            ? Number(serverApprovedInvoice.paid_amount) || 0
+            : isPaidOnApproval
+            ? syncedTotal
+            : 0;
+        const syncedDue = Math.max(0, syncedTotal - syncedPaid);
+        const syncedStatus: 'Paid' | 'Partial' | 'Unpaid' =
+          syncedDue <= 0 ? 'Paid' : syncedPaid > 0 ? 'Partial' : 'Unpaid';
         const createdInvoice = collectFeePayment({
-          id: `inv-adm-${finalStd.student_id}`,
+          id: String(serverApprovedInvoice?.id || `inv-adm-${finalStd.student_id}`),
           institution_id: resolvedAppInst,
           invoice_no: admissionInvoiceNo || `ADM-INV-${finalStd.student_id}`,
           student_id: finalStd.student_id,
           student_name: finalStd.name_bn,
           class_id: finalStd.class_id,
-          total_amount: resolvedAdmissionFee,
-          paid_amount: isPaidOnApproval ? resolvedAdmissionFee : 0,
-          due_amount: isPaidOnApproval ? 0 : resolvedAdmissionFee,
-          status: isPaidOnApproval ? 'Paid' : 'Unpaid',
-          month: `ভর্তি ফি ${activeSession}`,
+          total_amount: syncedTotal,
+          paid_amount: syncedPaid,
+          due_amount: syncedDue,
+          status: syncedStatus,
+          month: serverApprovedInvoice?.month || `ভর্তি ফি ${activeSession}`,
           year: Number(activeSession) || year,
-          payment_method: isPaidOnApproval ? 'অনলাইন / ক্যাশ' : 'বকেয়া (ফি লেজার)',
-          payment_date: new Date().toISOString().split('T')[0],
-          collected_by: isPaidOnApproval ? 'ভর্তি শাখা' : 'বকেয়া লেজার (ভর্তি শাখা)',
-          items: [{ head_id: 'ft-adm', head_name: 'ভর্তি ফি', amount: resolvedAdmissionFee }],
+          payment_method: serverApprovedInvoice?.payment_method || 'Cash',
+          payment_date: syncedPaid > 0 ? new Date().toISOString().split('T')[0] : '',
+          collected_by: syncedPaid > 0 ? 'ভর্তি শাখা' : 'বকেয়া লেজার (ভর্তি শাখা)',
+          items: Array.isArray(serverApprovedInvoice?.items) && serverApprovedInvoice.items.length > 0
+            ? serverApprovedInvoice.items
+            : [{ head_id: 'ft-adm', head_name: 'ভর্তি ফি', amount: syncedTotal }],
           qr_token: `QR-REC-ADM-${finalStd.student_id}-VERIFIED`,
           _skipServerSync: atomicApprovedOnServer,
         });

@@ -220,6 +220,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         }
       }
 
+      let sanitizedPayrollRecords: any[] | undefined;
       if (req.body?.payrollRecords !== undefined) {
         if (!canWritePayroll) {
           return res.status(403).json({
@@ -230,22 +231,120 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         if (
           !Array.isArray(req.body.payrollRecords) ||
           req.body.payrollRecords.length > 500 ||
-          !req.body.payrollRecords.every(
-            (p: any) =>
-              Boolean(p) &&
-              typeof p === 'object' &&
-              !Array.isArray(p) &&
-              Number.isFinite(Number(p.net_salary)) &&
-              Number(p.net_salary) >= 0 &&
-              Number.isFinite(Number(p.basic_salary ?? 0)) &&
-              Number(p.basic_salary ?? 0) >= 0
-          )
+          !req.body.payrollRecords.every((p: any) => Boolean(p) && typeof p === 'object' && !Array.isArray(p))
         ) {
           return res.status(400).json({
             success: false,
             error: 'অবৈধ পেরোল ডাটা ফরম্যাট।',
           });
         }
+
+        const isValidNonNegMoney = (v: unknown) => {
+          const n = Number(v ?? 0);
+          return Number.isFinite(n) && n >= 0 && n <= 50_000_000;
+        };
+
+        const existingBundleForPayroll = await getTenantSettingsBundle(tenantId);
+        const prevPayrollList = Array.isArray(existingBundleForPayroll?.payrollRecords)
+          ? existingBundleForPayroll.payrollRecords
+          : [];
+        const prevPayrollById = new Map<string, any>();
+        for (const prevRec of prevPayrollList) {
+          if (prevRec && typeof prevRec === 'object' && prevRec.id) {
+            prevPayrollById.set(String(prevRec.id), prevRec);
+          }
+        }
+
+        const incomingIds = new Set<string>();
+        const validatedPayroll: any[] = [];
+        for (const rawRec of req.body.payrollRecords) {
+          const recId = String(rawRec.id || '').trim();
+          if (recId) incomingIds.add(recId);
+          if (
+            !isValidNonNegMoney(rawRec.basic_salary) ||
+            !isValidNonNegMoney(rawRec.housing_allowance) ||
+            !isValidNonNegMoney(rawRec.medical_allowance) ||
+            !isValidNonNegMoney(rawRec.special_bonus) ||
+            !isValidNonNegMoney(rawRec.provident_fund) ||
+            !isValidNonNegMoney(rawRec.attendance_deduction) ||
+            !isValidNonNegMoney(rawRec.advance_deduction) ||
+            !isValidNonNegMoney(rawRec.net_salary)
+          ) {
+            return res.status(400).json({
+              success: false,
+              error: 'অবৈধ পেরোল অঙ্ক: মূল বেতন, ভাতা, বোনাস ও কর্তন অ-ঋণাত্মক বৈধ সংখ্যা হতে হবে।',
+            });
+          }
+
+          const basic = Math.round(Number(rawRec.basic_salary ?? 0));
+          const housing = Math.round(Number(rawRec.housing_allowance ?? 0));
+          const medical = Math.round(Number(rawRec.medical_allowance ?? 0));
+          const bonus = Math.round(Number(rawRec.special_bonus ?? 0));
+          const pf = Math.round(Number(rawRec.provident_fund ?? 0));
+          const attDed = Math.round(Number(rawRec.attendance_deduction ?? 0));
+          const advDed = Math.round(Number(rawRec.advance_deduction ?? 0));
+          const computedNet = Math.max(0, basic + housing + medical + bonus - pf - attDed - advDed);
+          const nextStatus = String(rawRec.status || '').trim() === 'Paid' ? 'Paid' : 'Pending';
+
+          const prevRec = recId ? prevPayrollById.get(recId) : undefined;
+          if (prevRec && String(prevRec.status || '').trim() === 'Paid') {
+            const prevNet = Math.round(Number(prevRec.net_salary ?? 0));
+            const prevBasic = Math.round(Number(prevRec.basic_salary ?? 0));
+            const prevPerson = String(prevRec.person_id || prevRec.teacher_id || '').trim();
+            const nextPerson = String(rawRec.person_id || rawRec.teacher_id || '').trim();
+            const prevMonth = String(prevRec.month || '').trim();
+            const nextMonth = String(rawRec.month || '').trim();
+            const incomingNet = Math.round(Number(rawRec.net_salary ?? computedNet));
+            if (
+              nextStatus !== 'Paid' ||
+              incomingNet !== prevNet ||
+              basic !== prevBasic ||
+              (prevPerson && nextPerson && prevPerson !== nextPerson) ||
+              (prevMonth && nextMonth && prevMonth !== nextMonth)
+            ) {
+              return res.status(409).json({
+                success: false,
+                error: 'পরিশোধিত (Paid) পেরোল রেকর্ড পরিবর্তন বা পেন্ডিং অবস্থায় ফেরত নেওয়া যাবে না।',
+              });
+            }
+            validatedPayroll.push({
+              ...prevRec,
+              institution_id: tenantId,
+            });
+            continue;
+          }
+
+          validatedPayroll.push({
+            ...rawRec,
+            basic_salary: basic,
+            housing_allowance: housing,
+            medical_allowance: medical,
+            special_bonus: bonus,
+            provident_fund: pf,
+            attendance_deduction: attDed,
+            advance_deduction: advDed,
+            net_salary: computedNet,
+            status: nextStatus,
+            institution_id: tenantId,
+          });
+        }
+
+        // Prevent deletion of previously Paid payroll records
+        for (const prevRec of prevPayrollList) {
+          if (
+            prevRec &&
+            String(prevRec.status || '').trim() === 'Paid' &&
+            prevRec.id &&
+            !incomingIds.has(String(prevRec.id))
+          ) {
+            return res.status(409).json({
+              success: false,
+              error: 'পরিশোধিত (Paid) পেরোল রেকর্ড তালিকা থেকে মুছে ফেলা যাবে না।',
+            });
+          }
+        }
+
+        sanitizedPayrollRecords = pinTenantCollectionArray(validatedPayroll, tenantId, 500);
       }
 
       if (req.body?.issuedDocuments !== undefined && !canWriteAdmin) {
@@ -282,8 +381,8 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
             ? pinTenantCollectionArray(req.body.feeStructures, tenantId, 300)
             : undefined,
         payrollRecords:
-          canWritePayroll && Array.isArray(req.body?.payrollRecords)
-            ? pinTenantCollectionArray(req.body.payrollRecords, tenantId, 500)
+          canWritePayroll && Array.isArray(sanitizedPayrollRecords)
+            ? sanitizedPayrollRecords
             : undefined,
       });
 
@@ -308,6 +407,18 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
           details: `পেরোল শিট আপডেট/সংরক্ষণ করা হয়েছে (মোট রেকর্ড: ${Array.isArray(updated.payrollRecords) ? updated.payrollRecords.length : 0})`,
           severity: 'medium',
           compliance_tag: 'PAYROLL_UPDATED',
+        });
+      }
+
+      if (req.body?.feeStructures !== undefined) {
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'UPDATE',
+          module: 'FeeStructure',
+          target_id: tenantId,
+          details: `ফি চার্ট ও স্কেল আপডেট করা হয়েছে (মোট খাত: ${Array.isArray(updated.feeStructures) ? updated.feeStructures.length : 0})`,
+          severity: 'low',
+          compliance_tag: 'FEE_STRUCTURES_UPDATED',
         });
       }
 

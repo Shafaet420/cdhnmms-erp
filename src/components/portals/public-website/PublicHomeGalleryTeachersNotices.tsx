@@ -9,6 +9,7 @@ import {
 import heroCampusImg from '../../../assets/images/madrasah_campus_hero_1790856913447.jpg';
 import { PublicWebsiteTab } from './types';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 
 interface PublicHomeGalleryTeachersNoticesProps {
   institution: any;
@@ -132,17 +133,14 @@ export const PublicHomeGalleryTeachersNotices: React.FC<PublicHomeGalleryTeacher
               className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md hover:border-emerald-500/50 transition-all cursor-pointer group flex flex-col"
             >
               <div className="relative aspect-[4/4.2] sm:aspect-auto sm:h-52 bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                {teacher.photo_url && isSafeClientUrl(teacher.photo_url, false) ? (
-                  <img
-                    src={teacher.photo_url}
-                    alt={teacher.name_bn}
-                    className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-emerald-50/70 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400">
-                    <GraduationCap className="w-12 h-12 opacity-60" />
-                  </div>
-                )}
+                <EmployeeAvatar
+                  photoUrl={teacher.photo_url}
+                  gender={teacher.gender}
+                  name={teacher.name_bn}
+                  variant="card"
+                  className="w-full h-full border-0"
+                  imgClassName="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                />
                 <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
                   সক্রিয় শিক্ষক
                 </div>

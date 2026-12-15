@@ -22,23 +22,20 @@ interface GatewaysManagementTabProps {
 export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
   externalEditingPayment,
   setExternalEditingPayment,
-  externalEditingSMS,
-  setExternalEditingSMS,
 }) => {
   const {
-    smsGateways,
     updatePaymentGateway,
-    updateSMSGateway,
-    setActiveSMSGateway,
-    testSMSGatewayConnection,
-    sendSMSNotification,
+    dispatchServerSMS,
+    tenantMessagingSummary,
+    isMessagingQuotaLoading,
+    refreshMessagingQuota,
+    navigateToSuperAdminTab,
     showToast,
     institution,
     institutions,
     activeInstitutionId,
     switchInstitution,
     getInstitutionPaymentGateways,
-    getInstitutionSmsGateways,
     currentUserRole,
     currentUserRoles = [],
     currentUserDetails,
@@ -53,7 +50,6 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
   });
 
   const [activeSection, setActiveSection] = useState<'payment' | 'sms'>('payment');
-  const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [isStandeeModalOpen, setIsStandeeModalOpen] = useState(false);
   const [selectedInstId, setSelectedInstId] = useState<string>(() => {
     return isSuperAdmin ? (activeInstitutionId || institution.id || 'inst-001') : institution.id;
@@ -66,24 +62,35 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
   const effectiveInstId = isSuperAdmin ? selectedInstId : institution.id;
   const selectedInstitution = institutions.find((i) => i.id === effectiveInstId) || institution;
   const currentInstGateways = getInstitutionPaymentGateways(effectiveInstId);
-  const currentInstSmsGateways = getInstitutionSmsGateways ? getInstitutionSmsGateways(effectiveInstId) : smsGateways;
 
   const [localEditingPayment, setLocalEditingPayment] = useState<Record<string, Partial<PaymentGatewayConfig>>>({});
-  const [localEditingSMS, setLocalEditingSMS] = useState<Record<string, Partial<SMSGatewayConfig>>>({});
   const editingPayment = externalEditingPayment ?? localEditingPayment;
   const setEditingPayment = setExternalEditingPayment ?? setLocalEditingPayment;
-  const editingSMS = externalEditingSMS ?? localEditingSMS;
-  const setEditingSMS = setExternalEditingSMS ?? setLocalEditingSMS;
   const [simulatedGateway, setSimulatedGateway] = useState<PaymentGatewayConfig | null>(null);
 
   const handlePaymentChange = (provider: string, field: keyof PaymentGatewayConfig, value: any) => {
-    setEditingPayment((prev) => ({
-      ...prev,
-      [provider]: {
+    setEditingPayment((prev) => {
+      const nextProvider: Partial<PaymentGatewayConfig> = {
         ...(prev[provider] || {}),
         [field]: value,
-      },
-    }));
+      };
+      if (field === 'app_key' && typeof value === 'string' && value.trim()) {
+        nextProvider.clear_app_key = false;
+      }
+      if (field === 'app_secret' && typeof value === 'string' && value.trim()) {
+        nextProvider.clear_app_secret = false;
+      }
+      if (field === 'clear_app_key' && value === true) {
+        nextProvider.app_key = '';
+      }
+      if (field === 'clear_app_secret' && value === true) {
+        nextProvider.app_secret = '';
+      }
+      return {
+        ...prev,
+        [provider]: nextProvider,
+      };
+    });
   };
 
   const handleSavePayment = async (provider: string) => {
@@ -106,57 +113,8 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
     }
   };
 
-  const handleSMSChange = (provider: string, field: keyof SMSGatewayConfig, value: any) => {
-    setEditingSMS((prev) => ({
-      ...prev,
-      [provider]: {
-        ...(prev[provider] || {}),
-        [field]: value,
-      },
-    }));
-  };
-
-  const handleSaveSMS = async (provider: string) => {
-    if (!canManageGateways) {
-      showToast('অননুমোদিত: এসএমএস গেটওয়ে কনফিগার করার অনুমতি শুধুমাত্র প্রশাসকের।', 'error');
-      return;
-    }
-    const changes = editingSMS[provider];
-    if (changes && Object.keys(changes).length > 0) {
-      const ok = await updateSMSGateway(provider, changes, effectiveInstId);
-      if (ok !== false) {
-        setEditingSMS((prev) => {
-          const next = { ...prev };
-          delete next[provider];
-          return next;
-        });
-      }
-    } else {
-      showToast(`${provider} গেটওয়ে কনফিগারেশন অপরিবর্তিত।`, 'info');
-    }
-  };
-
-  const handleTestSMSConnection = async (provider: string) => {
-    setTestingProvider(provider);
-    await testSMSGatewayConnection(provider, effectiveInstId);
-    setTestingProvider(null);
-  };
-
-  const activeSMSGateway: SMSGatewayConfig =
-    currentInstSmsGateways.find((g) => g.is_active_default) ||
-    currentInstSmsGateways[0] || {
-      provider: 'Greenweb',
-      title_bn: 'গ্রিনওয়েব এসএমএস গেটওয়ে',
-      api_key: '',
-      sender_id: '',
-      api_endpoint: '',
-      balance: 0,
-      currency: 'BDT',
-      status: 'active',
-      is_enabled: true,
-      is_active_default: true,
-    };
   const enabledPaymentCount = currentInstGateways.filter((g) => g.is_enabled).length;
+  const smsBalanceBadge = `${Number(tenantMessagingSummary?.quota?.sms_remaining ?? 0).toLocaleString('en-US')} বাকি`;
 
   return (
     <div className="space-y-6">
@@ -164,7 +122,7 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
         activeSection={activeSection}
         onChangeSection={setActiveSection}
         enabledPaymentCount={enabledPaymentCount}
-        activeSMSProvider={activeSMSGateway?.provider || 'SMS'}
+        activeSMSProvider={smsBalanceBadge}
         isSuperAdmin={isSuperAdmin}
         selectedInstitution={selectedInstitution}
         institution={institution}
@@ -179,7 +137,7 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
 
       {!canManageGateways && (
         <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 font-semibold">
-          নিরাপত্তা নীতি: পেমেন্ট ও এসএমএস গেটওয়ের সংবেদনশীল তথ্য শুধুমাত্র প্রতিষ্ঠান প্রশাসক বা সুপার অ্যাডমিন পরিবর্তন করতে পারবেন।
+          নিরাপত্তা নীতি: পেমেন্ট গেটওয়ের সংবেদনশীল তথ্য শুধুমাত্র প্রতিষ্ঠান প্রশাসক বা সুপার অ্যাডমিন পরিবর্তন করতে পারবেন।
         </div>
       )}
 
@@ -192,6 +150,7 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
                 gateway={gw}
                 draftChanges={editingPayment[gw.provider]}
                 selectedInstitution={selectedInstitution}
+                canManage={canManageGateways}
                 onChange={handlePaymentChange}
                 onSave={handleSavePayment}
                 onOpenStandee={() => setIsStandeeModalOpen(true)}
@@ -205,17 +164,15 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
 
       {activeSection === 'sms' && (
         <SMSGatewaysSection
-          smsGateways={currentInstSmsGateways}
-          editingSMS={editingSMS}
-          activeSMSGateway={activeSMSGateway}
           selectedInstitution={selectedInstitution}
           effectiveInstId={effectiveInstId}
-          testingProvider={testingProvider}
-          onSMSChange={handleSMSChange}
-          onSaveSMS={handleSaveSMS}
-          onSetDefaultSMS={setActiveSMSGateway}
-          onTestSMSConnection={handleTestSMSConnection}
-          onSendSMSNotification={sendSMSNotification}
+          isSuperAdmin={isSuperAdmin}
+          canManage={canManageGateways}
+          messagingSummary={tenantMessagingSummary}
+          isQuotaLoading={isMessagingQuotaLoading}
+          onRefreshQuota={refreshMessagingQuota}
+          onDispatchTestSMS={dispatchServerSMS}
+          onOpenSuperAdminConsole={isSuperAdmin ? () => navigateToSuperAdminTab('sms') : undefined}
           showToast={showToast}
         />
       )}

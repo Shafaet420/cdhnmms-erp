@@ -9,23 +9,46 @@ export const normalizeInstitutionId = (rawId: any, fallback = 'inst-001'): strin
   return s;
 };
 
+export const normalizePaymentMethodLabel = (rawMethod: any, fallback = 'Cash'): string => {
+  const clean = String(rawMethod || '').trim();
+  if (!clean) return fallback;
+  const lower = clean.toLowerCase();
+  if (lower === 'bangla qr' || lower === 'banglaqr' || lower.startsWith('banglaqr (') || clean.includes('বাংলা কিউআর')) {
+    return 'BanglaQR';
+  }
+  if (lower === 'bank' || lower === 'bank transfer') return 'Bank Transfer';
+  if (clean === 'ক্যাশ কাউন্টার' || clean === 'ক্যাশ' || clean === 'নগদ ক্যাশ' || clean === 'ক্যাশ / অনলাইন' || lower === 'cash') {
+    return 'Cash';
+  }
+  return clean;
+};
+
 export const normalizeInvoice = (inv: any): FeeInvoice => {
   const meta = inv?.metaPayload || {};
   const invNo = inv?.invoiceNo || inv?.invoice_no || meta.invoice_no || `INV-${inv?.id || Date.now()}`;
   const total = Math.max(0, Number(inv?.totalAmount ?? inv?.total_amount ?? meta.total_amount) || 0);
-  const paid = Math.max(0, Number(inv?.paidAmount ?? inv?.paid_amount ?? meta.paid_amount) || 0);
   const waiver = Math.min(
     total,
     Math.max(0, Number(inv?.waiver_discount ?? inv?.discount_amount ?? meta.waiver_discount ?? meta.discount_amount) || 0)
   );
+  const netPayable = Math.max(0, total - waiver);
+  const rawPaid = Math.max(0, Number(inv?.paidAmount ?? inv?.paid_amount ?? meta.paid_amount) || 0);
+  const paid = Math.min(netPayable, rawPaid);
   const rawStatus = inv?.status || meta.status;
-  const isVoided = rawStatus === 'Cancelled' || rawStatus === 'Refunded';
-  const due = isVoided
-    ? 0
-    : inv?.dueAmount !== undefined || inv?.due_amount !== undefined || meta.due_amount !== undefined
-    ? Math.max(0, Number(inv?.dueAmount ?? inv?.due_amount ?? meta.due_amount) || 0)
-    : Math.max(0, total - waiver - paid);
-  const studentId = inv?.studentId ? String(inv.studentId) : (inv?.student_id || meta.student_id || 'std-001');
+  const isVoided = rawStatus === 'Cancelled' || rawStatus === 'Refunded' || rawStatus === 'Void';
+  const due = isVoided ? 0 : Math.max(0, netPayable - paid);
+
+  // Prefer canonical student code (e.g. STD-2026-0001) over SQL numeric foreign key (inv.studentId)
+  const rawMetaSid = meta.student_id ? String(meta.student_id).trim() : '';
+  const rawInvSid = inv?.student_id ? String(inv.student_id).trim() : '';
+  const rawFkSid = inv?.studentId ? String(inv.studentId).trim() : '';
+  const studentId =
+    (rawInvSid && !/^\d+$/.test(rawInvSid) ? rawInvSid : '') ||
+    (rawMetaSid && !/^\d+$/.test(rawMetaSid) ? rawMetaSid : '') ||
+    rawInvSid ||
+    rawMetaSid ||
+    rawFkSid ||
+    'std-001';
 
   const resolvedInstId = normalizeInstitutionId(inv?.institution_id || meta.institution_id || inv?.institutionId);
   const defaultClassId =
@@ -47,6 +70,17 @@ export const normalizeInvoice = (inv: any): FeeInvoice => {
     'cls-duq-mishkat': 'cls-qwm-01',
   };
 
+  const normalizedPaymentDate =
+    inv?.payment_date !== undefined
+      ? inv.payment_date
+      : meta.payment_date !== undefined
+      ? meta.payment_date
+      : paid > 0
+      ? inv?.issueDate || inv?.issue_date || new Date().toISOString().split('T')[0]
+      : '';
+
+  const pendingPayment = inv?.pending_payment ?? meta.pending_payment ?? undefined;
+
   return {
     ...meta,
     id: String(meta.id || inv?.id || `inv-${Date.now()}`),
@@ -58,15 +92,27 @@ export const normalizeInvoice = (inv: any): FeeInvoice => {
     month: inv?.month || meta.month || 'জানুয়ারি',
     year: inv?.year || meta.year || new Date().getFullYear(),
     items: inv?.items || meta.items || [
-      { head_id: 'fee-01', head_name: 'টিউশন ফি', amount: total || 800 },
+      { head_id: 'fee-01', head_name: 'টিউশন ফি', amount: total },
     ],
     total_amount: total,
     paid_amount: paid,
     due_amount: due,
     waiver_discount: waiver > 0 ? waiver : meta.waiver_discount,
     status: inv?.status || meta.status || (due === 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid'),
-    payment_method: inv?.paymentMethod || inv?.payment_method || meta.payment_method || 'ক্যাশ কাউন্টার',
-    payment_date: inv?.issueDate || inv?.payment_date || meta.payment_date || new Date().toISOString().split('T')[0],
+    payment_method: (
+      inv?.paymentMethod || inv?.payment_method || meta.payment_method
+        ? normalizePaymentMethodLabel(
+            inv?.paymentMethod || inv?.payment_method || meta.payment_method,
+            'Cash'
+          )
+        : paid > 0
+        ? 'Cash'
+        : ''
+    ) as any,
+    payment_date: normalizedPaymentDate ? String(normalizedPaymentDate).slice(0, 10) : '',
+    pending_payment: pendingPayment || undefined,
+    verification_status: inv?.verification_status ?? meta.verification_status ?? undefined,
+    verification_note: inv?.verification_note ?? meta.verification_note ?? undefined,
     qr_token: inv?.qr_token || meta.qr_token || `QR-REC-${invNo}-VERIFIED`,
   };
 };
@@ -84,6 +130,9 @@ export const normalizeTransaction = (tx: any): AccountingTransaction => {
     description: tx?.description || meta.description || '',
     date: String(tx?.transactionDate || tx?.date || meta.date || new Date().toISOString().split('T')[0]).slice(0, 10),
     handled_by: tx?.loggedBy || tx?.handled_by || meta.handled_by || 'হিসাবরক্ষক',
-    payment_method: tx?.paymentMethod || tx?.payment_method || meta.payment_method || 'ক্যাশ',
+    payment_method: normalizePaymentMethodLabel(
+      tx?.paymentMethod || tx?.payment_method || meta.payment_method,
+      'Cash'
+    ),
   };
 };

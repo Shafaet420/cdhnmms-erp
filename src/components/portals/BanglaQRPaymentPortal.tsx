@@ -97,6 +97,7 @@ export const BanglaQRPaymentPortal: React.FC = () => {
   );
   const [dynamicQRUrl, setDynamicQRUrl] = useState<string>('');
   const [staticStandeeQRUrl, setStaticStandeeQRUrl] = useState<string>('');
+  const [trxIdInput, setTrxIdInput] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState(false);
 
   // Update selected student if institution switches
@@ -225,12 +226,10 @@ export const BanglaQRPaymentPortal: React.FC = () => {
     selectedStudentClass?.department,
   ]);
 
-  const paymentTimerRef = useRef<number | null>(null);
+  // Reset TrxID input when switching student/month
   useEffect(() => {
-    return () => {
-      if (paymentTimerRef.current) window.clearTimeout(paymentTimerRef.current);
-    };
-  }, []);
+    setTrxIdInput('');
+  }, [selectedStudent?.id, selectedMonth]);
 
   // Sync customAmount with existing due or real fee structure when student/month changes
   useEffect(() => {
@@ -259,6 +258,8 @@ export const BanglaQRPaymentPortal: React.FC = () => {
         amount: customAmount,
         referenceNo: selectedStudent.student_id,
         isDynamic: true,
+        city: 'Bangladesh',
+        categoryCode: '8211',
       },
       260
     ).then((url) => setDynamicQRUrl(url));
@@ -272,6 +273,8 @@ export const BanglaQRPaymentPortal: React.FC = () => {
         merchantId: merchantConfig.merchant_id || `DRAFT-${targetInstitution.code || 'INST'}`,
         terminalId: merchantConfig.terminal_id || 'TID-01',
         isDynamic: false,
+        city: 'Bangladesh',
+        categoryCode: '8211',
       },
       320
     ).then((url) => setStaticStandeeQRUrl(url));
@@ -286,7 +289,7 @@ export const BanglaQRPaymentPortal: React.FC = () => {
       (s.guardian_mobile && s.guardian_mobile.includes(studentSearch))
   );
 
-  // Confirm Instant Bangla QR Payment
+  // Confirm Verified Bangla QR Payment with real cashier-entered TrxID
   const handleConfirmQRPayment = () => {
     if (!canCollectPayment) {
       showToast('অননুমোদিত: ফি আদায় ও রশিদ ইস্যু করার অনুমতি আপনার নেই।', 'error');
@@ -303,6 +306,11 @@ export const BanglaQRPaymentPortal: React.FC = () => {
       showToast('পরিশোধের সঠিক ধনাত্মক পরিমাণ দিন।', 'error');
       return;
     }
+    const cleanTrxId = trxIdInput.trim();
+    if (!/^[A-Za-z0-9_-]{4,40}$/.test(cleanTrxId)) {
+      showToast('অনুগ্রহ করে ব্যাংক/ওয়ালেট নোটিফিকেশনে প্রাপ্ত বৈধ TrxID লিখুন (৪-৪০ অক্ষর)।', 'error');
+      return;
+    }
     if (existingPaidInvoice && !existingDueInvoice && feeCategory === 'মাসিক বেতন ও টিউশন ফি') {
       showToast(
         `${selectedMonth} মাসের মাসিক বেতন ইতিমধ্যে রশিদ (${existingPaidInvoice.invoice_no}) এর মাধ্যমে পরিশোধিত। অন্য ফি ক্যাটাগরি নির্বাচন করুন।`,
@@ -312,38 +320,48 @@ export const BanglaQRPaymentPortal: React.FC = () => {
     }
 
     setIsProcessing(true);
-    showToast(`বাংলা কিউআর পেমেন্ট ভেরিফাই করা হচ্ছে... (${targetInstitution.name_bn})`, 'info');
-
-    paymentTimerRef.current = window.setTimeout(() => {
-      const txnId = `BQR-TXN-${Date.now().toString().slice(-8)}`;
+    try {
       const guardianPhone = selectedStudent.guardian_mobile || selectedStudent.mobile;
 
       // If student already has an unpaid/partial invoice for this month, settle that due instead of duplicating
       if (existingDueInvoice && amt <= getInvoiceDueAmount(existingDueInvoice)) {
-        const prevPaid = Number(existingDueInvoice.paid_amount) || 0;
-        const prevDue = getInvoiceDueAmount(existingDueInvoice);
-        collectFeePayment(existingDueInvoice.id, amt, 'Bangla QR', txnId);
+        const isPendingVer =
+          existingDueInvoice.verification_status === 'Pending Verification' ||
+          existingDueInvoice.verification_status === 'Pending_Verification' ||
+          Boolean(existingDueInvoice.pending_payment);
+        if (isPendingVer) {
+          showToast(
+            `সতর্কতা: রশিদ ${existingDueInvoice.invoice_no}-এ অভিভাবকের অনলাইন পেমেন্ট${
+              existingDueInvoice.pending_payment?.transaction_id
+                ? ` (TrxID: ${existingDueInvoice.pending_payment.transaction_id})`
+                : ''
+            } ইতিমধ্যে যাচাইাধীন আছে। আগে "ফি ও লেজার" ট্যাবে তা যাচাই করুন।`,
+            'warning'
+          );
+          return;
+        }
+
+        const updatedInv = collectFeePayment(existingDueInvoice.id, amt, 'BanglaQR', cleanTrxId);
+        if (!updatedInv?.id) {
+          return;
+        }
 
         if (guardianPhone) {
           sendSMSNotification(
             guardianPhone,
             selectedStudent.name_bn,
             'Fee Collection',
-            `${isMadrasa ? 'মুহতারাম অভিভাবক' : 'শ্রদ্ধেয় অভিভাবক'}, ${targetInstitution.name_bn}-এ ${selectedStudent.name_bn}-এর ${selectedMonth} মাসের বকেয়া ফি ৳${amt} বাংলা কিউআরে সফলভাবে জমা হয়েছে। ট্রানজ্যাকশন: ${txnId}`
+            `${isMadrasa ? 'মুহতারাম অভিভাবক' : 'শ্রদ্ধেয় অভিভাবক'}, ${targetInstitution.name_bn}-এ ${selectedStudent.name_bn}-এর ${selectedMonth} মাসের বকেয়া ফি ৳${amt} বাংলা কিউআরে সফলভাবে জমা হয়েছে। ট্রানজ্যাকশন: ${cleanTrxId}`
           );
         }
 
-        setIsProcessing(false);
+        setTrxIdInput('');
         setLastGeneratedInvoice({
-          ...existingDueInvoice,
-          paid_amount: prevPaid + amt,
-          due_amount: Math.max(0, prevDue - amt),
-          status: prevDue - amt <= 0 ? 'Paid' : 'Partial',
-          payment_method: 'Bangla QR',
+          ...updatedInv,
           class_name: className,
           father_name: selectedStudent.father_name,
           student_name: selectedStudent.name_bn,
-          transaction_id: txnId,
+          transaction_id: cleanTrxId,
         });
         setShowReceiptModal(true);
         return;
@@ -378,32 +396,38 @@ export const BanglaQRPaymentPortal: React.FC = () => {
         payable_amount: amt,
         paid_amount: amt,
         due_amount: 0,
-        payment_method: 'Bangla QR',
-        transaction_id: txnId,
-        collected_by: 'বাংলা কিউআর ডিজিটাল গেটওয়ে (ইন্টারঅপারেবল)',
+        payment_method: 'BanglaQR',
+        transaction_id: cleanTrxId,
+        collected_by: currentUserDetails?.name || 'বাংলা কিউআর কাউন্টার',
       });
+
+      if (!newInv?.id) {
+        return;
+      }
 
       if (guardianPhone) {
         sendSMSNotification(
           guardianPhone,
           selectedStudent.name_bn,
           'Fee Collection',
-          `${isMadrasa ? 'মুহতারাম অভিভাবক' : 'শ্রদ্ধেয় অভিভাবক'}, ${targetInstitution.name_bn}-এ ${selectedStudent.name_bn}-এর ${selectedMonth} মাসের ফি ৳${amt} বাংলা কিউআরে সফলভাবে জমা হয়েছে। ট্রানজ্যাকশন: ${txnId}`
+          `${isMadrasa ? 'মুহতারাম অভিভাবক' : 'শ্রদ্ধেয় অভিভাবক'}, ${targetInstitution.name_bn}-এ ${selectedStudent.name_bn}-এর ${selectedMonth} মাসের ফি ৳${amt} বাংলা কিউআরে সফলভাবে জমা হয়েছে। ট্রানজ্যাকশন: ${cleanTrxId}`
         );
       }
 
-      setIsProcessing(false);
+      setTrxIdInput('');
       if (newInv?.id) {
         setLastGeneratedInvoice({
           ...newInv,
           class_name: className,
           father_name: selectedStudent.father_name,
           student_name: selectedStudent.name_bn,
-          transaction_id: txnId,
+          transaction_id: cleanTrxId,
         });
         setShowReceiptModal(true);
       }
-    }, 900);
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -552,6 +576,9 @@ export const BanglaQRPaymentPortal: React.FC = () => {
           dynamicFeeMonths={dynamicFeeMonths}
           customAmount={customAmount}
           setCustomAmount={setCustomAmount}
+          trxIdInput={trxIdInput}
+          setTrxIdInput={setTrxIdInput}
+          canCollectPayment={canCollectPayment}
           isProcessing={isProcessing}
           onConfirmPayment={handleConfirmQRPayment}
           targetInstitution={targetInstitution}

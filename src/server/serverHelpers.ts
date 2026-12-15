@@ -85,6 +85,54 @@ export async function resolveCallerStudentIds(tenantId: string, callerUid: strin
   return ids;
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Checks whether an accounting transaction belongs to a student/guardian caller.
+ * Never matches short numeric DB primary keys (e.g. "1", "2") against free-text descriptions.
+ */
+export function isTransactionOwnedByStudent(
+  tx: any,
+  allowedIds: Set<string>,
+  allowedInvoiceNos?: Set<string>
+): boolean {
+  if (!tx || allowedIds.size === 0) return false;
+  const meta = tx.metaPayload || {};
+  const txStudentIds = [tx.student_id, tx.studentId, meta.student_id, meta.studentId]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  if (txStudentIds.some((sid) => allowedIds.has(sid))) return true;
+
+  const refInvNo = String(tx.reference_invoice_no || meta.reference_invoice_no || '').trim();
+  if (refInvNo && allowedInvoiceNos && allowedInvoiceNos.has(refInvNo)) return true;
+
+  const desc = String(tx.description || meta.description || '');
+  if (!desc) return false;
+
+  if (allowedInvoiceNos) {
+    for (const invNo of allowedInvoiceNos) {
+      if (invNo && invNo.length >= 5) {
+        const re = new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(invNo)}($|[^A-Za-z0-9_-])`);
+        if (re.test(desc)) return true;
+      }
+    }
+  }
+
+  // Only allow structured non-numeric student codes (e.g., STD-2026-0001) in legacy description fallback
+  for (const aid of allowedIds) {
+    const cleanAid = String(aid || '').trim();
+    if (!cleanAid || cleanAid.length < 5 || /^\d+$/.test(cleanAid) || /^grd-/i.test(cleanAid)) {
+      continue;
+    }
+    const re = new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(cleanAid)}($|[^A-Za-z0-9_-])`);
+    if (re.test(desc)) return true;
+  }
+
+  return false;
+}
+
 export async function resolveCallerMessagingIds(
   tenantId: string,
   callerUid: string,

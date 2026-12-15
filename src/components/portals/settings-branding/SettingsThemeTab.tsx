@@ -1,11 +1,23 @@
 import React from 'react';
 import { Palette, Sparkles } from 'lucide-react';
+import { IdCardTemplateId, Institution } from '../../../types';
 import { isSafeHexColor } from '../../../utils/urlSanitizer';
 import { COLOR_PRESETS, ColorPreset } from './colorPresets';
+import { SettingsIdCardTemplateGallery } from './SettingsIdCardTemplateGallery';
 
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 interface SettingsThemeTabProps {
+  institution: Institution;
+  isMadrasa: boolean;
+  nameBn: string;
+  nameEn: string;
+  addressBn: string;
+  phone: string;
+  website: string;
+  logoUrl: string;
+  signatureUrl: string;
+  currentSession: string;
   primaryColor: string;
   setPrimaryColor: (val: string) => void;
   secondaryColor: string;
@@ -14,10 +26,24 @@ interface SettingsThemeTabProps {
   setAccentColor: (val: string) => void;
   brandTypography: string;
   setBrandTypography: (val: string) => void;
+  idCardTemplate: IdCardTemplateId;
+  setIdCardTemplate: (val: IdCardTemplateId) => void;
+  idCardUseBrandColors: boolean;
+  setIdCardUseBrandColors: (val: boolean) => void;
   handleApplyPresetTheme: (preset: ColorPreset) => void;
 }
 
 export const SettingsThemeTab: React.FC<SettingsThemeTabProps> = ({
+  institution,
+  isMadrasa,
+  nameBn,
+  nameEn,
+  addressBn,
+  phone,
+  website,
+  logoUrl,
+  signatureUrl,
+  currentSession,
   primaryColor,
   setPrimaryColor,
   secondaryColor,
@@ -26,6 +52,10 @@ export const SettingsThemeTab: React.FC<SettingsThemeTabProps> = ({
   setAccentColor,
   brandTypography,
   setBrandTypography,
+  idCardTemplate,
+  setIdCardTemplate,
+  idCardUseBrandColors,
+  setIdCardUseBrandColors,
   handleApplyPresetTheme,
 }) => {
   const safePrimary = isSafeHexColor(primaryColor, '#047857');
@@ -242,6 +272,7 @@ export const SettingsThemeTab: React.FC<SettingsThemeTabProps> = ({
             className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
           >
             <option value="bangla">Bangla (Standard)</option>
+            <option value="english">English Clean (Modern)</option>
             <option value="sans-serif">Sans Serif</option>
             <option value="serif">Serif (Traditional)</option>
             <option value="inter">Inter (Modern UI)</option>
@@ -251,6 +282,27 @@ export const SettingsThemeTab: React.FC<SettingsThemeTabProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Colorful ID Card Template Gallery */}
+      <SettingsIdCardTemplateGallery
+        institution={institution}
+        isMadrasa={isMadrasa}
+        nameBn={nameBn}
+        nameEn={nameEn}
+        addressBn={addressBn}
+        phone={phone}
+        website={website}
+        logoUrl={logoUrl}
+        signatureUrl={signatureUrl}
+        currentSession={currentSession}
+        primaryColor={primaryColor}
+        secondaryColor={secondaryColor}
+        accentColor={accentColor}
+        idCardTemplate={idCardTemplate}
+        setIdCardTemplate={setIdCardTemplate}
+        idCardUseBrandColors={idCardUseBrandColors}
+        setIdCardUseBrandColors={setIdCardUseBrandColors}
+      />
     </div>
   );
 };

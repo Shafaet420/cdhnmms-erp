@@ -45,7 +45,7 @@ export async function createTransaction(data: any) {
   const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId);
   const instStringId = resolveInstitutionStringId(instNumericId);
 
-  const voucherNo = data.voucher_no || data.voucherNo || `VOU-${Date.now().toString().slice(-6)}`;
+  const voucherNo = String(data.voucher_no || data.voucherNo || `VOU-${Date.now().toString().slice(-6)}`).trim();
   const type = data.type === 'Expense' ? 'Expense' : 'Income';
   const categoryHead = data.category_head || data.categoryHead || 'General';
   const rawAmount = Number(data.amount);
@@ -55,7 +55,7 @@ export async function createTransaction(data: any) {
 
   const newTx = {
     ...data,
-    id: data.id || `tx-${Date.now()}`,
+    id: String(data.id || `tx-${Date.now()}`).trim(),
     institution_id: instStringId,
     institutionId: instNumericId,
     voucher_no: voucherNo,
@@ -70,23 +70,24 @@ export async function createTransaction(data: any) {
     date: data.date || new Date().toISOString().split('T')[0],
   };
 
+  // Enforce immutable ledger: never silently overwrite an existing transaction with the same id or voucher_no
   const existingTxIdx = memoryTransactions.findIndex(
-    t => (t.id === newTx.id || t.voucher_no === voucherNo) && (t.institution_id || 'inst-001') === instStringId
+    (t) =>
+      (String(t.id || '') === newTx.id || String(t.voucher_no || t.voucherNo || '') === voucherNo) &&
+      (t.institution_id || 'inst-001') === instStringId
   );
   if (existingTxIdx >= 0) {
-    memoryTransactions[existingTxIdx] = { ...memoryTransactions[existingTxIdx], ...newTx };
-  } else {
-    memoryTransactions.unshift(newTx);
-  }
-  await persistCollectionAsync('transactions', memoryTransactions);
-
-  if (!isSqlAvailable()) {
-    return newTx;
+    const err: any = new Error(
+      'Immutable Audit Policy: একই ভাউচার নম্বর বা আইডি দিয়ে পুরোনো লেনদেন পরিবর্তন করা যাবে না। নতুন ভাউচার ব্যবহার করুন।'
+    );
+    err.code = 'DUPLICATE_TRANSACTION';
+    err.statusCode = 409;
+    throw err;
   }
 
-  try {
-    const result = await withDbRetry(async () => {
-      const existingSql = await db
+  if (isSqlAvailable()) {
+    const existingSql = await withDbRetry(async () =>
+      db
         .select({ id: accountingTransactions.id })
         .from(accountingTransactions)
         .where(
@@ -97,43 +98,45 @@ export async function createTransaction(data: any) {
               sql`${accountingTransactions.metaPayload}->>'id' = ${String(newTx.id)}`
             )
           )
-        );
+        )
+    );
+    if (existingSql.length > 0) {
+      const err: any = new Error(
+        'Immutable Audit Policy: একই ভাউচার নম্বর বা আইডি দিয়ে পুরোনো লেনদেন পরিবর্তন করা যাবে না। নতুন ভাউচার ব্যবহার করুন।'
+      );
+      err.code = 'DUPLICATE_TRANSACTION';
+      err.statusCode = 409;
+      throw err;
+    }
+  }
 
-      if (existingSql.length > 0) {
-        return await db
-          .update(accountingTransactions)
-          .set({
-            type,
-            categoryHead,
-            amount,
-            description,
-            loggedBy,
-            metaPayload: newTx,
-          })
-          .where(eq(accountingTransactions.id, existingSql[0].id))
-          .returning();
-      }
-
-      return await db.insert(accountingTransactions)
-        .values({
-          institutionId: instNumericId,
-          voucherNo,
-          type,
-          categoryHead,
-          amount,
-          description,
-          loggedBy,
-          metaPayload: newTx,
-        })
-        .returning();
-    });
-    return {
-      ...newTx,
-      db_id: result[0]?.id,
-    };
-  } catch {
+  if (!isSqlAvailable()) {
+    memoryTransactions.unshift(newTx);
+    await persistCollectionAsync('transactions', memoryTransactions);
     return newTx;
   }
+
+  const result = await withDbRetry(async () => {
+    return await db.insert(accountingTransactions)
+      .values({
+        institutionId: instNumericId,
+        voucherNo,
+        type,
+        categoryHead,
+        amount,
+        description,
+        loggedBy,
+        metaPayload: newTx,
+      })
+      .returning();
+  });
+  const savedTx = {
+    ...newTx,
+    db_id: result[0]?.id,
+  };
+  memoryTransactions.unshift(savedTx);
+  await persistCollectionAsync('transactions', memoryTransactions);
+  return savedTx;
 }
 
 export async function deleteTransaction(id: string, tenantId?: string | number) {

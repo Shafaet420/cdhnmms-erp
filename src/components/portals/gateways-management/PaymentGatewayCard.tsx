@@ -6,6 +6,7 @@ interface PaymentGatewayCardProps {
   gateway: PaymentGatewayConfig;
   draftChanges?: Partial<PaymentGatewayConfig>;
   selectedInstitution: Institution;
+  canManage?: boolean;
   onChange: (provider: string, field: keyof PaymentGatewayConfig, value: any) => void;
   onSave: (provider: string) => void;
   onOpenStandee: () => void;
@@ -17,6 +18,7 @@ export const PaymentGatewayCard: React.FC<PaymentGatewayCardProps> = ({
   gateway: gw,
   draftChanges,
   selectedInstitution,
+  canManage = true,
   onChange,
   onSave,
   onOpenStandee,
@@ -99,9 +101,10 @@ export const PaymentGatewayCard: React.FC<PaymentGatewayCardProps> = ({
           </div>
 
           <div className="flex flex-col items-end gap-1.5">
-            <label className="relative inline-flex items-center cursor-pointer">
+            <label className={`relative inline-flex items-center ${canManage ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}>
               <input
                 type="checkbox"
+                disabled={!canManage}
                 checked={currentValues.is_enabled}
                 onChange={(e) => onChange(gw.provider, 'is_enabled', e.target.checked)}
                 className="sr-only peer"
@@ -126,8 +129,9 @@ export const PaymentGatewayCard: React.FC<PaymentGatewayCardProps> = ({
           <div className="flex bg-white dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
             <button
               type="button"
+              disabled={!canManage}
               onClick={() => onChange(gw.provider, 'mode', 'sandbox')}
-              className={`px-3 py-1 rounded-md transition-all ${
+              className={`px-3 py-1 rounded-md transition-all disabled:opacity-60 ${
                 currentValues.mode === 'sandbox'
                   ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
                   : 'text-slate-500'
@@ -137,8 +141,9 @@ export const PaymentGatewayCard: React.FC<PaymentGatewayCardProps> = ({
             </button>
             <button
               type="button"
+              disabled={!canManage}
               onClick={() => onChange(gw.provider, 'mode', 'live')}
-              className={`px-3 py-1 rounded-md transition-all ${
+              className={`px-3 py-1 rounded-md transition-all disabled:opacity-60 ${
                 currentValues.mode === 'live'
                   ? 'bg-emerald-600 text-white'
                   : 'text-slate-500'
@@ -170,41 +175,130 @@ export const PaymentGatewayCard: React.FC<PaymentGatewayCardProps> = ({
             </label>
             <input
               type="text"
+              disabled={!canManage}
               value={currentValues.merchant_id}
               onChange={(e) => onChange(gw.provider, 'merchant_id', e.target.value)}
-              className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+              className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono disabled:opacity-60"
               placeholder={isBanglaQR ? `BANGLA-QR-${selectedInstitution.code || 'INST'}` : 'e.g. 01712345678'}
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {isBanglaQR ? 'টার্মিনাল আইডি (TID):' : 'অ্যাপ কী (App Key):'}
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block font-bold text-slate-700 dark:text-slate-300">
+                  {isBanglaQR ? 'টার্মিনাল আইডি (TID):' : 'অ্যাপ কী (App Key):'}
+                </label>
+                {!isBanglaQR && gw.has_app_key && !currentValues.clear_app_key && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 font-bold">
+                      {gw.app_key_masked || '••••'}
+                    </span>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => onChange(gw.provider, 'clear_app_key', true)}
+                        className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        মুছুন
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!isBanglaQR && currentValues.clear_app_key && (
+                  <span className="text-[10px] font-bold text-amber-600">সেভে মুছে যাবে</span>
+                )}
+              </div>
               <input
                 type={isBanglaQR ? 'text' : 'password'}
-                value={currentValues.app_key}
-                onChange={(e) => onChange(gw.provider, 'app_key', e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                placeholder={isBanglaQR ? 'TID-01' : ''}
+                disabled={!canManage}
+                value={isBanglaQR ? (currentValues.terminal_id ?? '') : currentValues.app_key}
+                onChange={(e) => onChange(gw.provider, isBanglaQR ? 'terminal_id' : 'app_key', e.target.value)}
+                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono disabled:opacity-60"
+                placeholder={
+                  isBanglaQR
+                    ? 'TID-01'
+                    : gw.has_app_key && !currentValues.clear_app_key
+                    ? 'সার্ভারে সুরক্ষিত (নতুন লিখলে আপডেট হবে)'
+                    : 'অ্যাপ কী লিখুন'
+                }
               />
             </div>
             <div>
-              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {isBanglaQR ? 'মার্চেন্ট ক্যাটাগরি কোড (MCC):' : 'অ্যাপ সিক্রেট (App Secret):'}
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block font-bold text-slate-700 dark:text-slate-300">
+                  {isBanglaQR ? 'মার্চেন্ট ক্যাটাগরি কোড (MCC):' : 'অ্যাপ সিক্রেট (App Secret):'}
+                </label>
+                {!isBanglaQR && gw.has_app_secret && !currentValues.clear_app_secret && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 font-bold">
+                      {gw.app_secret_masked || '••••'}
+                    </span>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => onChange(gw.provider, 'clear_app_secret', true)}
+                        className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        মুছুন
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!isBanglaQR && currentValues.clear_app_secret && (
+                  <span className="text-[10px] font-bold text-amber-600">সেভে মুছে যাবে</span>
+                )}
+              </div>
               <input
                 type={isBanglaQR ? 'text' : 'password'}
+                disabled={!canManage && !isBanglaQR}
                 value={isBanglaQR ? '8211 (স্কুল ও শিক্ষা প্রতিষ্ঠান)' : currentValues.app_secret}
                 readOnly={isBanglaQR}
                 onChange={(e) => onChange(gw.provider, 'app_secret', e.target.value)}
-                className={`w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono ${
+                placeholder={
+                  !isBanglaQR
+                    ? gw.has_app_secret && !currentValues.clear_app_secret
+                      ? 'সার্ভারে সুরক্ষিত (নতুন লিখলে আপডেট হবে)'
+                      : 'অ্যাপ সিক্রেট লিখুন'
+                    : undefined
+                }
+                className={`w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono disabled:opacity-60 ${
                   isBanglaQR ? 'bg-slate-100 dark:bg-slate-950 font-bold text-emerald-800 dark:text-emerald-300' : ''
                 }`}
               />
             </div>
           </div>
+
+          {isBanglaQR && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  সেটেলমেন্ট ব্যাংকের নাম:
+                </label>
+                <input
+                  type="text"
+                  disabled={!canManage}
+                  value={currentValues.bank_name ?? ''}
+                  onChange={(e) => onChange(gw.provider, 'bank_name', e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white disabled:opacity-60"
+                  placeholder="যেমন: Islami Bank Bangladesh PLC"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  ব্যাংক হিসাব নম্বর (Account No):
+                </label>
+                <input
+                  type="text"
+                  disabled={!canManage}
+                  value={currentValues.bank_account_no ?? ''}
+                  onChange={(e) => onChange(gw.provider, 'bank_account_no', e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono disabled:opacity-60"
+                  placeholder="যেমন: 20501234567890"
+                />
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -243,8 +337,9 @@ export const PaymentGatewayCard: React.FC<PaymentGatewayCardProps> = ({
       <div className="flex flex-wrap items-center gap-2 pt-5 mt-5 border-t border-slate-100 dark:border-slate-700">
         <button
           type="button"
+          disabled={!canManage}
           onClick={() => onSave(gw.provider)}
-          className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+          className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
         >
           <Save className="w-3.5 h-3.5" />
           <span>সেটিংস সংরক্ষণ</span>

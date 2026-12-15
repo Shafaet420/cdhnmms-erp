@@ -9,6 +9,9 @@ import {
   resolveFullMarks,
   resolvePassMarks,
 } from '../utils/examGradingEngine.ts';
+import { isMadrasaCategory } from '../utils/institutionCategory.ts';
+
+export { isMadrasaCategory };
 
 // Tiered Exam & Result RBAC Policy:
 // - Teacher + Controller + Admins: enter/edit marks, remarks, question bank
@@ -36,19 +39,134 @@ export const ALLOWED_EXAM_STATUSES = new Set([
 
 export const MIN_UNLOCK_REASON_LENGTH = 8;
 
-const MADRASA_CATEGORIES = new Set([
-  'Qaumi_Madrasa',
-  'Alia_Madrasa',
-  'Noorani_Hafizia',
-  'madrasa_nurani',
-  'madrasa_qawmi',
-  'madrasa_hifz',
-  'islamic_academy',
-]);
+export interface TeacherAssignmentScope {
+  enforced: boolean;
+  assignedClassTokens: Set<string>;
+  assignedSubjectTokens: Set<string>;
+}
 
-export function isMadrasaCategory(category?: string | null): boolean {
-  if (!category) return true;
-  return MADRASA_CATEGORIES.has(String(category));
+const normalizeScopeToken = (val: unknown): string => String(val || '').trim().toLowerCase();
+
+/**
+ * Resolves class/subject assignment scope for a regular `teacher` caller.
+ * - Exam Controllers / Principals / Institution Admins / Super Admins are unrestricted.
+ * - If a teacher has assigned_classes or assigned_subjects configured, enforces them.
+ * - If neither is configured on the teacher profile, allows all classes/subjects for backward compatibility.
+ */
+export function resolveTeacherAssignmentScope(params: {
+  user: AuthRequest['user'];
+  tenantTeachers: any[];
+  tenantClasses?: any[];
+  tenantSubjects?: any[];
+}): TeacherAssignmentScope {
+  const { user, tenantTeachers, tenantClasses = [], tenantSubjects = [] } = params;
+  const empty: TeacherAssignmentScope = {
+    enforced: false,
+    assignedClassTokens: new Set(),
+    assignedSubjectTokens: new Set(),
+  };
+
+  if (!user || user.is_super_admin || hasRoleMatch(user, EXAM_CONTROLLER_ROLES)) {
+    return empty;
+  }
+
+  const uidCandidates = new Set(
+    [user.uid, (user as any).email, (user as any).username, (user as any).teacher_id]
+      .filter(Boolean)
+      .map(normalizeScopeToken)
+  );
+  if (uidCandidates.size === 0) return empty;
+
+  const matchedTeacher = (tenantTeachers || []).find((t: any) => {
+    const meta = t?.metaPayload && typeof t.metaPayload === 'object' ? t.metaPayload : {};
+    const keys = [
+      t?.id,
+      t?.teacher_id,
+      t?.teacherId,
+      t?.email,
+      t?.mobile,
+      meta.id,
+      meta.teacher_id,
+      meta.email,
+      meta.mobile,
+      meta.uid,
+    ]
+      .filter(Boolean)
+      .map(normalizeScopeToken);
+    return keys.some((k) => uidCandidates.has(k));
+  });
+
+  if (!matchedTeacher) return empty;
+  const meta = matchedTeacher?.metaPayload && typeof matchedTeacher.metaPayload === 'object'
+    ? matchedTeacher.metaPayload
+    : {};
+  const rawClasses: string[] = Array.isArray(matchedTeacher.assigned_classes)
+    ? matchedTeacher.assigned_classes
+    : Array.isArray(meta.assigned_classes)
+    ? meta.assigned_classes
+    : [];
+  const rawSubjects: string[] = Array.isArray(matchedTeacher.assigned_subjects)
+    ? matchedTeacher.assigned_subjects
+    : Array.isArray(meta.assigned_subjects)
+    ? meta.assigned_subjects
+    : [];
+
+  const assignedClassTokens = new Set<string>();
+  rawClasses.map(normalizeScopeToken).filter(Boolean).forEach((tok) => {
+    assignedClassTokens.add(tok);
+    for (const cls of tenantClasses) {
+      const clsTokens = [cls?.id, cls?.name, cls?.name_bn, cls?.name_en].map(normalizeScopeToken).filter(Boolean);
+      if (clsTokens.includes(tok)) {
+        clsTokens.forEach((ct) => assignedClassTokens.add(ct));
+      }
+    }
+  });
+
+  const assignedSubjectTokens = new Set<string>();
+  rawSubjects.map(normalizeScopeToken).filter(Boolean).forEach((tok) => {
+    assignedSubjectTokens.add(tok);
+    for (const sub of tenantSubjects) {
+      const subTokens = [sub?.id, sub?.code, sub?.name_bn, sub?.name_en].map(normalizeScopeToken).filter(Boolean);
+      if (subTokens.includes(tok)) {
+        subTokens.forEach((st) => assignedSubjectTokens.add(st));
+      }
+    }
+  });
+
+  const enforced = assignedClassTokens.size > 0 || assignedSubjectTokens.size > 0;
+  return { enforced, assignedClassTokens, assignedSubjectTokens };
+}
+
+export function isClassAllowedForTeacher(
+  scope: TeacherAssignmentScope | undefined,
+  classId: string,
+  classObj?: any
+): boolean {
+  if (!scope || !scope.enforced || scope.assignedClassTokens.size === 0) return true;
+  const candidates = [classId, classObj?.id, classObj?.name, classObj?.name_bn, classObj?.name_en]
+    .map(normalizeScopeToken)
+    .filter(Boolean);
+  return candidates.some((c) => scope.assignedClassTokens.has(c));
+}
+
+export function isSubjectAllowedForTeacher(
+  scope: TeacherAssignmentScope | undefined,
+  subjectId: string,
+  subjectObj?: any,
+  subjectNameFallback?: string
+): boolean {
+  if (!scope || !scope.enforced || scope.assignedSubjectTokens.size === 0) return true;
+  const candidates = [
+    subjectId,
+    subjectNameFallback,
+    subjectObj?.id,
+    subjectObj?.code,
+    subjectObj?.name_bn,
+    subjectObj?.name_en,
+  ]
+    .map(normalizeScopeToken)
+    .filter(Boolean);
+  return candidates.some((c) => scope.assignedSubjectTokens.has(c));
 }
 
 export function normalizeExamRecord(raw: any, tenantId: string): any {
@@ -118,7 +236,8 @@ function stripExamDangerousFields(raw: any): Record<string, any> {
 export function validateExamCreatePayload(
   body: any,
   user: AuthRequest['user'],
-  tenantId: string
+  tenantId: string,
+  options?: { preserveAuditMetadata?: boolean }
 ): { ok: true; payload: any } | { ok: false; status: number; error: string } {
   const titleBn = String(body?.title_bn || '').trim().slice(0, 200);
   const titleEn = String(body?.title || '').trim().slice(0, 200);
@@ -158,17 +277,41 @@ export function validateExamCreatePayload(
   const safeApproved = safeStatus === 'Published' && isFinalAuthority;
   const cleanBody = stripExamDangerousFields(body);
 
+  const preservedAuditMeta: Record<string, any> = {};
+  if (options?.preserveAuditMetadata && isFinalAuthority && body && typeof body === 'object') {
+    if (Array.isArray(body.unlock_history)) {
+      preservedAuditMeta.unlock_history = body.unlock_history.slice(-25);
+    }
+    for (const field of [
+      'published_at',
+      'published_by',
+      'locked_at',
+      'locked_by',
+      'last_unlocked_at',
+      'last_unlocked_by',
+      'last_unlock_reason',
+    ]) {
+      if (typeof body[field] === 'string' && body[field].trim()) {
+        preservedAuditMeta[field] = body[field].trim().slice(0, 400);
+      }
+    }
+  }
+
   return {
     ok: true,
     payload: {
       ...cleanBody,
+      ...preservedAuditMeta,
       title: titleEn || titleBn,
       title_bn: titleBn || titleEn,
       status: safeStatus,
       approved_by_principal: safeApproved,
       institution_id: tenantId,
       created_by_uid: String(user?.uid || 'unknown'),
-      created_at: new Date().toISOString(),
+      created_at:
+        options?.preserveAuditMetadata && typeof body?.created_at === 'string' && body.created_at.trim()
+          ? body.created_at.trim()
+          : new Date().toISOString(),
     },
   };
 }
@@ -219,6 +362,14 @@ export function validateExamUpdateTransition(params: {
   const isFinalAuthority = hasRoleMatch(user, EXAM_FINAL_AUTHORITY_ROLES);
   const isController = hasRoleMatch(user, EXAM_CONTROLLER_ROLES);
   const examLabel = String(body.title_bn || existing.title_bn || existing.title || existing.id);
+
+  if (prevStatus === 'Published' && nextStatus === 'Marks Locked') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'প্রকাশিত পরীক্ষাকে সরাসরি লকড অবস্থায় নেওয়া যাবে না। পরিবর্তন করতে চাইলে সুনির্দিষ্ট কারণসহ ফলাফল আনলক করুন।',
+    };
+  }
 
   const isPublishing =
     (nextStatus === 'Published' && prevStatus !== 'Published') ||
@@ -360,13 +511,28 @@ export function validateAndRecalculateMarksBatch(params: {
   tenantExams: any[];
   tenantStudents: any[];
   tenantSubjects: any[];
+  tenantClasses?: any[];
   isMadrasa: boolean;
   actorUid: string;
   actorRole: string;
+  teacherScope?: TeacherAssignmentScope;
+  bypassLockCheck?: boolean;
 }):
   | { ok: true; items: any[]; examIds: string[] }
   | { ok: false; status: number; error: string } {
-  const { items, tenantId, tenantExams, tenantStudents, tenantSubjects, isMadrasa, actorUid, actorRole } = params;
+  const {
+    items,
+    tenantId,
+    tenantExams,
+    tenantStudents,
+    tenantSubjects,
+    tenantClasses = [],
+    isMadrasa,
+    actorUid,
+    actorRole,
+    teacherScope,
+    bypassLockCheck = false,
+  } = params;
 
   if (!Array.isArray(items) || items.length === 0) {
     return {
@@ -423,7 +589,7 @@ export function validateAndRecalculateMarksBatch(params: {
         error: `সংশ্লিষ্ট পরীক্ষা (${examId}) এই প্রতিষ্ঠানে পাওয়া যায়নি।`,
       };
     }
-    if (isExamLockedOrPublishedRecord(targetExam)) {
+    if (!bypassLockCheck && isExamLockedOrPublishedRecord(targetExam)) {
       return {
         ok: false,
         status: 409,
@@ -448,6 +614,33 @@ export function validateAndRecalculateMarksBatch(params: {
       return { ok: false, status: 400, error: 'প্রতিটি নম্বরের সাথে বৈধ বিষয়ের আইডি থাকা আবশ্যক।' };
     }
     const subjectMeta = subjectById.get(subjectId);
+
+    const authoritativeClassId = String(
+      matchedStudent?.class_id || matchedStudent?.metaPayload?.class_id || raw.class_id || ''
+    ).trim();
+
+    if (teacherScope?.enforced) {
+      const classObj = tenantClasses.find((c: any) => String(c?.id) === authoritativeClassId);
+      const hasClassRestriction = teacherScope.assignedClassTokens.size > 0;
+      if (
+        hasClassRestriction &&
+        (!authoritativeClassId || !isClassAllowedForTeacher(teacherScope, authoritativeClassId, classObj))
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'আপনি কেবল আপনার অ্যাসাইন্ড শ্রেণির শিক্ষার্থীদের নম্বর এন্ট্রি করতে পারবেন।',
+        };
+      }
+      if (!isSubjectAllowedForTeacher(teacherScope, subjectId, subjectMeta, raw.subject_name)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'আপনি কেবল আপনার অ্যাসাইন্ড বিষয়ের নম্বর এন্ট্রি করতে পারবেন।',
+        };
+      }
+    }
+
     const fullMarks = resolveFullMarks(subjectMeta, raw, 100);
     const passMarks = resolvePassMarks(fullMarks, subjectMeta?.pass_marks, raw.pass_marks);
 
@@ -532,11 +725,7 @@ export function validateAndRecalculateMarksBatch(params: {
         matchedStudent?.metaPayload?.roll_no ||
         raw.roll_no ||
         '',
-      class_id:
-        raw.class_id ||
-        matchedStudent?.class_id ||
-        matchedStudent?.metaPayload?.class_id ||
-        '',
+      class_id: authoritativeClassId,
       subject_id: subjectId,
       subject_name:
         subjectMeta?.name_bn ||

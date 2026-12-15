@@ -72,15 +72,16 @@ export function findDefaultTargetClass(classes: any[], sourceClass: any): any {
 
 const toBnNum = (n: number | string) => toBnDigits(n);
 
-const calcSemesterResult = (marksList: any[]) => {
+const calcSemesterResult = (marksList: any[], isMadrasa: boolean) => {
   if (marksList.length === 0) return { total: 0, gpa: 0, hasFailed: false };
-  const agg = evaluateStudentMarksAggregate({ marks: marksList, isMadrasa: false });
+  const agg = evaluateStudentMarksAggregate({ marks: marksList, isMadrasa });
   return { total: agg.totalObtained, gpa: agg.gpa, hasFailed: agg.failCount > 0 };
 };
 
 export function evaluatePromotionStudents(params: {
   classStudents: any[];
   currentMode: string;
+  currentSession?: string;
   exams: any[];
   examMarks: any[];
   minGpaPass: number;
@@ -94,6 +95,7 @@ export function evaluatePromotionStudents(params: {
   const {
     classStudents,
     currentMode,
+    currentSession,
     exams,
     examMarks,
     minGpaPass,
@@ -106,12 +108,28 @@ export function evaluatePromotionStudents(params: {
   } = params;
 
   const is4Semester = currentMode === '4-semester';
+  const normSession = String(currentSession || '')
+    .trim()
+    .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+
+  // Filter exams to active session when session-matched exams exist so prior years don't bleed in
+  const matchedSessionExams = normSession
+    ? exams.filter((ex) => {
+        const exSess = String(ex?.academic_session || '')
+          .trim()
+          .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+        return exSess === normSession;
+      })
+    : [];
+  const activeExams = matchedSessionExams.length > 0 ? matchedSessionExams : exams;
+  const activeExamIds = new Set(activeExams.map((ex) => ex?.id).filter(Boolean));
+
   const examById = new Map<string, any>();
-  exams.forEach((ex) => {
+  activeExams.forEach((ex) => {
     if (ex?.id) examById.set(ex.id, ex);
   });
 
-  const annualExam = exams.find(
+  const annualExam = activeExams.find(
     (e) =>
       e.exam_type === 'Annual' ||
       e.title?.includes('বার্ষিক') ||
@@ -121,8 +139,8 @@ export function evaluatePromotionStudents(params: {
 
   const isAnnualMark = (m: any) => {
     const ex = examById.get(m.exam_id);
+    if (annualExam) return m.exam_id === annualExam.id || ex?.exam_type === 'Annual';
     return (
-      (annualExam && m.exam_id === annualExam.id) ||
       ex?.exam_type === 'Annual' ||
       m.exam_id === 'ex-02' ||
       m.exam_id === 'ex-qwm-02' ||
@@ -132,12 +150,16 @@ export function evaluatePromotionStudents(params: {
   };
 
   const calculated = classStudents.map((std) => {
-    const stdMarks = examMarks.filter((m) => doesMarkMatchStudent(m, std));
+    const stdMarks = examMarks.filter(
+      (m) =>
+        doesMarkMatchStudent(m, std) &&
+        (activeExamIds.size === 0 || activeExamIds.has(m.exam_id))
+    );
 
     const s1Marks = stdMarks.filter((m) => {
       const ex = examById.get(m.exam_id);
+      if (ex?.exam_type) return ex.exam_type === 'Term-1';
       return (
-        ex?.exam_type === 'Term-1' ||
         m.exam_id?.includes('sem1') ||
         m.exam_id === 'ex-01' ||
         m.exam_id === 'ex-tec-01' ||
@@ -146,33 +168,44 @@ export function evaluatePromotionStudents(params: {
         m.exam_id === 'ex-kg-01'
       );
     });
-    const s1Res = calcSemesterResult(s1Marks);
+    const s1Res = calcSemesterResult(s1Marks, isMadrasa);
     const s1Total = s1Res.total;
     const s1Gpa = s1Res.gpa;
 
+    const hasAnnualMarks = stdMarks.some(isAnnualMark);
     const s2Marks = stdMarks.filter((m) => {
+      if (currentMode === '2-semester' && hasAnnualMarks) {
+        return isAnnualMark(m);
+      }
       const ex = examById.get(m.exam_id);
+      if (ex?.exam_type) {
+        return ex.exam_type === 'Term-2' || (currentMode === '2-semester' && ex.exam_type === 'Annual');
+      }
       return (
-        ex?.exam_type === 'Term-2' ||
         m.exam_id?.includes('sem2') ||
         (currentMode === '2-semester' && isAnnualMark(m)) ||
         m.exam_id === 'ex-tec-02'
       );
     });
-    const s2Res = calcSemesterResult(s2Marks);
+    const s2Res = calcSemesterResult(s2Marks, isMadrasa);
     const s2Total = s2Res.total;
     const s2Gpa = s2Res.gpa;
 
     const s3Marks = stdMarks.filter((m) => {
+      if (currentMode === '3-semester' && hasAnnualMarks) {
+        return isAnnualMark(m);
+      }
       const ex = examById.get(m.exam_id);
+      if (ex?.exam_type) {
+        return ex.exam_type === 'Term-3' || (currentMode === '3-semester' && ex.exam_type === 'Annual');
+      }
       return (
-        ex?.exam_type === 'Term-3' ||
         m.exam_id?.includes('sem3') ||
         (currentMode === '3-semester' && isAnnualMark(m)) ||
         m.exam_id === 'ex-tec-03'
       );
     });
-    const s3Res = calcSemesterResult(s3Marks);
+    const s3Res = calcSemesterResult(s3Marks, isMadrasa);
     const s3Total = s3Res.total;
     const s3Gpa = s3Res.gpa;
 
@@ -182,7 +215,7 @@ export function evaluatePromotionStudents(params: {
         (currentMode === '4-semester' && (isAnnualMark(m) || m.exam_id === 'ex-tec-04'))
       );
     });
-    const s4Res = calcSemesterResult(s4Marks);
+    const s4Res = calcSemesterResult(s4Marks, isMadrasa);
     const s4Total = s4Res.total;
     const s4Gpa = s4Res.gpa;
 
@@ -284,7 +317,7 @@ export function calculatePromotionMetrics(evaluatedStudents: EvaluatedPromotionS
   const total = evaluatedStudents.length;
   const promotedCount = evaluatedStudents.filter((s) => s.status === 'promoted' || s.status === 'conditional').length;
   const retainedCount = evaluatedStudents.filter((s) => s.status === 'retained').length;
-  const highestMarks = evaluatedStudents[0]?.evaluatedTotal || 0;
+  const highestMarks = evaluatedStudents.reduce((max, s) => Math.max(max, Number(s.evaluatedTotal) || 0), 0);
   const avgGpa =
     total > 0 ? (evaluatedStudents.reduce((acc, cur) => acc + cur.evaluatedGpa, 0) / total).toFixed(2) : '0.00';
 

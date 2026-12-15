@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useERP } from '../../../context/ERPContext';
 import { useAcademic } from '../../../context/AcademicContext';
 import {
+  IdCardTemplateId,
   Institution,
   InstitutionCategory,
   PaymentGatewayConfig,
@@ -15,6 +16,7 @@ import {
   findLinkedPrincipalTeacher,
 } from '../../../utils/principalSyncHelpers';
 import { ColorPreset } from './colorPresets';
+import { VALID_ID_CARD_TEMPLATES } from '../../common/document-renderer/idCardTemplateCatalog';
 import {
   SettingsTabId,
   MADRASA_CATEGORIES,
@@ -22,7 +24,6 @@ import {
   formatDataUrlKb,
   sanitizeAssetUrl,
   uploadBrandingAssetToServer,
-  flushSettingsToServerEndpoints,
 } from './settingsBrandingSaveHelpers';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -49,24 +50,21 @@ const isSafeWebsiteValue = (raw: string): boolean => {
 export const useSettingsBrandingState = () => {
   const {
     institution,
+    currentUserRole,
+    isSuperAdminUser,
     updateInstitutionConfig,
+    applyServerInstitutionUpdate,
     websiteConfig,
     updateWebsiteConfig,
-    paymentGateways,
-    smsGateways,
     updatePaymentGateway,
     updateSMSGateway,
     showToast,
     getPublicLink,
     copyPublicLink,
     setCurrentView,
-    securitySettings,
   } = useERP();
+  const isSuperAdmin = currentUserRole === 'super_admin' || Boolean(isSuperAdminUser);
   const {
-    departments,
-    classes,
-    subjects,
-    routines,
     teachers,
     addTeacher,
     updateTeacher,
@@ -114,6 +112,12 @@ export const useSettingsBrandingState = () => {
   const [secondaryColor, setSecondaryColorRaw] = useState(institution.secondary_color || '#0f172a');
   const [accentColor, setAccentColorRaw] = useState(institution.accent_color || '#d97706');
   const [brandTypography, setBrandTypographyRaw] = useState(institution.brand_typography || 'bangla');
+  const [idCardTemplate, setIdCardTemplateRaw] = useState<IdCardTemplateId>(
+    institution.id_card_template || 'emerald_arch'
+  );
+  const [idCardUseBrandColors, setIdCardUseBrandColorsRaw] = useState<boolean>(
+    Boolean(institution.id_card_use_brand_colors)
+  );
 
   // Lifted gateway drafts so switching tabs preserves edits and main Save flushes them together
   const [editingPaymentDrafts, setEditingPaymentDrafts] = useState<
@@ -185,6 +189,11 @@ export const useSettingsBrandingState = () => {
   const setSecondaryColor = useCallback(makeTrackedSetter('secondary_color', setSecondaryColorRaw), [makeTrackedSetter]);
   const setAccentColor = useCallback(makeTrackedSetter('accent_color', setAccentColorRaw), [makeTrackedSetter]);
   const setBrandTypography = useCallback(makeTrackedSetter('brand_typography', setBrandTypographyRaw), [makeTrackedSetter]);
+  const setIdCardTemplate = useCallback(makeTrackedSetter('id_card_template', setIdCardTemplateRaw), [makeTrackedSetter]);
+  const setIdCardUseBrandColors = useCallback(
+    makeTrackedSetter('id_card_use_brand_colors', setIdCardUseBrandColorsRaw),
+    [makeTrackedSetter]
+  );
 
   const gatewayDraftCount = useMemo(() => {
     const payCount = Object.values(editingPaymentDrafts).filter(
@@ -252,6 +261,12 @@ export const useSettingsBrandingState = () => {
     if (shouldSync('secondary_color')) setSecondaryColorRaw(institution.secondary_color || '#0f172a');
     if (shouldSync('accent_color')) setAccentColorRaw(institution.accent_color || '#d97706');
     if (shouldSync('brand_typography')) setBrandTypographyRaw(institution.brand_typography || 'bangla');
+    if (shouldSync('id_card_template')) {
+      setIdCardTemplateRaw(institution.id_card_template || 'emerald_arch');
+    }
+    if (shouldSync('id_card_use_brand_colors')) {
+      setIdCardUseBrandColorsRaw(Boolean(institution.id_card_use_brand_colors));
+    }
   }, [institution]);
 
   const markFieldsClean = useCallback(
@@ -287,10 +302,15 @@ export const useSettingsBrandingState = () => {
       if (target === 'sig') setSignatureUrlRaw(finalUrl);
       markFieldsClean([assetField]);
 
-      await updateInstitutionConfig({
-        [ASSET_FIELD_MAP[target]]: finalUrl,
-        ...(result.updatedAt ? { updated_at: result.updatedAt } : {}),
-      } as any);
+      if (result.serverInstitution && applyServerInstitutionUpdate) {
+        applyServerInstitutionUpdate(result.serverInstitution);
+        invalidateSettingsBundleCache(targetInstId);
+      } else {
+        await updateInstitutionConfig({
+          [ASSET_FIELD_MAP[target]]: finalUrl,
+          ...(result.updatedAt ? { updated_at: result.updatedAt } : {}),
+        } as any);
+      }
       setAssetMetaInfo((prev) => ({
         ...prev,
         [target]: `${result.kbFormatted} (${result.width}×${result.height}px • সার্ভার স্টোরেজ ও ডাটাবেসে সংরক্ষিত)`,
@@ -311,20 +331,35 @@ export const useSettingsBrandingState = () => {
 
   const handleClearAsset = async (target: BrandingAssetType) => {
     const assetField = String(ASSET_FIELD_MAP[target]);
+    const prevUrl =
+      target === 'logo'
+        ? logoUrl
+        : target === 'photo'
+        ? principalPhoto
+        : target === 'seal'
+        ? sealUrl
+        : signatureUrl;
+    const prevMeta = assetMetaInfo[target];
+
+    const saved = await updateInstitutionConfig({ [ASSET_FIELD_MAP[target]]: '' });
+    if (!saved) {
+      showToast('সার্ভার ডাটাবেস থেকে ছবিটি মুছে ফেলা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।', 'error');
+      return;
+    }
+
     if (target === 'logo') setLogoUrlRaw('');
     if (target === 'photo') setPrincipalPhotoRaw('');
     if (target === 'seal') setSealUrlRaw('');
     if (target === 'sig') setSignatureUrlRaw('');
     markFieldsClean([assetField]);
-    setAssetMetaInfo((prev) => {
-      const next = { ...prev };
-      delete next[target];
-      return next;
-    });
-    const saved = await updateInstitutionConfig({ [ASSET_FIELD_MAP[target]]: '' });
-    if (saved) {
-      showToast('ছবি সার্ভার ডাটাবেস থেকে মুছে ফেলা হয়েছে।', 'info');
+    if (prevUrl || prevMeta) {
+      setAssetMetaInfo((prev) => {
+        const next = { ...prev };
+        delete next[target];
+        return next;
+      });
     }
+    showToast('ছবি সার্ভার ডাটাবেস থেকে মুছে ফেলা হয়েছে।', 'info');
   };
 
   const handleApplyPresetTheme = (preset: ColorPreset) => {
@@ -509,11 +544,18 @@ export const useSettingsBrandingState = () => {
       errors.code = 'প্রতিষ্ঠান কোড খালি রাখা যাবে না।';
       focusTab = focusTab || 'profile';
     }
+    if ((dirtyFieldsRef.current.has('address_bn') || activeTab === 'profile') && !addressBn.trim()) {
+      errors.address_bn = 'প্রতিষ্ঠানের পূর্ণ ঠিকানা (বাংলায়) খালি রাখা যাবে না।';
+      focusTab = focusTab || 'profile';
+    }
     if (establishedYear.trim() && !YEAR_RE.test(establishedYear.trim())) {
       errors.established_year = 'স্থাপিত সাল অবশ্যই ৪ অঙ্কের হতে হবে (যেমন: ১৯৯৫ বা 1995)।';
       focusTab = focusTab || 'profile';
     }
-    if (phone.trim() && !PHONE_RE.test(phone.trim())) {
+    if ((dirtyFieldsRef.current.has('phone') || activeTab === 'profile') && !phone.trim()) {
+      errors.phone = 'অফিসিয়াল মোবাইল / হটলাইন নম্বর খালি রাখা যাবে না।';
+      focusTab = focusTab || 'profile';
+    } else if (phone.trim() && !PHONE_RE.test(phone.trim())) {
       errors.phone = 'সঠিক মোবাইল বা টেলিফোন নম্বর দিন।';
       focusTab = focusTab || 'profile';
     }
@@ -524,6 +566,17 @@ export const useSettingsBrandingState = () => {
     if (website.trim() && !isSafeWebsiteValue(website)) {
       errors.website = 'বৈধ ও নিরাপদ ওয়েবসাইট লিংক দিন (https://...)।';
       focusTab = focusTab || 'profile';
+    }
+    if ((dirtyFieldsRef.current.has('principal_name') || activeTab === 'principal') && !principalName.trim()) {
+      errors.principal_name = 'প্রতিষ্ঠান প্রধানের নাম খালি রাখা যাবে না।';
+      focusTab = focusTab || 'principal';
+    }
+    if (
+      (dirtyFieldsRef.current.has('principal_designation') || activeTab === 'principal') &&
+      !principalDesignation.trim()
+    ) {
+      errors.principal_designation = 'প্রতিষ্ঠান প্রধানের পদবী খালি রাখা যাবে না।';
+      focusTab = focusTab || 'principal';
     }
     if (!currentSession.trim()) {
       errors.current_session = 'সক্রিয় শিক্ষাবর্ষ (সেশন) খালি রাখা যাবে না।';
@@ -539,6 +592,10 @@ export const useSettingsBrandingState = () => {
     }
     if (dirtyFieldsRef.current.has('accent_color') && !HEX_RE.test(accentColor.trim())) {
       errors.accent_color = 'সঠিক হেক্স কালার কোড দিন (যেমন: #d97706)।';
+      focusTab = focusTab || 'theme';
+    }
+    if (dirtyFieldsRef.current.has('id_card_template') && !VALID_ID_CARD_TEMPLATES.has(idCardTemplate)) {
+      errors.id_card_template = 'সঠিক আইডি কার্ড টেম্পলেট নির্বাচন করুন।';
       focusTab = focusTab || 'theme';
     }
 
@@ -641,6 +698,10 @@ export const useSettingsBrandingState = () => {
       if (dirtySet.has('secondary_color')) deltaData.secondary_color = safeSecondary;
       if (dirtySet.has('accent_color')) deltaData.accent_color = safeAccent;
       if (dirtySet.has('brand_typography')) deltaData.brand_typography = brandTypography;
+      if (dirtySet.has('id_card_template')) deltaData.id_card_template = idCardTemplate;
+      if (dirtySet.has('id_card_use_brand_colors')) {
+        deltaData.id_card_use_brand_colors = Boolean(idCardUseBrandColors);
+      }
 
       const shouldSyncSemesterExams =
         (dirtySet.has('semester_mode') && semesterMode !== (institution.semester_mode || '2-semester')) ||
@@ -708,46 +769,48 @@ export const useSettingsBrandingState = () => {
         if (res === false) websiteOk = false;
       }
 
-      // Flush pending gateway drafts ONLY when there are gateway drafts
+      // Flush pending gateway drafts once per drafted provider (no duplicate PUT writes)
       let gatewaysOk = true;
+      const savedPaymentProviders: string[] = [];
+      const savedSmsProviders: string[] = [];
       if (hasGatewayDrafts) {
-        const mergedPaymentGateways = paymentGateways.map((gw) => {
-          const draft = editingPaymentDrafts[gw.provider];
-          return draft ? { ...gw, ...draft, institution_id: targetInstId } : gw;
-        });
-        const mergedSmsGateways = smsGateways.map((gw) => {
-          const draft = editingSMSDrafts[gw.provider];
-          return draft ? { ...gw, ...draft, institution_id: targetInstId } : gw;
-        });
-
-        const flushRes = await flushSettingsToServerEndpoints({
-          targetInstId,
-          departments,
-          classes,
-          subjects,
-          routines,
-          paymentGateways: mergedPaymentGateways,
-          smsGateways: mergedSmsGateways,
-          securitySettings,
-          flushCurriculum: false,
-          flushGateways: true,
-          flushSecurity: false,
-        });
-        gatewaysOk = flushRes.gatewaysOk;
-
-        if (gatewaysOk) {
-          // Commit into local ERP context state after server accepted
-          for (const [provider, changes] of Object.entries(editingPaymentDrafts)) {
-            if (changes && Object.keys(changes).length > 0) {
-              await updatePaymentGateway(provider, changes, targetInstId);
-            }
-          }
-          for (const [provider, changes] of Object.entries(editingSMSDrafts)) {
-            if (changes && Object.keys(changes).length > 0) {
-              await updateSMSGateway(provider, changes, targetInstId);
+        for (const [provider, changes] of Object.entries(editingPaymentDrafts)) {
+          if (changes && Object.keys(changes).length > 0) {
+            const ok = await updatePaymentGateway(provider, changes, targetInstId);
+            if (ok === false) {
+              gatewaysOk = false;
+            } else {
+              savedPaymentProviders.push(provider);
             }
           }
         }
+        if (isSuperAdmin) {
+          for (const [provider, changes] of Object.entries(editingSMSDrafts)) {
+            if (changes && Object.keys(changes).length > 0) {
+              const ok = await updateSMSGateway(provider, changes, targetInstId);
+              if (ok === false) {
+                gatewaysOk = false;
+              } else {
+                savedSmsProviders.push(provider);
+              }
+            }
+          }
+        }
+      }
+
+      if (savedPaymentProviders.length > 0) {
+        setEditingPaymentDrafts((prev) => {
+          const next = { ...prev };
+          savedPaymentProviders.forEach((p) => delete next[p]);
+          return next;
+        });
+      }
+      if (savedSmsProviders.length > 0) {
+        setEditingSMSDrafts((prev) => {
+          const next = { ...prev };
+          savedSmsProviders.forEach((p) => delete next[p]);
+          return next;
+        });
       }
 
       invalidateSettingsBundleCache(targetInstId);
@@ -764,10 +827,10 @@ export const useSettingsBrandingState = () => {
 
       dirtyFieldsRef.current.clear();
       bumpDirty();
-      setEditingPaymentDrafts({});
-      setEditingSMSDrafts({});
       setSaveSuccess(true);
-      showToast('পরিবর্তিত সকল সেটিংস সরাসরি সার্ভার ডাটাবেসে স্থায়ীভাবে সংরক্ষণ করা হয়েছে!', 'success');
+      if (dirtySet.size > 0 || !hasGatewayDrafts) {
+        showToast('পরিবর্তিত সকল সেটিংস সরাসরি সার্ভার ডাটাবেসে স্থায়ীভাবে সংরক্ষণ করা হয়েছে!', 'success');
+      }
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err) {
       console.warn('Error saving settings to server:', err);
@@ -821,6 +884,8 @@ export const useSettingsBrandingState = () => {
     secondaryColor, setSecondaryColor,
     accentColor, setAccentColor,
     brandTypography, setBrandTypography,
+    idCardTemplate, setIdCardTemplate,
+    idCardUseBrandColors, setIdCardUseBrandColors,
     editingPaymentDrafts,
     setEditingPaymentDrafts,
     editingSMSDrafts,

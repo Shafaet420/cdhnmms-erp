@@ -47,6 +47,7 @@ export const TeacherManagement: React.FC = () => {
   const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
   const [selectedTeacherForCert, setSelectedTeacherForCert] = useState<Teacher | null>(null);
   const [selectedTeacherForIdCard, setSelectedTeacherForIdCard] = useState<Teacher | null>(null);
+  const [selectedStaffForIdCard, setSelectedStaffForIdCard] = useState<Staff | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<
     { type: 'teacher'; record: Teacher } | { type: 'staff'; record: Staff } | null
   >(null);
@@ -276,6 +277,7 @@ export const TeacherManagement: React.FC = () => {
           onEdit={setEditingStaff}
           canDeleteStaff={canDeleteStaff}
           onDelete={(stf) => setDeleteTarget({ type: 'staff', record: stf })}
+          onSelectIdCard={setSelectedStaffForIdCard}
         />
       )}
 
@@ -302,8 +304,10 @@ export const TeacherManagement: React.FC = () => {
         institution={institution}
         selectedTeacherForCert={selectedTeacherForCert}
         selectedTeacherForIdCard={selectedTeacherForIdCard}
+        selectedStaffForIdCard={selectedStaffForIdCard}
         onCloseCert={() => setSelectedTeacherForCert(null)}
         onCloseIdCard={() => setSelectedTeacherForIdCard(null)}
+        onCloseStaffIdCard={() => setSelectedStaffForIdCard(null)}
       />
 
       {/* Edit Teacher Modal */}

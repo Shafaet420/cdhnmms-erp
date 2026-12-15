@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -14,12 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import { FeeInvoice } from '../../../types';
+import { useERP } from '../../../context/ERPContext';
 import { toDialablePhoneNumber } from '../../../utils/phoneUtils';
 import {
   DEFAULT_DUE_SMS_TEMPLATE,
   formatDueSmsMessage,
   getInvoiceDueAmount,
   isInvoiceCancelled,
+  isInvoicePendingVerification,
   matchesInstitutionId,
 } from './feeFinanceHelpers';
 
@@ -33,6 +35,7 @@ interface FeeDueRemindersTabProps {
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
   setQrModalInvoice: (inv: FeeInvoice | null) => void;
   handleStartCollectDue: (inv: FeeInvoice) => void;
+  hasWriteAuthority?: boolean;
 }
 
 const getStudentGuardianPhone = (std?: any): string => {
@@ -45,11 +48,13 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
   invoices,
   students,
   classes,
-  sendSMSNotification,
+  sendSMSNotification: _sendSMSNotification,
   showToast,
   setQrModalInvoice,
   handleStartCollectDue,
+  hasWriteAuthority = true,
 }) => {
+  const { dispatchServerSMS, dispatchServerSMSBatch } = useERP();
   const [dueClassFilter, setDueClassFilter] = useState('all');
   const [dueSearchQuery, setDueSearchQuery] = useState('');
   const [selectedDueInvoiceIds, setSelectedDueInvoiceIds] = useState<string[]>([]);
@@ -57,12 +62,18 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
   const [smsTemplateText, setSmsTemplateText] = useState(DEFAULT_DUE_SMS_TEMPLATE);
   const [showBatchConfirmModal, setShowBatchConfirmModal] = useState(false);
 
-  const batchTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    return () => {
-      if (batchTimerRef.current) window.clearTimeout(batchTimerRef.current);
-    };
-  }, []);
+  const pendingVerificationExcludedCount = useMemo(
+    () =>
+      invoices.filter(
+        (i) =>
+          matchesInstitutionId(i.institution_id, currentInstId) &&
+          !isInvoiceCancelled(i) &&
+          i.status !== 'Paid' &&
+          getInvoiceDueAmount(i) > 0 &&
+          isInvoicePendingVerification(i)
+      ).length,
+    [invoices, currentInstId]
+  );
 
   const dueInvoices = useMemo(
     () =>
@@ -70,7 +81,9 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
         (i) =>
           matchesInstitutionId(i.institution_id, currentInstId) &&
           !isInvoiceCancelled(i) &&
-          (i.status === 'Unpaid' || getInvoiceDueAmount(i) > 0)
+          !isInvoicePendingVerification(i) &&
+          i.status !== 'Paid' &&
+          getInvoiceDueAmount(i) > 0
       ),
     [invoices, currentInstId]
   );
@@ -96,6 +109,15 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
     [dueInvoices, dueClassFilter, dueSearchQuery, students, classes]
   );
 
+  // Prune stale/filtered-out/paid selections automatically
+  useEffect(() => {
+    const visibleIds = new Set(filteredDueInvoices.map((inv) => inv.id));
+    setSelectedDueInvoiceIds((prev) => {
+      const next = prev.filter((id) => visibleIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [filteredDueInvoices]);
+
   const totalDueSum = dueInvoices.reduce((sum, inv) => sum + getInvoiceDueAmount(inv), 0);
 
   const generateDueSmsMessage = (inv: FeeInvoice, std?: any) =>
@@ -107,7 +129,11 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
       institutionName: institution?.name_bn,
     });
 
-  const handleSendSingleSms = (inv: FeeInvoice) => {
+  const handleSendSingleSms = async (inv: FeeInvoice) => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: বকেয়া এসএমএস পাঠানোর অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     if (!smsTemplateText.trim()) {
       showToast('এসএমএস বার্তা খালি রাখা যাবে না। অনুগ্রহ করে একটি বার্তা লিখুন।', 'error');
       return;
@@ -121,8 +147,15 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
     }
     const msg = generateDueSmsMessage(inv, std);
 
-    sendSMSNotification(dialMobile, inv.student_name, 'DueFee', msg);
-    showToast(`📩 ${inv.student_name} এর অভিভাবক (${rawMobile})-কে বকেয়া ফি রিমাইন্ডার SMS পাঠানো হয়েছে।`, 'success');
+    const res = await dispatchServerSMS({
+      to: dialMobile,
+      recipient_name: inv.student_name,
+      template_type: 'Fee Reminder',
+      message: msg,
+    });
+    if (res.success) {
+      showToast(`📩 ${inv.student_name} এর অভিভাবক (${rawMobile})-এর মোবাইলে বকেয়া রিমাইন্ডার SMS পাঠানো হয়েছে।`, 'success');
+    }
   };
 
   const isAllSelected =
@@ -186,27 +219,39 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
     setShowBatchConfirmModal(true);
   };
 
-  const handleConfirmBatchSms = () => {
+  const handleConfirmBatchSms = async () => {
+    if (!hasWriteAuthority) {
+      showToast('অননুমোদিত: বাল্ক এসএমএস পাঠানোর অনুমতি আপনার নেই।', 'error');
+      return;
+    }
     if (isSendingBatchSms || batchSummary.validTargets.length === 0) return;
     setIsSendingBatchSms(true);
-    const targetsToSend = [...batchSummary.validTargets];
-    const skippedCount = batchSummary.skippedCount;
+    try {
+      const targetsToSend = [...batchSummary.validTargets];
+      const skippedCount = batchSummary.skippedCount;
 
-    batchTimerRef.current = window.setTimeout(() => {
-      targetsToSend.forEach(({ inv, std, dialMobile }) => {
-        const msg = generateDueSmsMessage(inv, std);
-        sendSMSNotification(dialMobile, inv.student_name, 'DueFee', msg);
-      });
-      setIsSendingBatchSms(false);
+      const batchItems = targetsToSend.map(({ inv, std, dialMobile }) => ({
+        to: dialMobile,
+        recipient_name: inv.student_name,
+        template_type: 'Fee Reminder',
+        message: generateDueSmsMessage(inv, std),
+      }));
+
+      const res = await dispatchServerSMSBatch({ items: batchItems });
       setShowBatchConfirmModal(false);
-      setSelectedDueInvoiceIds([]);
 
-      const skipNote = skippedCount > 0 ? ` (${skippedCount} জনের বৈধ নম্বর না থাকায় বাদ গেছে)` : '';
-      showToast(
-        `🚀 সফলভাবে ${targetsToSend.length} জন বকেয়া শিক্ষার্থীর অভিভাবকের নিকট স্বয়ংক্রিয় এসএমএস প্রেরিত হয়েছে!${skipNote}`,
-        'success'
-      );
-    }, 600);
+      if (res.success) {
+        setSelectedDueInvoiceIds([]);
+        const skipNote = skippedCount > 0 ? ` (${skippedCount} জনের বৈধ নম্বর না থাকায় বাদ গেছে)` : '';
+        const failNote = res.failed_count > 0 ? ` • ${res.failed_count} টি ব্যর্থ` : '';
+        showToast(
+          `🚀 ${res.sent_count} জন বকেয়া শিক্ষার্থীর অভিভাবকের মোবাইলে রিমাইন্ডার SMS পাঠানো হয়েছে!${failNote}${skipNote}`,
+          res.failed_count > 0 ? 'warning' : 'success'
+        );
+      }
+    } finally {
+      setIsSendingBatchSms(false);
+    }
   };
 
   return (
@@ -219,7 +264,11 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
             মোট বকেয়া রশিদ ({institution?.name_bn})
           </span>
           <p className="text-2xl font-black text-rose-950 dark:text-rose-200 mt-1">{dueInvoices.length} টি</p>
-          <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">সবগুলো শ্রেণি ও সেশনের অন্তর্ভুক্ত</p>
+          <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">
+            {pendingVerificationExcludedCount > 0
+              ? `${pendingVerificationExcludedCount} টি অনলাইন পেমেন্ট যাচাইাধীন থাকায় রিমাইন্ডার থেকে বাদ`
+              : 'সবগুলো শ্রেণি ও সেশনের অন্তর্ভুক্ত'}
+          </p>
         </div>
 
         <div className="bg-amber-50 dark:bg-amber-950/40 p-4 rounded-2xl border border-amber-200 dark:border-amber-900 shadow-2xs">
@@ -281,23 +330,25 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
                 সিলেকশন বাতিল
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleOpenBatchConfirm}
-              disabled={isSendingBatchSms || targetInvoicesForBatch.length === 0 || !smsTemplateText.trim()}
-              className="flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-700 hover:to-amber-700 text-white rounded-xl text-xs font-bold shadow-md hover:shadow-lg transition-all cursor-pointer disabled:opacity-50"
-            >
-              <Send className={`w-4 h-4 ${isSendingBatchSms ? 'animate-spin' : ''}`} />
-              <span>
-                {isSendingBatchSms
-                  ? 'এসএমএস প্রেরণ করা হচ্ছে...'
-                  : `${
-                      selectedDueInvoiceIds.length > 0
-                        ? `নির্বাচিত (${selectedDueInvoiceIds.length} জন)`
-                        : `সকল (${filteredDueInvoices.length} জন)`
-                    } শিক্ষার্থীকে বাল্ক SMS পাঠান`}
-              </span>
-            </button>
+            {hasWriteAuthority && (
+              <button
+                type="button"
+                onClick={handleOpenBatchConfirm}
+                disabled={isSendingBatchSms || targetInvoicesForBatch.length === 0 || !smsTemplateText.trim()}
+                className="flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-700 hover:to-amber-700 text-white rounded-xl text-xs font-bold shadow-md hover:shadow-lg transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Send className={`w-4 h-4 ${isSendingBatchSms ? 'animate-spin' : ''}`} />
+                <span>
+                  {isSendingBatchSms
+                    ? 'এসএমএস প্রেরণ করা হচ্ছে...'
+                    : `${
+                        selectedDueInvoiceIds.length > 0
+                          ? `নির্বাচিত (${selectedDueInvoiceIds.length} জন)`
+                          : `সকল (${filteredDueInvoices.length} জন)`
+                      } শিক্ষার্থীকে বাল্ক SMS পাঠান`}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -496,16 +547,18 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            disabled={!hasValidPhone}
-                            onClick={() => handleSendSingleSms(inv)}
-                            className="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-600 hover:text-white text-rose-700 dark:text-rose-300 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer border border-rose-200 dark:border-rose-900 shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-50 disabled:hover:text-rose-700"
-                            title={hasValidPhone ? 'অভিভাবকের মোবাইলে এসএমএস রিমাইন্ডার পাঠান' : 'অভিভাবকের মোবাইল নম্বর যুক্ত নেই'}
-                          >
-                            <Send className="w-3 h-3" />
-                            <span>SMS</span>
-                          </button>
+                          {hasWriteAuthority && (
+                            <button
+                              type="button"
+                              disabled={!hasValidPhone}
+                              onClick={() => handleSendSingleSms(inv)}
+                              className="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-600 hover:text-white text-rose-700 dark:text-rose-300 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer border border-rose-200 dark:border-rose-900 shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-50 disabled:hover:text-rose-700"
+                              title={hasValidPhone ? 'অভিভাবকের মোবাইলে এসএমএস রিমাইন্ডার পাঠান' : 'অভিভাবকের মোবাইল নম্বর যুক্ত নেই'}
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>SMS</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -517,15 +570,17 @@ export const FeeDueRemindersTab: React.FC<FeeDueRemindersTabProps> = ({
                             <span>কিউআর</span>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => handleStartCollectDue(inv)}
-                            className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
-                            title="বকেয়া ফি আদায় করুন"
-                          >
-                            <CreditCard className="w-3 h-3" />
-                            <span>আদায়</span>
-                          </button>
+                          {hasWriteAuthority && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartCollectDue(inv)}
+                              className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                              title="বকেয়া ফি আদায় করুন"
+                            >
+                              <CreditCard className="w-3 h-3" />
+                              <span>আদায়</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

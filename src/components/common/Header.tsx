@@ -7,6 +7,7 @@ import { getTranslation } from '../../utils/translations';
 import { UserRole } from '../../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { isSafeClientUrl } from '../../utils/urlSanitizer';
+import { safeStorage } from '../../utils/safeStorage';
 import { Menu, Search, QrCode, Sun, Moon } from 'lucide-react';
 import {
   HEADER_ROLES,
@@ -16,6 +17,11 @@ import {
 import { HeaderNotificationCenter } from './header/HeaderNotificationCenter';
 import { HeaderLanguageAndProfileMenu } from './header/HeaderLanguageAndProfileMenu';
 import { HeaderSecurityModal } from './header/HeaderSecurityModal';
+import {
+  detachCurrentDevicePushSubscription,
+  useWebPushNotifications,
+} from '../../hooks/useWebPushNotifications';
+import { isUserAuthorizedForView } from '../../utils/examRoleGuards';
 
 interface HeaderProps {
   onOpenSearch: () => void;
@@ -26,6 +32,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
   const {
     institution,
     currentUserRole,
+    currentUserRoles,
     setCurrentUserRole,
     currentLanguage,
     setCurrentLanguage,
@@ -61,6 +68,14 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [pwdForm, setPwdForm] = useState({ oldPass: '', newPass: '' });
   const { isSupported, isRegistered, registerBiometrics, clearRegistration } = useBiometricAuth();
+
+  const webPush = useWebPushNotifications({
+    institutionId: institution?.id,
+    userRole: currentUserRole,
+    userUid: currentUserDetails?.id,
+    isAuthenticated: Boolean(currentUserRole && String(currentUserRole) !== 'guest'),
+    showToast,
+  });
 
   // Refs for click outside handling
   const roleDropdownRef = useRef<HTMLDivElement>(null);
@@ -165,6 +180,18 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
     (e) => e.type === 'Event' && (e.institution_id || 'inst-001') === (institution.id || 'inst-001')
   );
 
+  const sysAlertStorageKey = `cdhnms_sys_alert_state_${institution.id || 'inst-001'}_${currentUserRole}_${currentUserDetails?.id || 'anon'}`;
+  const [sysAlertState, setSysAlertState] = useState<{ read: string[]; dismissed: string[] }>(() =>
+    safeStorage.getJSON(sysAlertStorageKey, { read: [], dismissed: [] })
+  );
+
+  useEffect(() => {
+    setSysAlertState(safeStorage.getJSON(sysAlertStorageKey, { read: [], dismissed: [] }));
+  }, [sysAlertStorageKey]);
+
+  const readSystemAlertIds = useMemo(() => new Set(sysAlertState.read || []), [sysAlertState.read]);
+  const dismissedSystemAlertIds = useMemo(() => new Set(sysAlertState.dismissed || []), [sysAlertState.dismissed]);
+
   // Unified Role-Aware Notification List
   const userNotifications = useMemo(
     () =>
@@ -175,30 +202,68 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
         pendingAdmissionsCount,
         dueInvoicesCount,
         upcomingEvents,
+        readSystemAlertIds,
+        dismissedSystemAlertIds,
       }),
-    [portalNotifications, currentUserRole, currentUserDetails, pendingAdmissionsCount, dueInvoicesCount, upcomingEvents]
+    [
+      portalNotifications,
+      currentUserRole,
+      currentUserDetails,
+      pendingAdmissionsCount,
+      dueInvoicesCount,
+      upcomingEvents,
+      readSystemAlertIds,
+      dismissedSystemAlertIds,
+    ]
   );
 
   const unreadCount = userNotifications.filter((n) => !n.is_read).length;
   const displayedNotifications = notifTab === 'unread' ? userNotifications.filter((n) => !n.is_read) : userNotifications;
 
   const handleNotificationClick = (item: HeaderNotificationItem) => {
-    if (!item.is_read && markPortalNotificationAsRead) {
+    if (item.id.startsWith('sys-')) {
+      setSysAlertState((prev) => {
+        if (prev.read.includes(item.id)) return prev;
+        const next = { ...prev, read: [...prev.read, item.id] };
+        safeStorage.setJSON(sysAlertStorageKey, next);
+        return next;
+      });
+    } else if (!item.is_read && markPortalNotificationAsRead) {
       markPortalNotificationAsRead(item.id);
     }
     if (item.actionView === 'notices') {
       if (currentUserRole === 'student' || currentUserRole === 'guardian') {
         navigateToStudentTab('notices');
-      } else {
+      } else if (isUserAuthorizedForView('notice_board', currentUserRole, currentUserRoles, currentUserDetails)) {
         setCurrentView('notice_board');
+      } else {
+        setCurrentView('dashboard');
       }
-    } else {
+    } else if (
+      item.actionView === 'public_website' ||
+      isUserAuthorizedForView(item.actionView, currentUserRole, currentUserRoles, currentUserDetails)
+    ) {
       setCurrentView(item.actionView as any);
+    } else if (currentUserRole === 'student' || currentUserRole === 'guardian') {
+      setCurrentView('student_portal');
+    } else if (currentUserRole === 'teacher') {
+      setCurrentView('teacher_portal');
+    } else {
+      setCurrentView('dashboard');
     }
     setShowNotifications(false);
   };
 
   const handleMarkAllRead = () => {
+    const sysIds = userNotifications.filter((n) => n.id.startsWith('sys-')).map((n) => n.id);
+    if (sysIds.length > 0) {
+      setSysAlertState((prev) => {
+        const mergedRead = Array.from(new Set([...(prev.read || []), ...sysIds]));
+        const next = { ...prev, read: mergedRead };
+        safeStorage.setJSON(sysAlertStorageKey, next);
+        return next;
+      });
+    }
     if (markAllPortalNotificationsAsRead) {
       markAllPortalNotificationsAsRead();
       showToast('সকল নোটিফিকেশন পঠিত হিসেবে চিহ্নিত করা হয়েছে', 'success');
@@ -206,6 +271,16 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
   };
 
   const handleClearAll = () => {
+    const sysIds = userNotifications.filter((n) => n.id.startsWith('sys-')).map((n) => n.id);
+    if (sysIds.length > 0) {
+      setSysAlertState((prev) => {
+        const mergedDismissed = Array.from(new Set([...(prev.dismissed || []), ...sysIds]));
+        const mergedRead = Array.from(new Set([...(prev.read || []), ...sysIds]));
+        const next = { read: mergedRead, dismissed: mergedDismissed };
+        safeStorage.setJSON(sysAlertStorageKey, next);
+        return next;
+      });
+    }
     if (clearPortalNotifications) {
       clearPortalNotifications();
       showToast('নোটিফিকেশন তালিকা পরিষ্কার করা হয়েছে', 'info');
@@ -224,7 +299,15 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await Promise.race([
+        detachCurrentDevicePushSubscription(institution?.id),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    } catch {
+      // Proceed with logout even if network detach fails
+    }
     if (logout) {
       logout();
     } else {
@@ -368,6 +451,15 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
                 onMarkAllRead={handleMarkAllRead}
                 onClearAll={handleClearAll}
                 onNotificationClick={handleNotificationClick}
+                pushSupported={webPush.isSupported}
+                pushNeedsIOSInstall={webPush.needsIOSInstall}
+                pushPermission={webPush.permission}
+                pushSubscribed={webPush.isSubscribed}
+                pushLoading={webPush.isLoading}
+                pushTesting={webPush.isTesting}
+                onEnablePush={() => void webPush.enablePush()}
+                onDisablePush={() => void webPush.disablePush()}
+                onTestPush={() => void webPush.sendTestPush()}
               />
 
               <HeaderLanguageAndProfileMenu

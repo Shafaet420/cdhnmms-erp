@@ -75,9 +75,11 @@ export function useTeachersSubModule({
           initMatch?.department ||
           (isNonMadrasa ? 'সাধারণ শিক্ষা বিভাগ' : 'নূরানী ও ইসলামিক স্টাডিজ'),
         institution_id: resolvedInstId,
-        status: (item.status?.toLowerCase() === 'inactive' ? 'inactive' : 'active') as
-          | 'active'
-          | 'inactive',
+        gender: String(item.gender ?? initMatch?.gender ?? 'Male').toLowerCase() === 'female' ? 'Female' : 'Male',
+        photo_url: typeof item.photo_url === 'string' ? item.photo_url : (initMatch?.photo_url ?? ''),
+        status: (['active', 'inactive', 'leave', 'resigned'].includes(String(item.status || '').toLowerCase())
+          ? String(item.status).toLowerCase()
+          : 'active') as Teacher['status'],
       };
       if (!seen.has(sanitized.id)) {
         seen.add(sanitized.id);
@@ -406,23 +408,32 @@ export function useTeachersSubModule({
       });
     }
 
+    const photoExplicitlyUpdated = Object.prototype.hasOwnProperty.call(updated, 'photo_url');
     if (
       (isLinkedPrincipal || promotedToPrincipal) &&
       updateInstitutionConfig &&
       targetInst === (institution?.id || currentInstId)
     ) {
-      const nextPrincipalPhoto = nextTeacher.photo_url || institution?.principal_photo || '';
+      const nextPrincipalPhoto = photoExplicitlyUpdated
+        ? (nextTeacher.photo_url || '')
+        : (nextTeacher.photo_url || institution?.principal_photo || '');
       const needsInstSync =
         institution?.principal_teacher_id !== nextTeacher.id ||
         institution?.principal_name !== nextTeacher.name_bn ||
         (nextTeacher.designation && institution?.principal_designation !== nextTeacher.designation) ||
-        (nextPrincipalPhoto && institution?.principal_photo !== nextPrincipalPhoto);
+        (photoExplicitlyUpdated
+          ? (institution?.principal_photo || '') !== nextPrincipalPhoto
+          : Boolean(nextPrincipalPhoto) && institution?.principal_photo !== nextPrincipalPhoto);
       if (needsInstSync) {
         void updateInstitutionConfig({
           principal_teacher_id: nextTeacher.id,
           principal_name: nextTeacher.name_bn,
           principal_designation: nextTeacher.designation || institution?.principal_designation,
-          ...(nextPrincipalPhoto ? { principal_photo: nextPrincipalPhoto } : {}),
+          ...(photoExplicitlyUpdated
+            ? { principal_photo: nextPrincipalPhoto }
+            : nextPrincipalPhoto
+            ? { principal_photo: nextPrincipalPhoto }
+            : {}),
         });
       }
     }
@@ -431,8 +442,16 @@ export function useTeachersSubModule({
       'UPDATE',
       'TEACHER_MANAGEMENT',
       target.teacher_id,
-      `শিক্ষক ${nextTeacher.name_bn} (${nextTeacher.designation}) এর প্রোফাইল ও দায়িত্ব আপডেট করা হয়েছে।`
+      photoExplicitlyUpdated && Object.keys(updated).length === 1
+        ? `শিক্ষক ${nextTeacher.name_bn} এর প্রোফাইল ছবি আপডেট করা হয়েছে।`
+        : `শিক্ষক ${nextTeacher.name_bn} (${nextTeacher.designation}) এর প্রোফাইল ও দায়িত্ব আপডেট করা হয়েছে।`
     );
+
+    const updatedKeys = Object.keys(updated);
+    const isPhotoOnlyUpdate = updatedKeys.length > 0 && updatedKeys.every((k) => k === 'photo_url');
+    const requestPayload = isPhotoOnlyUpdate
+      ? { photo_url: nextTeacher.photo_url ?? '' }
+      : nextTeacher;
 
     const queueTeacherUpdate = () => {
       if (!setOfflineSyncQueue) return;
@@ -451,31 +470,49 @@ export function useTeachersSubModule({
       ]);
     };
 
+    const canonicalTargetId = target.id || target.teacher_id || id;
     const onlineTch = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
     if (onlineTch) {
       fetchWithAuthRetry(
-        `/api/teachers/${encodeURIComponent(id)}`,
+        `/api/teachers/${encodeURIComponent(canonicalTargetId)}`,
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(nextTeacher),
+          body: JSON.stringify(requestPayload),
         },
         nextTeacher.institution_id || currentInstId
       )
         .then(async (res) => {
-          if (res.ok) return;
+          if (res.ok) {
+            showToast(
+              isPhotoOnlyUpdate
+                ? 'প্রোফাইল ছবি সফলভাবে আপডেট হয়েছে।'
+                : 'শিক্ষকের প্রোফাইল আপডেট হয়েছে।',
+              'success'
+            );
+            return;
+          }
           if (res.status >= 400 && res.status < 500) {
+            setTeachers((prev) =>
+              prev.map((t) =>
+                t.id === target.id || t.teacher_id === target.teacher_id ? target : t
+              )
+            );
             const errJson = await res.json().catch(() => null);
             showToast(errJson?.error || 'শিক্ষকের তথ্য আপডেট অনুমোদিত হয়নি।', 'error');
             return;
           }
           queueTeacherUpdate();
+          showToast('অফলাইন কিউতে যুক্ত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
         })
-        .catch(() => queueTeacherUpdate());
+        .catch(() => {
+          queueTeacherUpdate();
+          showToast('অফলাইন কিউতে যুক্ত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
+        });
     } else {
       queueTeacherUpdate();
+      showToast('অফলাইন মোডে সংরক্ষিত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
     }
-    showToast('শিক্ষকের প্রোফাইল আপডেট হয়েছে।', 'success');
   };
 
   const deleteTeacher = async (id: string, reason?: string): Promise<boolean> => {

@@ -7,6 +7,7 @@ import {
   STAFF_MANAGEMENT_ROLES,
   type AuthRequest,
 } from '../middleware/auth.ts';
+import { rateLimiter } from '../middleware/security.ts';
 import { resolveInstitutionStringId } from '../db/tenant.ts';
 import { atomicWriteJsonFile, withKeyLock } from './concurrencyLock.ts';
 import { calculateAuditLogHashChain } from '../utils/securityCrypto.ts';
@@ -170,6 +171,64 @@ export async function getServerAuditLogs(
   return list.slice(0, safeLimit);
 }
 
+export async function getAllServerAuditLogs(limit = 300): Promise<ServerAuditLogEntry[]> {
+  const store = loadStoreFromDisk();
+  const safeLimit = Math.max(1, Math.min(600, Number(limit) || 300));
+  const combined: ServerAuditLogEntry[] = [];
+  for (const entries of Object.values(store)) {
+    if (Array.isArray(entries)) {
+      combined.push(...entries);
+    }
+  }
+  combined.sort((a, b) => Date.parse(b.timestamp || '0') - Date.parse(a.timestamp || '0'));
+  return combined.slice(0, safeLimit);
+}
+
+export async function archiveServerAuditLogs(
+  req: AuthRequest,
+  targetInstitutionId: string = 'ALL'
+): Promise<{ archivedCount: number; archivedLogs: ServerAuditLogEntry[]; archiveEvent: ServerAuditLogEntry }> {
+  const isAll = !targetInstitutionId || targetInstitutionId === 'ALL';
+  const resolvedTenant = isAll ? 'inst-001' : resolveInstitutionStringId(targetInstitutionId);
+
+  return withKeyLock('server_audit:archive_global', async () => {
+    const store = loadStoreFromDisk();
+    const archivedLogs: ServerAuditLogEntry[] = [];
+
+    if (isAll) {
+      for (const [instKey, entries] of Object.entries(store)) {
+        if (Array.isArray(entries) && entries.length > 0) {
+          archivedLogs.push(...entries);
+          store[instKey] = [];
+        }
+      }
+    } else {
+      const existing = Array.isArray(store[resolvedTenant]) ? store[resolvedTenant] : [];
+      archivedLogs.push(...existing);
+      store[resolvedTenant] = [];
+    }
+
+    archivedLogs.sort((a, b) => Date.parse(b.timestamp || '0') - Date.parse(a.timestamp || '0'));
+    await atomicWriteJsonFile(AUDIT_DB_PATH, store);
+
+    const archiveEvent = await appendServerAuditLog(req, {
+      institution_id: resolvedTenant,
+      action_type: 'OVERRIDE',
+      module: 'Audit Governance',
+      target_id: isAll ? 'ALL_INSTITUTIONS' : resolvedTenant,
+      severity: 'critical',
+      compliance_tag: 'AUDIT_LOGS_ARCHIVED',
+      details: `সুপার অ্যাডমিন কর্তৃক ${archivedLogs.length}টি অডিট লগ আর্কাইভ ও রিসেট করা হয়েছে (স্কোপ: ${isAll ? 'সকল প্রতিষ্ঠান' : resolvedTenant})`,
+    });
+
+    return {
+      archivedCount: archivedLogs.length,
+      archivedLogs,
+      archiveEvent,
+    };
+  });
+}
+
 export function registerServerAuditRoutes(app: Express) {
   app.get(
     '/api/audit-logs',
@@ -183,6 +242,51 @@ export function registerServerAuditRoutes(app: Express) {
         res.json({ success: true, data: logs });
       } catch {
         res.status(500).json({ success: false, error: 'অডিট লগ লোড করতে সমস্যা হয়েছে।' });
+      }
+    }
+  );
+
+  // Super Admin cross-institution global audit stream
+  app.get(
+    '/api/audit-logs/global',
+    verifyTenantGuard,
+    requireRoles(['super_admin']),
+    async (req: AuthRequest, res) => {
+      try {
+        const limit = Number(req.query.limit || 300);
+        const instFilter = typeof req.query.institution_id === 'string' ? req.query.institution_id.trim() : '';
+        const logs =
+          instFilter && instFilter !== 'ALL'
+            ? await getServerAuditLogs(instFilter, limit)
+            : await getAllServerAuditLogs(limit);
+        res.json({ success: true, data: logs });
+      } catch {
+        res.status(500).json({ success: false, error: 'গ্লোবাল অডিট লগ লোড করতে সমস্যা হয়েছে।' });
+      }
+    }
+  );
+
+  // Super Admin audited archive & prune route (records immutable AUDIT_LOGS_ARCHIVED event)
+  app.post(
+    '/api/audit-logs/archive',
+    rateLimiter(60000, 10, 'audit_archive'),
+    verifyTenantGuard,
+    requireRoles(['super_admin']),
+    async (req: AuthRequest, res) => {
+      try {
+        const scope =
+          typeof req.body?.institution_id === 'string' && req.body.institution_id.trim()
+            ? req.body.institution_id.trim()
+            : 'ALL';
+        const result = await archiveServerAuditLogs(req, scope);
+        res.json({
+          success: true,
+          archivedCount: result.archivedCount,
+          archivedLogs: result.archivedLogs,
+          archiveEvent: result.archiveEvent,
+        });
+      } catch {
+        res.status(500).json({ success: false, error: 'অডিট লগ আর্কাইভ করতে সমস্যা হয়েছে।' });
       }
     }
   );

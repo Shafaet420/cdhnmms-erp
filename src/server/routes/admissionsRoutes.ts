@@ -17,7 +17,7 @@ import {
   deleteAdmission,
 } from '../../db/admissions.ts';
 import { createStudent, getStudents } from '../../db/students.ts';
-import { createInvoice, getInvoices, createTransaction, getTransactions } from '../../db/finance.ts';
+import { createInvoice, getInvoices, deleteInvoice, createTransaction, getTransactions } from '../../db/finance.ts';
 import { getTenantSettingsBundle } from '../../db/settings.ts';
 import { extractTenantId, resolveInstitutionStringId } from '../../db/tenant.ts';
 import { rateLimiter } from '../../middleware/security.ts';
@@ -31,6 +31,7 @@ import {
 } from '../../utils/numberValidation.ts';
 import { resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
 import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
+import { normalizeFinancePaymentMethod } from '../financeValidators.ts';
 import {
   APPROVABLE_ADMISSION_STATUSES,
   validateAdmissionUpdatePayload,
@@ -38,6 +39,9 @@ import {
   sanitizeAdmissionSubmitBody,
 } from '../studentAdmissionValidators.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { sendServerSideTenantSms } from '../messagingProviders.ts';
+import { createServerPortalNotification } from '../../db/portalNotifications.ts';
+import { findInstitutionByIdExact } from '../../db/institutions.ts';
 
 function normalizeAdmissionItem(raw: any): Record<string, any> {
   const meta = raw?.metaPayload && typeof raw.metaPayload === 'object' ? raw.metaPayload : {};
@@ -356,6 +360,34 @@ export function registerAdmissionsRoutes(app: Express) {
         }
       );
 
+      // Server-side cross-device admin notification + safe confirmation SMS for public/staff admissions
+      const appNo = String(admission.application_no || admission.id || '');
+      createServerPortalNotification(targetInst, {
+        institution_id: targetInst,
+        target_portal: 'admin',
+        target_roles: ['super_admin', 'institution_admin', 'principal', 'admission_officer'],
+        title: `নতুন ভর্তি আবেদন (${appNo})`,
+        message: `আবেদনকারী: ${applicantName} • অভিভাবক মোবাইল: ${normalizedMobile}`,
+        type: 'system',
+        meta: { method: isAuthorizedStaff ? 'Staff Entry' : 'Online Admission' },
+      });
+
+      void (async () => {
+        try {
+          const instInfo = await findInstitutionByIdExact(targetInst).catch(() => null);
+          const instName = instInfo?.name_bn || instInfo?.name_en || 'শিক্ষা প্রতিষ্ঠান';
+          await sendServerSideTenantSms({
+            tenantId: targetInst,
+            to: normalizedMobile,
+            recipientName: applicantName,
+            templateType: 'Admission',
+            message: `আসসালামু আলাইকুম, ${instName}-এ ${applicantName}-এর অনলাইন ভর্তি আবেদন গৃহীত হয়েছে। আবেদন নং: ${appNo}।`,
+          });
+        } catch {
+          // Non-blocking confirmation SMS
+        }
+      })();
+
       res.json({ success: true, data: admission });
     } catch (error: any) {
       res.status(500).json({ success: false, error: toSafeClientError(error) });
@@ -406,6 +438,19 @@ export function registerAdmissionsRoutes(app: Express) {
           new_state: nextStatus,
           compliance_tag: 'ADMISSION_STATUS_UPDATED',
         });
+
+        if (nextStatus !== normExisting.workflow_status) {
+          createServerPortalNotification(tenantId, {
+            institution_id: tenantId,
+            target_portal: 'admin',
+            target_roles: ['super_admin', 'institution_admin', 'principal', 'admission_officer'],
+            title: `ভর্তি আবেদন হালনাগাদ (${normExisting.application_no})`,
+            message: `${normExisting.applicant_name_bn || 'আবেদনকারী'}-এর অবস্থা: ${normExisting.workflow_status} → ${nextStatus}।`,
+            category: 'admission',
+            type: 'admission',
+            meta: { method: 'Admission Workflow', action_view: 'admissions' },
+          });
+        }
 
         res.json({ success: true, data: updated });
       } catch (error: any) {
@@ -539,77 +584,132 @@ export function registerAdmissionsRoutes(app: Express) {
           // 3. Create idempotent admission fee invoice in fee ledger
           const bundle = await getTenantSettingsBundle(tenantId);
           const feeStructures = Array.isArray(bundle?.feeStructures) ? bundle.feeStructures : [];
-          const matchingFee = feeStructures.find(
-            (fs: any) =>
-              (fs.class_id === targetClassId || !fs.class_id) &&
-              /ভর্তি|admission/i.test(String(fs.fee_head || fs.title || fs.category || ''))
+          const isAdmissionFeeHead = (fs: any) => {
+            if (!fs || fs.is_active === false) return false;
+            const feeType = String(fs.fee_type || '').trim();
+            if (feeType === 'Admission' || feeType === 'Session') return true;
+            const label = String(
+              fs.fee_name_bn || fs.fee_name_en || fs.fee_head || fs.title || fs.category || ''
+            );
+            return /ভর্তি|admission|সেশন|session/i.test(label);
+          };
+          const matchingFee =
+            feeStructures.find((fs: any) => fs.class_id === targetClassId && isAdmissionFeeHead(fs)) ||
+            feeStructures.find((fs: any) => (fs.class_id === 'all' || !fs.class_id) && isAdmissionFeeHead(fs));
+
+          const admissionFeeHeadLabel = String(
+            matchingFee?.fee_name_bn || matchingFee?.fee_name_en || 'ভর্তি ও সেশন ফি'
           );
-          const requestedFee = Number(req.body?.admission_fee_amount);
+          const hasExplicitFee =
+            req.body?.admission_fee_amount !== undefined &&
+            req.body?.admission_fee_amount !== null &&
+            req.body?.admission_fee_amount !== '';
+          const requestedFee = hasExplicitFee ? Number(req.body.admission_fee_amount) : NaN;
           const totalAdmissionFee =
             Number.isFinite(requestedFee) && requestedFee >= 0
               ? Math.min(500_000, Math.round(requestedFee))
               : Number(matchingFee?.amount) > 0
               ? Math.round(Number(matchingFee.amount))
-              : 1500;
+              : 0;
           const requestedPaid = Number(req.body?.paid_amount ?? appItem.admission_fee_paid ?? 0);
           const paidAmount =
             Number.isFinite(requestedPaid) && requestedPaid > 0
               ? Math.min(totalAdmissionFee, Math.round(requestedPaid))
               : 0;
+          const rawPayMethod = String(req.body?.payment_method || appItem.payment_method || '').trim();
+          const normalizedPayMethod = normalizeFinancePaymentMethod(
+            rawPayMethod === 'ক্যাশ / অনলাইন' ? 'Cash' : rawPayMethod,
+            'Cash'
+          );
 
           const invoiceNo = `ADM-INV-${finalStudentId}`;
-          const existingInvoices = await getInvoices(tenantId);
-          const alreadyHasInv = (existingInvoices || []).find(
-            (i: any) => String(i.invoice_no || i.invoiceNo || '') === invoiceNo
-          );
-          const createdInvoice =
-            alreadyHasInv ||
-            (await createInvoice({
-              id: `inv-adm-${finalStudentId}`,
-              institution_id: tenantId,
-              invoice_no: invoiceNo,
-              student_id: finalStudentId,
-              student_name: createdStudent.name_bn,
-              class_id: targetClassId,
-              month: 'ভর্তি ফি',
-              fee_head: 'ভর্তি ও সেশন ফি',
-              items: [{ title: 'ভর্তি ও সেশন ফি', amount: totalAdmissionFee }],
-              total_amount: totalAdmissionFee,
-              waiver_discount: 0,
-              paid_amount: paidAmount,
-              due_amount: Math.max(0, totalAdmissionFee - paidAmount),
-              status: paidAmount >= totalAdmissionFee ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid',
-              issue_date: todayIso,
-              due_date: todayIso,
-            }));
+          const { createdInvoice, effectiveInvoiceNo, createdTransaction } = await withKeyLock(
+            `finance-invoices:${tenantId}`,
+            async () => {
+              const existingInvoices = await getInvoices(tenantId);
+              const alreadyHasInv = (existingInvoices || []).find(
+                (i: any) =>
+                  String(i.invoice_no || i.invoiceNo || i.metaPayload?.invoice_no || '') === invoiceNo
+              );
+              const inv =
+                alreadyHasInv ||
+                (totalAdmissionFee > 0
+                  ? await createInvoice({
+                      id: `inv-adm-${finalStudentId}`,
+                      institution_id: tenantId,
+                      invoice_no: invoiceNo,
+                      student_id: finalStudentId,
+                      student_name: createdStudent.name_bn,
+                      roll_no: finalRollNo,
+                      class_id: targetClassId,
+                      month: 'ভর্তি ফি',
+                      year: new Date().getFullYear(),
+                      fee_head: admissionFeeHeadLabel,
+                      items: [
+                        {
+                          head_id: String(matchingFee?.id || 'fee-admission'),
+                          head_name: admissionFeeHeadLabel,
+                          description: admissionFeeHeadLabel,
+                          amount: totalAdmissionFee,
+                        },
+                      ],
+                      total_amount: totalAdmissionFee,
+                      waiver_discount: 0,
+                      paid_amount: paidAmount,
+                      due_amount: Math.max(0, totalAdmissionFee - paidAmount),
+                      status: paidAmount >= totalAdmissionFee ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid',
+                      payment_method: paidAmount > 0 ? normalizedPayMethod : undefined,
+                      payment_date: paidAmount > 0 ? todayIso : '',
+                      issue_date: todayIso,
+                      due_date: todayIso,
+                    })
+                  : null);
+              const createdNewInv = !alreadyHasInv && Boolean(inv);
+              const effInvNo = inv ? invoiceNo : undefined;
 
-          // 3b. Atomically record idempotent Income cashbook voucher when admission fee is paid on approval
-          let createdTransaction: any = null;
-          if (paidAmount > 0) {
-            const admVoucherNo = `CR-ADM-${finalStudentId}`;
-            const existingTxs = await getTransactions(tenantId);
-            const alreadyHasTx = (existingTxs || []).find(
-              (t: any) =>
-                String(t.voucher_no || t.voucherNo || t.metaPayload?.voucher_no || '') === admVoucherNo ||
-                String(t.reference_invoice_no || t.metaPayload?.reference_invoice_no || '') === invoiceNo
-            );
-            createdTransaction =
-              alreadyHasTx ||
-              (await createTransaction({
-                id: `tx-adm-${finalStudentId}`,
-                voucher_no: admVoucherNo,
-                date: todayIso,
-                type: 'Income',
-                category_head: 'ভর্তি ও সেশন ফি',
-                amount: paidAmount,
-                description: `${createdStudent.name_bn} (${finalStudentId})-এর ভর্তি ফি আদায় (রশিদ: ${invoiceNo})`,
-                payment_method: String(req.body?.payment_method || appItem.payment_method || 'ক্যাশ / অনলাইন'),
-                student_id: finalStudentId,
-                reference_invoice_no: invoiceNo,
-                handled_by: req.user?.name || req.user?.uid || 'ভর্তি শাখা',
-                institution_id: tenantId,
-              }));
-          }
+              // 3b. Atomically record idempotent Income cashbook voucher when admission fee is paid on approval
+              let tx: any = null;
+              if (paidAmount > 0 && effInvNo) {
+                try {
+                  const admVoucherNo = `CR-ADM-${finalStudentId}`;
+                  const existingTxs = await getTransactions(tenantId);
+                  const alreadyHasTx = (existingTxs || []).find(
+                    (t: any) =>
+                      String(t.voucher_no || t.voucherNo || t.metaPayload?.voucher_no || '') === admVoucherNo ||
+                      String(t.reference_invoice_no || t.metaPayload?.reference_invoice_no || '') === effInvNo
+                  );
+                  tx =
+                    alreadyHasTx ||
+                    (await createTransaction({
+                      id: `tx-adm-${finalStudentId}`,
+                      voucher_no: admVoucherNo,
+                      date: todayIso,
+                      type: 'Income',
+                      category_head: admissionFeeHeadLabel,
+                      amount: paidAmount,
+                      description: `${createdStudent.name_bn} (${finalStudentId})-এর ভর্তি ফি আদায় (রশিদ: ${effInvNo})`,
+                      payment_method: normalizedPayMethod,
+                      student_id: finalStudentId,
+                      reference_invoice_no: effInvNo,
+                      handled_by: req.user?.name || req.user?.uid || 'ভর্তি শাখা',
+                      institution_id: tenantId,
+                    }));
+                } catch (txErr) {
+                  if (createdNewInv && inv) {
+                    const invKey = String(inv.id || inv.metaPayload?.id || invoiceNo);
+                    await deleteInvoice(invKey, tenantId).catch(() => {});
+                  }
+                  throw txErr;
+                }
+              }
+
+              return {
+                createdInvoice: inv,
+                effectiveInvoiceNo: effInvNo,
+                createdTransaction: tx,
+              };
+            }
+          );
 
           // 4. Mark admission as Approved atomically with linked student & invoice IDs
           const updatedAdmission = await updateAdmission(
@@ -619,7 +719,7 @@ export function registerAdmissionsRoutes(app: Express) {
               status: 'Approved',
               admitted_student_id: finalStudentId,
               admitted_roll_no: finalRollNo,
-              admission_invoice_no: invoiceNo,
+              ...(effectiveInvoiceNo ? { admission_invoice_no: effectiveInvoiceNo } : {}),
               approved_by: req.user?.name || req.user?.uid || 'Admin',
               approved_at: new Date().toISOString(),
               review_notes:
@@ -636,7 +736,7 @@ export function registerAdmissionsRoutes(app: Express) {
             action_type: 'APPROVE',
             module: 'AdmissionManagement',
             target_id: String(appItem.application_no || req.params.id),
-            details: `ভর্তি অনুমোদন সম্পন্ন: ${createdStudent.name_bn} (আবেদন নং: ${appItem.application_no}) → স্টুডেন্ট আইডি: ${finalStudentId}, রোল: ${finalRollNo}, ইনভয়েস: ${invoiceNo}। স্টুডেন্ট ও অভিভাবক পোর্টাল অ্যাকাউন্ট নিরাপদভাবে সক্রিয় করা হয়েছে (পাসওয়ার্ড গোপন)।`,
+            details: `ভর্তি অনুমোদন সম্পন্ন: ${createdStudent.name_bn} (আবেদন নং: ${appItem.application_no}) → স্টুডেন্ট আইডি: ${finalStudentId}, রোল: ${finalRollNo}${effectiveInvoiceNo ? `, ইনভয়েস: ${effectiveInvoiceNo}` : ' (ভর্তি ফি প্রযোজ্য নয়)'}। স্টুডেন্ট ও অভিভাবক পোর্টাল অ্যাকাউন্ট নিরাপদভাবে সক্রিয় করা হয়েছে (পাসওয়ার্ড গোপন)।`,
             severity: 'medium',
             previous_state: currentStatus,
             new_state: 'Approved',

@@ -59,6 +59,7 @@ export const PublicResultMarksheet: React.FC<PublicResultMarksheetProps> = ({
     exams,
     examMarks,
     resultSummaries,
+    isMadrasa,
   });
 
   if (!activeExam || !isExamPublished || marksList.length === 0) {

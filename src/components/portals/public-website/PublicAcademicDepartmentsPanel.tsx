@@ -8,6 +8,7 @@ import {
   Users,
 } from 'lucide-react';
 import { AcademicSubTab, ApplyFormState, PublicWebsiteTab } from './types';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 
 interface PublicAcademicDepartmentsPanelProps {
   instDepartments: any[];
@@ -185,10 +186,13 @@ export const PublicAcademicDepartmentsPanel: React.FC<PublicAcademicDepartmentsP
                       onClick={() => setSelectedTeacherModal(t)}
                       className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/60 hover:border-emerald-500/50 cursor-pointer transition-all flex items-start gap-2.5 group"
                     >
-                      <img
-                        src={t.photo_url || 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=100&auto=format&fit=crop&q=80'}
-                        alt={t.name_bn}
-                        className="w-10 h-10 rounded-lg object-cover object-top border border-emerald-200 dark:border-emerald-800 shrink-0 group-hover:scale-105 transition-transform"
+                      <EmployeeAvatar
+                        photoUrl={t.photo_url}
+                        gender={t.gender}
+                        name={t.name_bn}
+                        variant="square"
+                        className="w-10 h-10 rounded-lg border-emerald-200 dark:border-emerald-800"
+                        imgClassName="w-full h-full object-cover object-top group-hover:scale-105 transition-transform"
                       />
                       <div className="overflow-hidden space-y-0.5 flex-1">
                         <h5 className="font-bold text-xs text-slate-900 dark:text-white truncate group-hover:text-emerald-600 transition-colors">

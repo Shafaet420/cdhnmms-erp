@@ -36,7 +36,7 @@ interface ExamMarksEntryTabProps {
   marksPageSize: 25 | 50 | 100;
   setMarksPageSize: (size: 25 | 50 | 100) => void;
   unlockExamResults: (examId: string) => void;
-  handleScoreChange: (studentId: string, field: 'written' | 'viva', rawInput: string) => void;
+  handleScoreChange: (studentId: string, field: 'written' | 'mcq' | 'viva', rawInput: string) => void;
   handleToggleAbsent: (studentId: string, isAbsent: boolean) => void;
   handleAutoFillSampleMarks: () => void;
   handleClearMarks: () => void;
@@ -44,6 +44,7 @@ interface ExamMarksEntryTabProps {
   handleOpenMarksheet: (student: any) => void;
   canEnterMarks: boolean;
   canPublishUnlockDeletePromote: boolean;
+  teacherScopeWarning?: string | null;
 }
 
 export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
@@ -79,13 +80,14 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
   handleOpenMarksheet,
   canEnterMarks,
   canPublishUnlockDeletePromote,
+  teacherScopeWarning,
 }) => {
   const totalPages = Math.max(1, Math.ceil(classStudents.length / marksPageSize));
   const safePage = Math.min(Math.max(1, marksPage), totalPages);
   const paginatedStudents = classStudents.slice((safePage - 1) * marksPageSize, safePage * marksPageSize);
   const effectivePassDisplay = activeSubjPass ?? Math.ceil(activeSubjFull * 0.33);
   const activeExamStatus = exams.find((e) => e.id === selectedExamId)?.status;
-  const isReadOnlyMode = isExamLocked || !canEnterMarks;
+  const isReadOnlyMode = isExamLocked || !canEnterMarks || Boolean(teacherScopeWarning);
 
   return (
     <div className="space-y-4">
@@ -117,6 +119,13 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
               <span>আনলক করুন</span>
             </button>
           )}
+        </div>
+      )}
+
+      {!isExamLocked && teacherScopeWarning && (
+        <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-2xl flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <Lock className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+          <span className="font-semibold">{teacherScopeWarning}</span>
         </div>
       )}
 
@@ -181,16 +190,18 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={handleAutoFillSampleMarks}
-            disabled={isReadOnlyMode || isSavingMarks}
-            className="px-3 py-1.5 text-xs font-bold rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors disabled:opacity-50"
-            title="নমুনা নম্বর দিয়ে পূরণ করুন (কনফার্মেশনসহ)"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-            <span>নমুনা নম্বর পূরণ</span>
-          </button>
+          {canPublishUnlockDeletePromote && (
+            <button
+              type="button"
+              onClick={handleAutoFillSampleMarks}
+              disabled={isReadOnlyMode || isSavingMarks}
+              className="px-3 py-1.5 text-xs font-bold rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              title="নমুনা নম্বর দিয়ে পূরণ করুন (কনফার্মেশনসহ)"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              <span>নমুনা নম্বর পূরণ</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -233,11 +244,14 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
               const row = marksState[std.id];
               const isAbsent = Boolean(row?.is_absent);
               const writtenText = row?.writtenText ?? '';
+              const mcqText = row?.mcqText ?? '';
               const vivaText = row?.vivaText ?? '';
               const written = row?.written ?? 0;
+              const mcq = row?.mcq ?? 0;
               const viva = row?.viva ?? 0;
-              const isUntouchedBlank = !isAbsent && !row?.hasSavedRecord && writtenText === '' && vivaText === '';
-              const total = isAbsent ? 0 : written + viva;
+              const isUntouchedBlank =
+                !isAbsent && !row?.hasSavedRecord && writtenText === '' && mcqText === '' && vivaText === '';
+              const total = isAbsent ? 0 : Math.round((written + mcq + viva) * 100) / 100;
               const res = calculateGradeAndPoint(total, isAbsent, activeSubjFull, isMadrasa, activeSubjPass);
               const isDirty = Boolean(dirtyMarksMap[std.id]);
 
@@ -285,7 +299,7 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 items-center">
+                  <div className="grid grid-cols-2 gap-2 items-center">
                     <div>
                       <label className="block text-[10px] font-bold text-slate-400 mb-1">লিখিত নম্বর</label>
                       <input
@@ -295,6 +309,18 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                         value={isAbsent ? '' : writtenText}
                         placeholder={isAbsent ? '-' : 'লিখুন'}
                         onChange={(e) => handleScoreChange(std.id, 'written', e.target.value)}
+                        className="w-full p-1.5 text-center text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 disabled:opacity-40 focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 mb-1">MCQ নম্বর</label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        disabled={isReadOnlyMode || isAbsent}
+                        value={isAbsent ? '' : mcqText}
+                        placeholder={isAbsent ? '-' : 'MCQ'}
+                        onChange={(e) => handleScoreChange(std.id, 'mcq', e.target.value)}
                         className="w-full p-1.5 text-center text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 disabled:opacity-40 focus:outline-hidden focus:ring-2 focus:ring-purple-500"
                       />
                     </div>
@@ -347,7 +373,8 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
               <th className="p-3.5 text-center w-16">রোল</th>
               <th className="p-3.5">শিক্ষার্থীর নাম</th>
               <th className="p-3.5 text-center w-24">অনুপস্থিত?</th>
-              <th className="p-3.5 text-center w-28">লিখিত</th>
+              <th className="p-3.5 text-center w-24">লিখিত</th>
+              <th className="p-3.5 text-center w-24">MCQ</th>
               <th className="p-3.5 text-center w-28">মৌখিক / ব্যবহারিক</th>
               <th className="p-3.5 text-center w-24">মোট ({toBengaliDigits(activeSubjFull)})</th>
               <th className="p-3.5 text-center w-32">লেটার গ্রেড</th>
@@ -358,7 +385,7 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
           <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
             {classStudents.length === 0 ? (
               <tr>
-                <td colSpan={9} className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs">
+                <td colSpan={10} className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs">
                   এই শ্রেণিতে বর্তমানে কোনো শিক্ষার্থী নিবন্ধিত নেই। শিক্ষার্থী ব্যবস্থাপনা থেকে শিক্ষার্থী যুক্ত করুন।
                 </td>
               </tr>
@@ -367,11 +394,14 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                 const row = marksState[std.id];
                 const isAbsent = Boolean(row?.is_absent);
                 const writtenText = row?.writtenText ?? '';
+                const mcqText = row?.mcqText ?? '';
                 const vivaText = row?.vivaText ?? '';
                 const written = row?.written ?? 0;
+                const mcq = row?.mcq ?? 0;
                 const viva = row?.viva ?? 0;
-                const isUntouchedBlank = !isAbsent && !row?.hasSavedRecord && writtenText === '' && vivaText === '';
-                const total = isAbsent ? 0 : written + viva;
+                const isUntouchedBlank =
+                  !isAbsent && !row?.hasSavedRecord && writtenText === '' && mcqText === '' && vivaText === '';
+                const total = isAbsent ? 0 : Math.round((written + mcq + viva) * 100) / 100;
                 const res = calculateGradeAndPoint(total, isAbsent, activeSubjFull, isMadrasa, activeSubjPass);
                 const isDirty = Boolean(dirtyMarksMap[std.id]);
 
@@ -419,6 +449,17 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                         placeholder={isAbsent ? '-' : 'লিখুন'}
                         onChange={(e) => handleScoreChange(std.id, 'written', e.target.value)}
                         className="w-20 p-1.5 text-center font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                      />
+                    </td>
+                    <td className="p-3.5 text-center">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        disabled={isReadOnlyMode || isAbsent}
+                        value={isAbsent ? '' : mcqText}
+                        placeholder={isAbsent ? '-' : 'MCQ'}
+                        onChange={(e) => handleScoreChange(std.id, 'mcq', e.target.value)}
+                        className="w-18 p-1.5 text-center font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-hidden focus:ring-2 focus:ring-purple-500"
                       />
                     </td>
                     <td className="p-3.5 text-center">

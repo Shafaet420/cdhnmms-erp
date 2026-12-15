@@ -73,6 +73,9 @@ export function useStaffSubModule({
       id: data.id || `stf-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       institution_id: targetInst,
       employee_id,
+      gender: data.gender === 'Female' ? 'Female' : 'Male',
+      photo_url: typeof data.photo_url === 'string' ? data.photo_url : '',
+      qr_token: data.qr_token || `QR-VERIFY-${employee_id}`,
       status: data.status || 'active',
     };
     setStaffList((prev) => {
@@ -171,6 +174,12 @@ export function useStaffSubModule({
       `কর্মকর্তা/স্টাফ ${nextStaff.name_bn} (${nextStaff.designation}) এর তথ্য আপডেট করা হয়েছে।`
     );
 
+    const updatedKeys = Object.keys(updated);
+    const isPhotoOnlyUpdate = updatedKeys.length > 0 && updatedKeys.every((k) => k === 'photo_url');
+    const requestPayload = isPhotoOnlyUpdate
+      ? { photo_url: nextStaff.photo_url ?? '' }
+      : nextStaff;
+
     const queueStaffUpdate = () => {
       if (!setOfflineSyncQueue) return;
       setOfflineSyncQueue((prev) => [
@@ -188,31 +197,49 @@ export function useStaffSubModule({
       ]);
     };
 
+    const canonicalTargetId = target.id || target.employee_id || id;
     const onlineStf = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
     if (onlineStf) {
       fetchWithAuthRetry(
-        `/api/staff/${encodeURIComponent(id)}`,
+        `/api/staff/${encodeURIComponent(canonicalTargetId)}`,
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(nextStaff),
+          body: JSON.stringify(requestPayload),
         },
         nextStaff.institution_id || currentInstId
       )
         .then(async (res) => {
-          if (res.ok) return;
+          if (res.ok) {
+            showToast(
+              isPhotoOnlyUpdate
+                ? 'প্রোফাইল ছবি সফলভাবে আপডেট হয়েছে।'
+                : 'কর্মকর্তা/স্টাফের তথ্য সফলভাবে আপডেট করা হয়েছে।',
+              'success'
+            );
+            return;
+          }
           if (res.status >= 400 && res.status < 500) {
+            setStaffList((prev) =>
+              prev.map((s) =>
+                s.id === target.id || s.employee_id === target.employee_id ? target : s
+              )
+            );
             const errJson = await res.json().catch(() => null);
             showToast(errJson?.error || 'স্টাফ তথ্য আপডেট অনুমোদিত হয়নি।', 'error');
             return;
           }
           queueStaffUpdate();
+          showToast('অফলাইন কিউতে যুক্ত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
         })
-        .catch(() => queueStaffUpdate());
+        .catch(() => {
+          queueStaffUpdate();
+          showToast('অফলাইন কিউতে যুক্ত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
+        });
     } else {
       queueStaffUpdate();
+      showToast('অফলাইন মোডে সংরক্ষিত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
     }
-    showToast('কর্মকর্তা/স্টাফের তথ্য সফলভাবে আপডেট করা হয়েছে।', 'success');
   };
 
   const deleteStaff = async (id: string, reason?: string): Promise<boolean> => {

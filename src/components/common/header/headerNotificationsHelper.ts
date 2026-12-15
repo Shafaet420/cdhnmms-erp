@@ -39,6 +39,8 @@ interface BuildNotificationsParams {
   pendingAdmissionsCount: number;
   dueInvoicesCount: number;
   upcomingEvents: Array<{ id: string; title: string; date: string }>;
+  readSystemAlertIds?: Set<string>;
+  dismissedSystemAlertIds?: Set<string>;
 }
 
 export function buildUserHeaderNotifications({
@@ -48,6 +50,8 @@ export function buildUserHeaderNotifications({
   pendingAdmissionsCount,
   dueInvoicesCount,
   upcomingEvents,
+  readSystemAlertIds,
+  dismissedSystemAlertIds,
 }: BuildNotificationsParams): HeaderNotificationItem[] {
   const list: HeaderNotificationItem[] = [];
 
@@ -55,37 +59,112 @@ export function buildUserHeaderNotifications({
   const isTeacher = currentUserRole === 'teacher';
   const isAdmin = !isStudentOrGuardian && !isTeacher;
 
+  const currentRoleLower = String(currentUserRole || '').trim().toLowerCase();
+  const callerRoleSet = new Set<string>(
+    [
+      currentRoleLower,
+      ...(Array.isArray((currentUserDetails as any)?.roles) ? (currentUserDetails as any).roles : []),
+    ]
+      .map((r) => String(r || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const studentAllowedViews = new Set([
+    'student_portal',
+    'student_performance',
+    'bangla_qr',
+    'messaging',
+    'dashboard',
+    'notices',
+    'public_website',
+  ]);
+
   // 1. Process real-time portal notifications
   (portalNotifications || []).forEach((pn) => {
     let shouldInclude = false;
+    const targetRecipientIds = Array.isArray(pn.recipient_ids) && pn.recipient_ids.length > 0
+      ? pn.recipient_ids
+      : null;
 
     if (isStudentOrGuardian) {
       if (pn.target_portal === 'student_guardian' || pn.target_portal === 'all') {
-        const studentId = (currentUserDetails as any)?.student_id || currentUserDetails?.id;
-        if (!pn.recipient_id || !studentId || pn.recipient_id === studentId) {
+        const candidateIds = [
+          (currentUserDetails as any)?.student_id,
+          currentUserDetails?.id,
+          ...(Array.isArray((currentUserDetails as any)?.linked_student_ids)
+            ? (currentUserDetails as any).linked_student_ids
+            : []),
+        ]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean);
+        if (!pn.recipient_id && !targetRecipientIds) {
+          shouldInclude = true;
+        } else if (pn.recipient_id && candidateIds.includes(pn.recipient_id)) {
+          shouldInclude = true;
+        } else if (targetRecipientIds && candidateIds.some((id) => targetRecipientIds.includes(id))) {
           shouldInclude = true;
         }
       }
     } else if (isTeacher) {
       if (pn.target_portal === 'teacher' || pn.target_portal === 'all') {
-        const teacherId = (currentUserDetails as any)?.teacher_id || currentUserDetails?.id;
-        if (!pn.recipient_id || !teacherId || pn.recipient_id === teacherId) {
+        const candidateIds = [(currentUserDetails as any)?.teacher_id, currentUserDetails?.id]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean);
+        if (!pn.recipient_id && !targetRecipientIds) {
+          shouldInclude = true;
+        } else if (pn.recipient_id && candidateIds.includes(pn.recipient_id)) {
+          shouldInclude = true;
+        } else if (targetRecipientIds && candidateIds.some((id) => targetRecipientIds.includes(id))) {
           shouldInclude = true;
         }
       }
     } else {
       if (pn.target_portal === 'admin' || pn.target_portal === 'all') {
-        shouldInclude = true;
+        if (Array.isArray(pn.target_roles) && pn.target_roles.length > 0) {
+          const allowedTargets = pn.target_roles.map((r) => String(r || '').trim().toLowerCase());
+          shouldInclude =
+            callerRoleSet.has('super_admin') ||
+            callerRoleSet.has('institution_admin') ||
+            allowedTargets.some((r) => callerRoleSet.has(r));
+        } else {
+          shouldInclude = true;
+        }
       }
     }
 
     if (shouldInclude) {
-      let actionView = 'dashboard';
-      if (pn.type === 'notice') actionView = 'notices';
-      else if (pn.type === 'attendance_punch' || pn.type === 'attendance_absent' || pn.type === 'attendance_submission') {
-        actionView = isStudentOrGuardian ? 'student_portal' : isTeacher ? 'teacher_portal' : 'attendance';
-      } else if (pn.type === 'system') {
-        actionView = isStudentOrGuardian ? 'student_portal' : isTeacher ? 'teacher_portal' : 'dashboard';
+      const rawExplicitView =
+        typeof (pn.meta as any)?.action_view === 'string'
+          ? String((pn.meta as any).action_view).trim()
+          : '';
+      const explicitActionView =
+        rawExplicitView === 'performance_hub'
+          ? 'student_performance'
+          : rawExplicitView === 'diary'
+          ? 'academics'
+          : rawExplicitView;
+
+      let actionView = explicitActionView || 'dashboard';
+      if (!explicitActionView) {
+        if (pn.type === 'notice') actionView = isStudentOrGuardian ? 'notices' : 'notice_board';
+        else if (pn.type === 'fee' || pn.category === 'fee') {
+          actionView = isStudentOrGuardian ? 'student_portal' : 'fees';
+        } else if (pn.type === 'admission' || pn.category === 'admission') {
+          actionView = isStudentOrGuardian ? 'student_portal' : 'admissions';
+        } else if (pn.type === 'attendance_punch' || pn.type === 'attendance_absent' || pn.type === 'attendance_submission') {
+          actionView = isStudentOrGuardian ? 'student_portal' : isTeacher ? 'teacher_portal' : 'attendance';
+        } else if (pn.category === 'diary') {
+          actionView = isStudentOrGuardian ? 'student_portal' : isTeacher ? 'teacher_portal' : 'academics';
+        } else if (pn.category === 'exam') {
+          actionView = isStudentOrGuardian ? 'student_portal' : 'exams';
+        } else if (pn.category === 'performance') {
+          actionView = isStudentOrGuardian ? 'student_portal' : 'student_performance';
+        } else if (pn.type === 'system') {
+          actionView = isStudentOrGuardian ? 'student_portal' : isTeacher ? 'teacher_portal' : 'dashboard';
+        }
+      }
+
+      if (isStudentOrGuardian && !studentAllowedViews.has(actionView)) {
+        actionView = pn.type === 'notice' || actionView === 'notice_board' ? 'notices' : 'student_portal';
       }
 
       let timeDisplay = pn.timestamp || 'সদ্য';
@@ -125,26 +204,33 @@ export function buildUserHeaderNotifications({
 
   // 2. Role-specific operational alerts
   if (isAdmin) {
-    if (pendingAdmissionsCount > 0) {
+    if (pendingAdmissionsCount > 0 && !dismissedSystemAlertIds?.has('sys-alert-admissions')) {
       list.push({
         id: 'sys-alert-admissions',
         title: `${pendingAdmissionsCount} টি নতুন ভর্তি আবেদন অপেক্ষমাণ`,
         message: 'যাচাই ও চূড়ান্ত অনুমোদনের জন্য নতুন ভর্তি আবেদনসমূহ পর্যালোচনা করুন।',
         type: 'admission',
         timeDisplay: 'জরুরি অ্যাকশন',
-        is_read: false,
+        is_read: Boolean(readSystemAlertIds?.has('sys-alert-admissions')),
         actionView: 'admissions',
       });
     }
 
-    if (dueInvoicesCount > 0 && (currentUserRole === 'accountant' || currentUserRole === 'institution_admin' || currentUserRole === 'principal' || currentUserRole === 'super_admin')) {
+    if (
+      dueInvoicesCount > 0 &&
+      !dismissedSystemAlertIds?.has('sys-alert-fees') &&
+      (currentUserRole === 'accountant' ||
+        currentUserRole === 'institution_admin' ||
+        currentUserRole === 'principal' ||
+        currentUserRole === 'super_admin')
+    ) {
       list.push({
         id: 'sys-alert-fees',
         title: `${dueInvoicesCount} জন শিক্ষার্থীর ফি বকেয়া রয়েছে`,
         message: 'চলতি সেশনের ফি আদায় ও রসিদ হালনাগাদ যাচাই করুন।',
         type: 'fee',
         timeDisplay: 'হিসাবরক্ষণ',
-        is_read: false,
+        is_read: Boolean(readSystemAlertIds?.has('sys-alert-fees')),
         actionView: 'fees',
       });
     }
@@ -152,13 +238,15 @@ export function buildUserHeaderNotifications({
 
   // 3. Upcoming institutional events
   upcomingEvents.slice(0, 2).forEach((event) => {
+    const sysEventId = `sys-event-${event.id}`;
+    if (dismissedSystemAlertIds?.has(sysEventId)) return;
     list.push({
-      id: `sys-event-${event.id}`,
+      id: sysEventId,
       title: `আসন্ন আয়োজন: ${event.title}`,
       message: `তারিখ: ${event.date} • বিস্তারিত ইভেন্ট ক্যালেন্ডারে দেখুন`,
       type: 'notice',
       timeDisplay: event.date,
-      is_read: false,
+      is_read: Boolean(readSystemAlertIds?.has(sysEventId)),
       actionView: 'public_website',
     });
   });

@@ -15,6 +15,7 @@ import { PromotionMatrixTable } from './promotion-roll-engine/PromotionMatrixTab
 import { PromotionActionModals } from './promotion-roll-engine/PromotionActionModals';
 import { PromotionCertificateModal } from './promotion-roll-engine/PromotionCertificateModal';
 import { getExamPermissions } from '../../utils/examRoleGuards';
+import { isMadrasaCategory } from '../../utils/institutionCategory';
 import { AlertTriangle } from 'lucide-react';
 
 const normalizeRollForCollision = (val: string) => {
@@ -31,22 +32,21 @@ export const PromotionAndRollEngineTab: React.FC = () => {
   const { students, classes, exams, examMarks, departments, promoteStudentsBatch } = useAcademic();
   const { canPublishUnlockDeletePromote } = getExamPermissions(currentUserRole, currentUserRoles);
 
-  const isMadrasa =
-    !institution.category ||
-    [
-      'Qaumi_Madrasa',
-      'Alia_Madrasa',
-      'Noorani_Hafizia',
-      'madrasa_nurani',
-      'madrasa_qawmi',
-      'madrasa_hifz',
-      'islamic_academy',
-    ].includes(institution.category);
+  const isMadrasa = isMadrasaCategory(institution?.category);
 
   // Mode and Academic year state
   const currentMode = institution.semester_mode || '2-semester';
-  const currentSession = institution.current_session || '2026';
-  const [targetSession, setTargetSession] = useState('2027');
+  const currentSession = institution.current_session || String(new Date().getFullYear());
+  const computeNextSession = (sess: string) => {
+    const ascii = String(sess || '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    const parsed = parseInt(ascii, 10);
+    return String((Number.isFinite(parsed) && parsed > 1900 ? parsed : new Date().getFullYear()) + 1);
+  };
+  const [targetSession, setTargetSession] = useState(() => computeNextSession(currentSession));
+
+  useEffect(() => {
+    setTargetSession(computeNextSession(currentSession));
+  }, [institution.id, currentSession]);
 
   // Source Class
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
@@ -102,6 +102,7 @@ export const PromotionAndRollEngineTab: React.FC = () => {
       evaluatePromotionStudents({
         classStudents,
         currentMode,
+        currentSession,
         exams,
         examMarks,
         minGpaPass,
@@ -115,6 +116,7 @@ export const PromotionAndRollEngineTab: React.FC = () => {
     [
       classStudents,
       currentMode,
+      currentSession,
       exams,
       examMarks,
       minGpaPass,

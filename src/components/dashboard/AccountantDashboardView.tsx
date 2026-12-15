@@ -18,33 +18,46 @@ import {
   X,
   Printer,
 } from 'lucide-react';
+import {
+  getInvoiceDueAmount,
+  isInvoiceCancelledOrRefunded,
+  isInvoicePendingVerification,
+} from '../portals/fee-finance/feeFinanceHelpers';
 
 export const AccountantDashboardView: React.FC = () => {
   const { setCurrentView, showToast, institution, getInstitutionPaymentGateways } = useERP();
-  const { invoices = [], transactions = [], payrollRecords = [], collectFeePayment } = useFinance();
-  const { students = [], classes = [] } = useAcademic();
+  const { invoices = [], payrollRecords = [], collectFeePayment } = useFinance();
 
   const [collectModalInvoice, setCollectModalInvoice] = useState<any>(null);
-  const [payMethod, setPayMethod] = useState<'Cash' | 'bKash' | 'Nagad' | 'Bangla QR'>('Cash');
+  const [payMethod, setPayMethod] = useState<'Cash' | 'bKash' | 'Nagad' | 'BanglaQR'>('Cash');
   const [payAmount, setPayAmount] = useState<number>(0);
 
   const todayStr = new Date().toISOString().split('T')[0];
 
-  // Financial calculations
-  const todayInvoices = invoices.filter((i) => i.payment_date === todayStr && (i.paid_amount || 0) > 0);
-  const todayCollected = todayInvoices.reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
+  // Financial calculations (exclude Cancelled / Refunded)
+  const todayInvoices = invoices.filter(
+    (i) => !isInvoiceCancelledOrRefunded(i) && i.payment_date === todayStr && (i.paid_amount || 0) > 0
+  );
+  const todayCollected = todayInvoices.reduce((sum, inv) => sum + (Number(inv.paid_amount) || 0), 0);
 
   const instGateways = getInstitutionPaymentGateways ? getInstitutionPaymentGateways(institution?.id) : [];
   const activeGatewayCount = instGateways.filter((g: any) => g.is_enabled !== false).length;
 
-  const pendingDueInvoices = invoices.filter((i) => i.status === 'Unpaid' || (i.due_amount && i.due_amount > 0));
-  const totalDueAmount = pendingDueInvoices.reduce((sum, inv) => sum + (inv.due_amount || inv.total_amount || 0), 0);
+  const pendingDueInvoices = invoices.filter(
+    (i) => !isInvoiceCancelledOrRefunded(i) && i.status !== 'Paid' && getInvoiceDueAmount(i) > 0
+  );
+  const totalDueAmount = pendingDueInvoices.reduce((sum, inv) => sum + getInvoiceDueAmount(inv), 0);
 
   const pendingPayroll = payrollRecords.filter((p) => p.status === 'Pending' || p.status === 'Draft');
 
   const handleOpenCollectModal = (inv: any) => {
+    const due = getInvoiceDueAmount(inv);
+    if (due <= 0) {
+      showToast('এই ইনভয়েসে কোনো বকেয়া অবশিষ্ট নেই।', 'info');
+      return;
+    }
     setCollectModalInvoice(inv);
-    setPayAmount(inv.due_amount || inv.total_amount || 1000);
+    setPayAmount(due);
     setPayMethod('Cash');
   };
 
@@ -52,28 +65,20 @@ export const AccountantDashboardView: React.FC = () => {
     e.preventDefault();
     if (!collectModalInvoice) return;
 
+    const maxDue = getInvoiceDueAmount(collectModalInvoice);
     const numericPayAmount = Number(payAmount);
     if (!Number.isFinite(numericPayAmount) || numericPayAmount <= 0) {
-      showToast('⚠️ অনুগ্রহ করে সঠিক টাকার পরিমাণ লিখুন।', 'warning');
+      showToast('অনুগ্রহ করে সঠিক টাকার পরিমাণ লিখুন।', 'warning');
+      return;
+    }
+    if (numericPayAmount > maxDue) {
+      showToast(`আদায়ের পরিমাণ অবশিষ্ট বকেয়া (৳${maxDue.toLocaleString('en-IN')})-এর চেয়ে বেশি হতে পারবে না।`, 'warning');
       return;
     }
 
-    try {
-      collectFeePayment({
-        institution_id: collectModalInvoice.institution_id || institution?.id,
-        student_id: collectModalInvoice.student_id,
-        student_name: collectModalInvoice.student_name,
-        class_id: collectModalInvoice.class_id,
-        month: collectModalInvoice.month,
-        fee_head: collectModalInvoice.fee_head || 'বকেয়া টিউশন ও বিবিধ ফি',
-        total_amount: Number(collectModalInvoice.due_amount || collectModalInvoice.total_amount || numericPayAmount),
-        paid_amount: numericPayAmount,
-        payment_method: payMethod,
-      });
-      showToast(`✅ ৳${numericPayAmount.toLocaleString('en-IN')} ফি আদায় সফল হয়েছে এবং রশিদ প্রস্তুত!`, 'success');
+    const updated = collectFeePayment(collectModalInvoice.id, numericPayAmount, payMethod);
+    if (updated) {
       setCollectModalInvoice(null);
-    } catch (err) {
-      showToast('❌ ফি আদায় সংরক্ষণ করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।', 'error');
     }
   };
 
@@ -187,7 +192,10 @@ export const AccountantDashboardView: React.FC = () => {
                 বর্তমানে কোনো বকেয়া ইনভয়েস নেই।
               </div>
             ) : (
-              pendingDueInvoices.slice(0, 5).map((inv) => (
+              pendingDueInvoices.slice(0, 5).map((inv) => {
+                const invDue = getInvoiceDueAmount(inv);
+                const isPendingVer = isInvoicePendingVerification(inv);
+                return (
                 <div
                   key={inv.id}
                   className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700/30 transition-colors"
@@ -197,11 +205,18 @@ export const AccountantDashboardView: React.FC = () => {
                       ৳
                     </div>
                     <div>
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {inv.student_name}
-                      </h3>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                          {inv.student_name}
+                        </h3>
+                        {isPendingVer && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                            অনলাইন যাচাইাধীন
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        ইনভয়েস: {inv.invoice_no} · মাস: {inv.month} · পরিমাণ: ৳{inv.due_amount || inv.total_amount}
+                        ইনভয়েস: {inv.invoice_no} · মাস: {inv.month} · বকেয়া: ৳{invDue.toLocaleString('en-IN')}
                       </p>
                     </div>
                   </div>
@@ -216,7 +231,8 @@ export const AccountantDashboardView: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -337,27 +353,49 @@ export const AccountantDashboardView: React.FC = () => {
                 </div>
                 <div className="flex justify-between text-slate-500">
                   <span>মোট বকেয়া:</span>
-                  <span className="font-black text-amber-600">৳{collectModalInvoice.due_amount || collectModalInvoice.total_amount}</span>
+                  <span className="font-black text-amber-600">
+                    ৳{getInvoiceDueAmount(collectModalInvoice).toLocaleString('en-IN')}
+                  </span>
                 </div>
               </div>
+
+              {isInvoicePendingVerification(collectModalInvoice) && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    এই রশিদে অভিভাবকের অনলাইন পেমেন্ট
+                    {collectModalInvoice.pending_payment?.transaction_id
+                      ? ` (TrxID: ${collectModalInvoice.pending_payment.transaction_id})`
+                      : ''}{' '}
+                    যাচাইাধীন আছে। নগদ আদায়ের আগে "ফি ও লেজার" ট্যাবে যাচাই করুন।
+                  </span>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   পরিশোধের মাধ্যম
                 </label>
                 <div className="grid grid-cols-4 gap-2">
-                  {(['Cash', 'bKash', 'Nagad', 'Bangla QR'] as const).map((method) => (
+                  {(
+                    [
+                      { id: 'Cash', label: 'Cash' },
+                      { id: 'bKash', label: 'bKash' },
+                      { id: 'Nagad', label: 'Nagad' },
+                      { id: 'BanglaQR', label: 'Bangla QR' },
+                    ] as const
+                  ).map((method) => (
                     <button
-                      key={method}
+                      key={method.id}
                       type="button"
-                      onClick={() => setPayMethod(method)}
+                      onClick={() => setPayMethod(method.id)}
                       className={`py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                        payMethod === method
+                        payMethod === method.id
                           ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                           : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                       }`}
                     >
-                      {method}
+                      {method.label}
                     </button>
                   ))}
                 </div>
@@ -369,6 +407,8 @@ export const AccountantDashboardView: React.FC = () => {
                 </label>
                 <input
                   type="number"
+                  min={1}
+                  max={getInvoiceDueAmount(collectModalInvoice)}
                   value={payAmount}
                   onChange={(e) => setPayAmount(Number(e.target.value))}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-black tabular-nums"

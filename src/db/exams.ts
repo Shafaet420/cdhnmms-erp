@@ -65,6 +65,7 @@ export async function createExam(data: any) {
           .set({
             title: newExam.title,
             term: newExam.term,
+            status: newExam.status || 'Upcoming',
             metaPayload: newExam.metaPayload,
           })
           .where(eq(exams.id, existing[0].id))
@@ -76,6 +77,7 @@ export async function createExam(data: any) {
           examId: newExam.examId,
           title: newExam.title,
           term: newExam.term,
+          status: newExam.status || 'Upcoming',
           metaPayload: newExam.metaPayload,
         })
         .returning();
@@ -342,7 +344,7 @@ export async function createExamMarks(dataArray: any[], tenantId?: string | numb
           const altStudentId = data.student_record_id || data.alt_student_id ? String(data.student_record_id || data.alt_student_id) : '';
           const subjectId = String(data.subject_id || data.subjectId || 'unknown');
           const rawMarks = Number(data.obtained_marks ?? data.total_marks ?? data.marks) || 0;
-          const marks = Math.round(rawMarks);
+          const marks = Math.round(rawMarks * 100) / 100;
           const tenantKey = String(data.institution_id || data.institutionId || defaultStringId);
           let instNumId = tenantCache.get(tenantKey);
           if (instNumId === undefined) {

@@ -20,6 +20,7 @@ interface ExamTabulationTabProps {
   tabulationData: TabulationRowItem[];
   handleOpenMarksheet: (student: any) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
+  dirtyCount?: number;
 }
 
 export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
@@ -34,6 +35,7 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
   tabulationData,
   handleOpenMarksheet,
   showToast,
+  dirtyCount = 0,
 }) => {
   const [tabulationSearchQuery, setTabulationSearchQuery] = useState('');
   const [showSubjectBreakdown, setShowSubjectBreakdown] = useState(true);
@@ -65,8 +67,13 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
               </span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              সর্বোচ্চ নম্বর ও জিপিএ এর ভিত্তিতে স্বয়ংক্রিয় সাজানো • সেশন: {institution?.current_session || '২০২৬'}
+              সর্বোচ্চ নম্বর ও জিপিএ এর ভিত্তিতে স্বয়ংক্রিয় সাজানো • সেশন: {institution?.current_session || new Date().getFullYear()}
             </p>
+            {dirtyCount > 0 && (
+              <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-1 no-print">
+                * নম্বর এন্ট্রি ট্যাবে অসংরক্ষিত পরিবর্তন রয়েছে — নিচের তালিকা লাইভ প্রিভিউ দেখাচ্ছে। চূড়ান্ত করতে নম্বর সংরক্ষণ করুন।
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -240,7 +247,17 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
                       {item.student.roll_no}
                     </td>
                     <td className="p-3">
-                      <div className="font-bold text-slate-900 dark:text-white">{item.student.name_bn}</div>
+                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                        <span>{item.student.name_bn}</span>
+                        {!item.isFullyEvaluated && item.enteredCount > 0 && (
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 no-print"
+                            title="সব বিষয়ের নম্বর এখনো এন্ট্রি হয়নি"
+                          >
+                            আংশিক ({item.enteredCount}/{item.requiredSubjectsCount})
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[10px] text-slate-400 font-mono block">{item.student.student_id}</span>
                     </td>
 

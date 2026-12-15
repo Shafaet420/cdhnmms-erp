@@ -57,7 +57,7 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
       setEditExamTitleBn(editingExam.title_bn || editingExam.title || '');
       setEditExamTitleEn(editingExam.title || '');
       setEditExamType(editingExam.exam_type || 'Term-1');
-      setEditExamSession(editingExam.academic_session || institution?.current_session || '2026');
+      setEditExamSession(editingExam.academic_session || institution?.current_session || new Date().getFullYear().toString());
       setEditExamStartDate(editingExam.start_date || '');
       setEditExamEndDate(editingExam.end_date || '');
     }
@@ -77,7 +77,7 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
       title_bn: editExamTitleBn.trim(),
       title: editExamTitleEn.trim() || editExamTitleBn.trim(),
       exam_type: editExamType as any,
-      academic_session: editExamSession.trim() || institution?.current_session || '2026',
+      academic_session: editExamSession.trim() || institution?.current_session || new Date().getFullYear().toString(),
       start_date: editExamStartDate,
       end_date: editExamEndDate,
     });
@@ -203,15 +203,15 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
                     showToast('সমাপ্তির তারিখ শুরুর তারিখের আগে হতে পারবে না।', 'warning');
                     return;
                   }
-                  const sess = newExamSession.trim() || institution?.current_session || '2026';
+                  const sess = newExamSession.trim() || institution?.current_session || new Date().getFullYear().toString();
                   addExam({
                     institution_id: institution?.id || 'inst-001',
                     title: newExamTitleEn.trim() || newExamTitleBn.trim(),
                     title_bn: newExamTitleBn.trim(),
                     academic_session: sess,
                     exam_type: newExamType as any,
-                    start_date: newExamStartDate || `${sess}-06-10`,
-                    end_date: newExamEndDate || `${sess}-06-25`,
+                    start_date: newExamStartDate || '',
+                    end_date: newExamEndDate || '',
                     status: 'Upcoming',
                     approved_by_principal: false,
                   });

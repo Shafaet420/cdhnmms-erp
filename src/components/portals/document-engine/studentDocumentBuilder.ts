@@ -77,6 +77,7 @@ export function buildStudentDocumentPayload(
     examMarks,
     resultSummary,
     sessionBn,
+    isMadrasa,
   });
 
   const teacherRemarks =

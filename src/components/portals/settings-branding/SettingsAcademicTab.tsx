@@ -25,6 +25,7 @@ export const SettingsAcademicTab: React.FC<SettingsAcademicTabProps> = ({
 
   const [assignSubjectClassId, setAssignSubjectClassId] = useState<string | null>(null);
   const [routineClassId, setRoutineClassId] = useState<string | null>(null);
+  const [isSyncingSemester, setIsSyncingSemester] = useState(false);
 
   return (
     <>
@@ -62,35 +63,46 @@ export const SettingsAcademicTab: React.FC<SettingsAcademicTabProps> = ({
 
               <button
                 type="button"
+                disabled={isSyncingSemester}
                 onClick={async () => {
-                  const saved = await updateInstitutionConfig({
-                    semester_mode: semesterMode,
-                    current_session: currentSession.trim(),
-                  });
-                  const synced = syncExamsForSemesterMode(semesterMode, currentSession.trim());
-                  if (!saved) {
-                    showToast(
-                      `সেমিস্টার মোড স্থানীয়ভাবে সক্রিয় হয়েছে (${synced.length}টি পরীক্ষা), কিন্তু সার্ভারে সংরক্ষণ করা যায়নি।`,
-                      'error'
-                    );
+                  const cleanSession = currentSession.trim();
+                  if (!cleanSession) {
+                    showToast('অনুগ্রহ করে প্রথমে "সেশন ও শিক্ষাবর্ষ" ট্যাবে সক্রিয় সেশন নির্ধারণ করুন।', 'warning');
                     return;
                   }
-                  onSemesterSynced?.();
-                  showToast(
-                    `সফল! "${
-                      semesterMode === '2-semester'
-                        ? '২ সেমিস্টার মোড (অর্ধ-বার্ষিক ও বার্ষিক)'
-                        : semesterMode === '3-semester'
-                        ? '৩ সেমিস্টার মোড'
-                        : '৪ সেমিস্টার মোড'
-                    }" সক্রিয় করা হয়েছে এবং কাস্টম পরীক্ষা অক্ষত রেখে ${synced.length}টি পরীক্ষা সিঙ্ক হয়েছে।`,
-                    'success'
-                  );
+                  setIsSyncingSemester(true);
+                  try {
+                    const saved = await updateInstitutionConfig({
+                      semester_mode: semesterMode,
+                      current_session: cleanSession,
+                    });
+                    if (!saved) {
+                      showToast(
+                        'সার্ভারে সেমিস্টার মোড সংরক্ষণ করা যায়নি। অনুমতি বা নেটওয়ার্ক যাচাই করে পুনরায় চেষ্টা করুন।',
+                        'error'
+                      );
+                      return;
+                    }
+                    const synced = syncExamsForSemesterMode(semesterMode, cleanSession);
+                    onSemesterSynced?.();
+                    showToast(
+                      `সফল! "${
+                        semesterMode === '2-semester'
+                          ? '২ সেমিস্টার মোড (অর্ধ-বার্ষিক ও বার্ষিক)'
+                          : semesterMode === '3-semester'
+                          ? '৩ সেমিস্টার মোড'
+                          : '৪ সেমিস্টার মোড'
+                      }" সক্রিয় করা হয়েছে এবং কাস্টম পরীক্ষা অক্ষত রেখে ${synced.length}টি পরীক্ষা সিঙ্ক হয়েছে।`,
+                      'success'
+                    );
+                  } finally {
+                    setIsSyncingSemester(false);
+                  }
                 }}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 active:scale-95 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>এখনই সকল মডিউলে সিঙ্ক ও সক্রিয় করুন</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSemester ? 'animate-spin' : ''}`} />
+                <span>{isSyncingSemester ? 'সিঙ্ক হচ্ছে...' : 'এখনই সকল মডিউলে সিঙ্ক ও সক্রিয় করুন'}</span>
               </button>
             </div>
 

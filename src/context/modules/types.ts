@@ -23,6 +23,8 @@ import {
   InstitutionSecuritySettings,
   DatabaseSnapshot,
   PlatformDomainConfig,
+  InstitutionMessagingQuota,
+  TenantMessagingSummary,
 } from '../../types';
 
 export type TeacherPortalTab =
@@ -127,8 +129,31 @@ export interface ERPContextType {
   restoreFromSnapshotPackage: (snapshotPackage: any) => Promise<{ success: boolean; message: string }>;
   verifyAuditIntegrity: () => { isValid: boolean; brokenIndex: number; totalChecked: number; message: string };
 
-  createInstitution: (newInst: Partial<Institution>) => Institution;
-  updateInstitutionStatus: (id: string, status: 'active' | 'suspended') => void;
+  createInstitution: (
+    newInst: Partial<Institution> & {
+      initial_admin?: {
+        username: string;
+        password: string;
+        name?: string;
+        email?: string;
+        mobile?: string;
+      };
+    }
+  ) => Promise<{
+    ok: boolean;
+    institution?: Institution;
+    provisionedAdmin?: {
+      id: string;
+      username: string;
+      name: string;
+      email?: string;
+      mobile?: string;
+      role: 'institution_admin';
+      institution_id: string;
+    };
+    error?: string;
+  }>;
+  updateInstitutionStatus: (id: string, status: 'active' | 'suspended') => Promise<boolean> | void;
   updateInstitution: (updated: Partial<Institution>) => Promise<boolean>;
   updateInstitutionConfig: (updated: Partial<Institution>) => Promise<boolean>;
   websiteConfig: WebsiteConfig;
@@ -261,9 +286,45 @@ export interface ERPContextType {
   deleteDownload: (id: string) => void;
 
   sendSMSNotification: (recipientMobile: string, nameOrMessage: string, templateType?: any, message?: string) => void;
+  dispatchServerSMS: (params: {
+    to: string;
+    recipient_name?: string;
+    template_type?: SMSQueueItem['template_type'];
+    message: string;
+    silent?: boolean;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    units_used?: number;
+    mode?: 'live_master_api' | 'central_sandbox';
+    quota?: InstitutionMessagingQuota;
+  }>;
+  dispatchServerSMSBatch: (params: {
+    items: Array<{
+      to: string;
+      recipient_name?: string;
+      template_type?: SMSQueueItem['template_type'];
+      message: string;
+    }>;
+    silent?: boolean;
+  }) => Promise<{
+    success: boolean;
+    sent_count: number;
+    failed_count: number;
+    units_used: number;
+    mode?: 'live_master_api' | 'central_sandbox';
+    error?: string;
+    code?: string;
+    quota?: InstitutionMessagingQuota;
+  }>;
+  tenantMessagingSummary: TenantMessagingSummary | null;
+  isMessagingQuotaLoading: boolean;
+  refreshMessagingQuota: (targetInstId?: string) => Promise<TenantMessagingSummary | null>;
+  applyQuotaUpdate: (quota: InstitutionMessagingQuota, targetInstId?: string) => void;
 
   addAuditLog: AddAuditLogFn;
-  clearAuditLogs: () => void;
+  clearAuditLogs: (targetInstId?: string) => void;
   resetToDefaults: () => void;
   resetDatabaseToDefault: () => void;
 

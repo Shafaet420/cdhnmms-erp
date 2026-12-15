@@ -1,6 +1,8 @@
 import React from 'react';
 import { Layers } from 'lucide-react';
+import { useERP } from '../../../context/ERPContext';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
+import { isHorizontalIdCardTemplate } from '../../common/document-renderer/idCardTemplateCatalog';
 import { toBengaliDigits } from '../../../services/documentEngine';
 import { DocTypeOption } from './documentOptions';
 
@@ -27,6 +29,11 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
   buildStudentDocumentData,
   isBulkPrinting,
 }) => {
+  const { institution } = useERP();
+  const isHorizontalIdCard =
+    (bulkDocId === 'student-id' || targetDoc.category === 'id_card') &&
+    isHorizontalIdCardTemplate(institution?.id_card_template);
+
   return (
     <>
       {bulkViewMode === 'preview' && (
@@ -40,7 +47,9 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
             </div>
             <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-lg border border-emerald-200">
               {bulkGridMode === 'grid_8card'
-                ? 'লেআউট: A4 পেজে ৮টি করে আইডি কার্ড (পেজ-ব্রেকসহ)'
+                ? isHorizontalIdCard
+                  ? 'লেআউট: A4 পেজে ৪ জোড়া (৮ পিঠ) হরাইজন্টাল আইডি কার্ড'
+                  : 'লেআউট: A4 পেজে ৮টি করে আইডি কার্ড (পেজ-ব্রেকসহ)'
                 : bulkGridMode === 'admit_2per_page'
                 ? 'লেআউট: A4 পেজে ২টি করে প্রবেশপত্র (পেজ-ব্রেকসহ)'
                 : bulkGridMode === 'grid_2col'
@@ -56,9 +65,9 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
           ) : (
             <div
               className={
-                bulkGridMode === 'grid_8card' || bulkGridMode === 'grid_2col'
+                (bulkGridMode === 'grid_8card' || bulkGridMode === 'grid_2col') && !isHorizontalIdCard
                   ? 'grid grid-cols-1 xl:grid-cols-2 gap-6 items-start'
-                  : 'space-y-8'
+                  : 'space-y-6'
               }
             >
               {bulkSelectedStudentIds.map((id, idx) => {
@@ -93,15 +102,18 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
       {isBulkPrinting && (
         <div id="bulk-print-canvas" className="print-only">
           {bulkGridMode === 'grid_8card' ? (
-            Array.from({ length: Math.ceil(bulkSelectedStudentIds.length / 8) }).map((_, pageIdx, pagesArr) => {
-              const pageSlice = bulkSelectedStudentIds.slice(pageIdx * 8, pageIdx * 8 + 8);
+            Array.from({
+              length: Math.ceil(bulkSelectedStudentIds.length / (isHorizontalIdCard ? 4 : 8)),
+            }).map((_, pageIdx, pagesArr) => {
+              const perPage = isHorizontalIdCard ? 4 : 8;
+              const pageSlice = bulkSelectedStudentIds.slice(pageIdx * perPage, pageIdx * perPage + perPage);
               return (
                 <div
                   key={`batch-8-${pageIdx}`}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(2, 1fr)',
-                    gap: '10px',
+                    gridTemplateColumns: isHorizontalIdCard ? '1fr' : 'repeat(2, 1fr)',
+                    gap: isHorizontalIdCard ? '12px' : '8px',
                     alignItems: 'start',
                     pageBreakAfter: pageIdx === pagesArr.length - 1 ? 'auto' : 'always',
                     breakAfter: pageIdx === pagesArr.length - 1 ? 'auto' : 'page',
@@ -117,7 +129,7 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
                         style={{
                           breakInside: 'avoid',
                           pageBreakInside: 'avoid',
-                          transform: 'scale(0.88)',
+                          transform: isHorizontalIdCard ? 'scale(0.96)' : 'scale(0.7)',
                           transformOrigin: 'top center',
                         }}
                       >
@@ -167,8 +179,8 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(2, 1fr)',
-                gap: '16px',
+                gridTemplateColumns: isHorizontalIdCard ? '1fr' : 'repeat(2, 1fr)',
+                gap: '14px',
                 alignItems: 'start',
               }}
             >
@@ -177,7 +189,16 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
                 if (!raw) return null;
                 const payload = buildStudentDocumentData(raw, targetDoc);
                 return (
-                  <div key={id} style={{ breakInside: 'avoid', pageBreakInside: 'avoid', marginBottom: '12px' }}>
+                  <div
+                    key={id}
+                    style={{
+                      breakInside: 'avoid',
+                      pageBreakInside: 'avoid',
+                      marginBottom: '12px',
+                      transform: isHorizontalIdCard ? 'scale(0.96)' : 'scale(0.72)',
+                      transformOrigin: 'top center',
+                    }}
+                  >
                     <DocumentRenderer
                       documentType={targetDoc.rendererDocType as any}
                       data={payload}

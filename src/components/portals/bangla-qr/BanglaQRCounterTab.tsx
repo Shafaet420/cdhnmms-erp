@@ -5,9 +5,9 @@ import {
   CheckCircle2,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { Institution, Student } from '../../../types';
+import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 import { BanglaQRMerchantConfig } from './BanglaQRHeaderAndTenantBar';
 
 interface BanglaQRCounterTabProps {
@@ -25,6 +25,9 @@ interface BanglaQRCounterTabProps {
   dynamicFeeMonths: string[];
   customAmount: number;
   setCustomAmount: (amt: number) => void;
+  trxIdInput: string;
+  setTrxIdInput: (val: string) => void;
+  canCollectPayment?: boolean;
   isProcessing: boolean;
   onConfirmPayment: () => void;
   targetInstitution: Institution;
@@ -47,12 +50,16 @@ export const BanglaQRCounterTab: React.FC<BanglaQRCounterTabProps> = ({
   dynamicFeeMonths,
   customAmount,
   setCustomAmount,
+  trxIdInput,
+  setTrxIdInput,
+  canCollectPayment = true,
   isProcessing,
   onConfirmPayment,
   targetInstitution,
   merchantConfig,
   dynamicQRUrl,
 }) => {
+  const isTrxValid = /^[A-Za-z0-9_-]{4,40}$/.test(trxIdInput.trim());
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Left Form: Student Selection & Amount */}
@@ -110,10 +117,11 @@ export const BanglaQRCounterTab: React.FC<BanglaQRCounterTabProps> = ({
           {/* Selected Student Preview Card */}
           {selectedStudent && (
             <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-slate-900 dark:to-emerald-950/20 border border-emerald-200 dark:border-emerald-800 flex items-center gap-4">
-              <img
-                src={selectedStudent.photo_url || 'https://images.unsplash.com/photo-1543332164-6e82f355badc?w=150&auto=format&fit=crop&q=80'}
-                alt={selectedStudent.name_bn}
-                className="w-14 h-14 rounded-2xl object-cover border-2 border-emerald-500 shadow-xs shrink-0"
+              <EmployeeAvatar
+                photoUrl={selectedStudent.photo_url}
+                gender={selectedStudent.gender}
+                name={selectedStudent.name_bn}
+                className="w-14 h-14 rounded-2xl border-2 border-emerald-500 shadow-xs"
               />
               <div className="flex-1 truncate text-xs">
                 <span className="font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-300 bg-white dark:bg-slate-800 px-2 py-0.5 rounded border border-emerald-300">
@@ -206,27 +214,49 @@ export const BanglaQRCounterTab: React.FC<BanglaQRCounterTabProps> = ({
             </div>
           </div>
 
-          {/* Counter Confirmation Action */}
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={onConfirmPayment}
-              disabled={isProcessing || !selectedStudent || !customAmount || customAmount <= 0}
-              className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {isProcessing ? (
-                <>
-                  <RefreshCw className="w-5 h-5 animate-spin" />
-                  <span>পেমেন্ট প্রসেসিং হচ্ছে...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-5 h-5 text-emerald-200" />
-                  <span>পেমেন্ট প্রাপ্তি নিশ্চিত করুন ও রসিদ তৈরি করুন</span>
-                </>
-              )}
-            </button>
-          </div>
+          {/* Counter TrxID Verification & Confirmation Action */}
+          {canCollectPayment ? (
+            <div className="pt-2 space-y-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  ব্যাংক / ওয়ালেট ট্রানজ্যাকশন আইডি (TrxID) *
+                </label>
+                <input
+                  type="text"
+                  value={trxIdInput}
+                  onChange={(e) => setTrxIdInput(e.target.value)}
+                  placeholder="অভিভাবকের পেমেন্ট সফল হওয়ার পর প্রাপ্ত TrxID লিখুন (যেমন: BQR89X2K9)"
+                  maxLength={40}
+                  className="w-full px-3.5 py-2.5 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <p className="text-[11px] text-slate-500">
+                  অভিভাবক কিউআর স্ক্যান করে পেমেন্ট সম্পন্ন করলে ব্যাংক/মোবাইল নোটিফিকেশনের TrxID মিলিয়ে এখানে লিখুন।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onConfirmPayment}
+                disabled={isProcessing || !selectedStudent || !customAmount || customAmount <= 0 || !isTrxValid}
+                className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {isProcessing ? (
+                  <>
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                    <span>পেমেন্ট প্রসেসিং হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-5 h-5 text-emerald-200" />
+                    <span>TrxID যাচাই করে পেমেন্ট কনফার্ম ও রসিদ তৈরি করুন</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-200 text-center">
+              শুধুমাত্র হিসাবরক্ষক বা প্রতিষ্ঠান প্রশাসক কাউন্টার পেমেন্ট কনফার্ম করতে পারবেন।
+            </div>
+          )}
         </div>
       </div>
 
@@ -308,16 +338,9 @@ export const BanglaQRCounterTab: React.FC<BanglaQRCounterTabProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onConfirmPayment}
-              disabled={isProcessing || !selectedStudent || !customAmount || customAmount <= 0}
-              className="w-full py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
-              title="অভিভাবকের মোবাইল অ্যাপ স্ক্যান সফল সিমুলেট করুন"
-            >
-              <Sparkles size={13} className="text-emerald-600" />
-              <span>মোবাইল অ্যাপ স্ক্যান ও পেমেন্ট সিমুলেশন</span>
-            </button>
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+              স্ক্যান ও পেমেন্ট সম্পন্ন হলে বাম পাশের ঘরে TrxID লিখে রশিদ ইস্যু করুন।
+            </p>
           </div>
         </div>
 

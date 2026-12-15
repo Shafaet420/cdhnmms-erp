@@ -9,8 +9,36 @@ export function computeResultSummaries(
   examMarks: ExamMarkItem[],
   students: Student[],
   manualResultSummaries: StudentResultSummary[],
-  subjects?: any[]
+  subjects?: any[],
+  isMadrasa = false
 ): StudentResultSummary[] {
+  // Pre-index students per tenant by both primary id and student_id code for O(1) lookup
+  const studentByInstKey = new Map<string, Student>();
+  const studentsByInst = new Map<string, Student[]>();
+  (students || []).forEach((s) => {
+    if (!s) return;
+    const inst = s.institution_id || 'inst-001';
+    if (s.id) studentByInstKey.set(`${inst}::${s.id}`, s);
+    if (s.student_id) studentByInstKey.set(`${inst}::${s.student_id}`, s);
+    const list = studentsByInst.get(inst);
+    if (list) list.push(s);
+    else studentsByInst.set(inst, [s]);
+  });
+
+  const resolveStudentForMark = (instId: string, m: ExamMarkItem): Student | undefined => {
+    const recId = (m as any).student_record_id || (m as any).alt_student_id;
+    if (recId) {
+      const hit = studentByInstKey.get(`${instId}::${recId}`);
+      if (hit) return hit;
+    }
+    if (m.student_id) {
+      const hit = studentByInstKey.get(`${instId}::${m.student_id}`);
+      if (hit) return hit;
+    }
+    const instStudents = studentsByInst.get(instId) || [];
+    return instStudents.find((s) => doesMarkMatchStudent(m, s));
+  };
+
   const groupedByExamClass = new Map<
     string,
     Array<{
@@ -18,6 +46,7 @@ export function computeResultSummaries(
       examId: string;
       classId: string;
       studentKey: string;
+      matchedStudent?: Student;
       rollNo: string;
       marks: ExamMarkItem[];
     }>
@@ -25,15 +54,21 @@ export function computeResultSummaries(
 
   const studentMapByKey = new Map<
     string,
-    { instId: string; examId: string; classId: string; studentKey: string; rollNo: string; marks: ExamMarkItem[] }
+    {
+      instId: string;
+      examId: string;
+      classId: string;
+      studentKey: string;
+      matchedStudent?: Student;
+      rollNo: string;
+      marks: ExamMarkItem[];
+    }
   >();
 
   examMarks.forEach((m) => {
     if (!m || !m.exam_id) return;
     const instId = m.institution_id || 'inst-001';
-    const matchedStudent = students.find(
-      (s) => (s.institution_id || 'inst-001') === instId && doesMarkMatchStudent(m, s)
-    );
+    const matchedStudent = resolveStudentForMark(instId, m);
     const canonicalStudentId = matchedStudent?.id || m.student_id;
     const resolvedClassId = m.class_id || matchedStudent?.class_id || 'unknown';
     const resolvedRoll = matchedStudent?.roll_no || m.roll_no || '9999';
@@ -54,6 +89,7 @@ export function computeResultSummaries(
         examId: m.exam_id,
         classId: resolvedClassId,
         studentKey: canonicalStudentId,
+        matchedStudent,
         rollNo: resolvedRoll,
         marks: [m],
       });
@@ -74,18 +110,27 @@ export function computeResultSummaries(
   const computedKeys = new Set<string>();
 
   groupedByExamClass.forEach((entries) => {
+    const sampleClassId = entries[0]?.classId || '';
+    const requiredSubjectsCount = (subjects || []).filter(
+      (sub: any) => !sub?.class_id || sub.class_id === 'all' || String(sub.class_id) === sampleClassId
+    ).length;
+
     const evaluated = entries.map((entry) => {
       const agg = evaluateStudentMarksAggregate({
         marks: entry.marks,
         subjects,
-        isMadrasa: false,
+        isMadrasa,
       });
+      const isFullyEvaluated =
+        requiredSubjectsCount > 0 ? agg.enteredCount >= requiredSubjectsCount : agg.enteredCount > 0;
 
       return {
         ...entry,
         totalObtained: agg.totalObtained,
         totalMax: agg.totalFull,
         passed: agg.isPassed,
+        hasMarks: agg.enteredCount > 0,
+        isFullyEvaluated,
         gpa: agg.gpa,
         grade: agg.letter,
       };
@@ -93,17 +138,30 @@ export function computeResultSummaries(
 
     evaluated.sort((a, b) =>
       compareMeritCandidates(
-        { isPassed: a.passed, gpa: a.gpa, totalObtained: a.totalObtained, rollNo: a.rollNo },
-        { isPassed: b.passed, gpa: b.gpa, totalObtained: b.totalObtained, rollNo: b.rollNo }
+        {
+          isPassed: a.passed,
+          hasMarks: a.hasMarks,
+          isFullyEvaluated: a.isFullyEvaluated,
+          gpa: a.gpa,
+          totalObtained: a.totalObtained,
+          rollNo: a.rollNo,
+        },
+        {
+          isPassed: b.passed,
+          hasMarks: b.hasMarks,
+          isFullyEvaluated: b.isFullyEvaluated,
+          gpa: b.gpa,
+          totalObtained: b.totalObtained,
+          rollNo: b.rollNo,
+        }
       )
     );
 
     let passedRank = 0;
     evaluated.forEach((ev) => {
       if (ev.passed) passedRank += 1;
-      const matchedStudent = students.find(
-        (s) => (s.institution_id || 'inst-001') === ev.instId && (s.id === ev.studentKey || s.student_id === ev.studentKey)
-      );
+      const matchedStudent =
+        ev.matchedStudent || studentByInstKey.get(`${ev.instId}::${ev.studentKey}`);
       const summary: StudentResultSummary & { institution_id?: string } = {
         id: `res-${ev.examId}-${ev.studentKey}`,
         institution_id: ev.instId,
