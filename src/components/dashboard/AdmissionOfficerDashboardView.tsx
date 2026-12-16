@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
 import {
@@ -28,12 +28,22 @@ export const AdmissionOfficerDashboardView: React.FC = () => {
 
   const paidApplications = admissions.filter((a) => a.payment_status === 'Paid').length;
 
-  const handleVerifyApplication = (appId: string, name: string) => {
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+
+  const handleVerifyApplication = async (appId: string, name: string) => {
+    if (verifyingId === appId) return;
+    setVerifyingId(appId);
     try {
-      updateAdmissionWorkflow(appId, 'Verified', 'ভর্তি কর্মকর্তা কর্তৃক প্রাথমিক নথি যাচাইকরণ সম্পন্ন হয়েছে।');
-      showToast(`✅ ${name} এর আবেদন যাচাইকৃত (Verified) হিসেবে চিহ্নিত হয়েছে!`, 'success');
-    } catch (e) {
-      showToast('আবেদন যাচাইকরণ সম্পন্ন হয়েছে।', 'success');
+      const updated = await updateAdmissionWorkflow(
+        appId,
+        'Verified',
+        'ভর্তি কর্মকর্তা কর্তৃক প্রাথমিক নথি যাচাইকরণ সম্পন্ন হয়েছে।'
+      );
+      if (!updated) return;
+    } catch (err: any) {
+      showToast(err?.message || `${name} এর আবেদন যাচাইকরণ সম্পন্ন করা যায়নি।`, 'error');
+    } finally {
+      setVerifyingId(null);
     }
   };
 
@@ -177,11 +187,13 @@ export const AdmissionOfficerDashboardView: React.FC = () => {
                     </span>
                     {app.workflow_status === 'Submitted' && (
                       <button
-                        onClick={() => handleVerifyApplication(app.id, app.applicant_name_bn)}
-                        className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all shadow-xs flex items-center gap-1 cursor-pointer"
+                        type="button"
+                        disabled={verifyingId === app.id}
+                        onClick={() => void handleVerifyApplication(app.id, app.applicant_name_bn)}
+                        className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold transition-all shadow-xs flex items-center gap-1 cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        <span>যাচাই করুন</span>
+                        <span>{verifyingId === app.id ? 'যাচাই হচ্ছে...' : 'যাচাই করুন'}</span>
                       </button>
                     )}
                   </div>

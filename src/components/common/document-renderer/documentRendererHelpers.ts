@@ -49,7 +49,12 @@ export const buildDocumentQrToken = (
   institution: Institution,
   hmacSalt?: string
 ): string => {
-  if (data?.signed_token) return data.signed_token;
+  if (typeof data?.signed_token === 'string' && data.signed_token.startsWith('CDH-SIG:v1:')) {
+    return data.signed_token;
+  }
+  if (typeof data?.qr_token === 'string' && data.qr_token.startsWith('CDH-SIG:v1:')) {
+    return data.qr_token;
+  }
   let type: any = 'DOCUMENT';
   if (documentType === 'Student ID Card') type = 'STUDENT_ID';
   else if (documentType === 'Teacher ID Card') type = 'TEACHER_ID';
@@ -60,8 +65,12 @@ export const buildDocumentQrToken = (
   const signed = generateSignedQRPayload(
     {
       type,
-      id: String(data?.id || data?.student_id || data?.recipient_id || 'ID-001'),
-      serial_no: String(data?.serial_no || data?.student_id || data?.recipient_id || 'SN-001'),
+      id: String(
+        data?.student_id || data?.teacher_id || data?.employee_id || data?.recipient_id || data?.id || 'ID-001'
+      ),
+      serial_no: String(
+        data?.serial_no || data?.student_id || data?.teacher_id || data?.employee_id || data?.recipient_id || 'SN-001'
+      ),
       institution_id: data?.institution_id || institution?.id || 'inst-001',
       session: institution?.current_session || String(new Date().getFullYear()),
       roll: data?.roll_no ? String(data.roll_no) : undefined,

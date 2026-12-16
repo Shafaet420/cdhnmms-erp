@@ -5,6 +5,7 @@ import {
   fetchWithAuthRetry,
   invalidateSettingsBundleCache,
 } from '../../../utils/safeStorage';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 
 interface UsePromotionEngineSubModuleParams {
   currentInstId: string;
@@ -12,7 +13,8 @@ interface UsePromotionEngineSubModuleParams {
   setStudents: React.Dispatch<React.SetStateAction<Student[]>>;
   classes: AcademicClass[];
   checkTenantAccess: (targetInstId?: string, actionName?: string) => boolean;
-  issueDocument: (doc: any) => void;
+  issueDocument: (doc: any) => any;
+  issueDocumentsBatch?: (docs: any[]) => Promise<{ success: boolean; count: number; error?: string }>;
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
@@ -24,6 +26,7 @@ export function usePromotionEngineSubModule({
   classes,
   checkTenantAccess,
   issueDocument,
+  issueDocumentsBatch,
   addAuditLog,
   showToast,
 }: UsePromotionEngineSubModuleParams) {
@@ -123,7 +126,7 @@ export function usePromotionEngineSubModule({
           recipient_id: std.student_id,
           recipient_name: std.name_bn,
           class_or_designation: targetClassObj?.name_bn || 'পরবর্তী শ্রেণি',
-          issue_date: nowIso.split('T')[0],
+          issue_date: getLocalIsoDate(),
           status: 'Valid',
           digital_signature_present: true,
           meta_payload: {
@@ -155,13 +158,19 @@ export function usePromotionEngineSubModule({
       return updatedStudents;
     });
 
-    docsToIssue.forEach((doc) => {
+    if (docsToIssue.length > 0) {
       try {
-        issueDocument(doc);
+        if (issueDocumentsBatch) {
+          await issueDocumentsBatch(docsToIssue);
+        } else {
+          for (const doc of docsToIssue) {
+            await issueDocument(doc);
+          }
+        }
       } catch (e) {
-        console.warn('Could not auto-issue promotion certificate:', e);
+        console.warn('Could not auto-issue promotion certificates:', e);
       }
-    });
+    }
 
     invalidateSettingsBundleCache(targetInst);
 

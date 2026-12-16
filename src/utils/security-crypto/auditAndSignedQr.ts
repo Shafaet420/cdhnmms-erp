@@ -121,17 +121,22 @@ export function generateSignedQRPayload(
   data: SignedQRPayloadData,
   secretKey: string = DEFAULT_INSTITUTION_HMAC_SALT
 ): { token: string; hmac: string; base64Payload: string } {
+  const now = new Date();
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+
   const payloadToEncode = {
     t: data.type,
     id: data.id,
     s: data.serial_no,
     inst: data.institution_id,
-    sess: data.session || new Date().getFullYear().toString(),
+    sess: data.session || now.getFullYear().toString(),
     r: data.roll || '',
     c: data.class_name || '',
     n: data.name || '',
     ex: data.exam_title || '',
-    iss: data.issued_at || new Date().toISOString().split('T')[0],
+    iss: data.issued_at || localToday,
   };
 
   const jsonStr = JSON.stringify(payloadToEncode);

@@ -66,6 +66,8 @@ export const TeacherDocumentPreviewModal: React.FC<TeacherDocumentPreviewModalPr
               photo_url: safePhoto,
               issue_date: docToView.issue_date,
               serial_no: docToView.serial_no,
+              qr_token: docToView.qr_token,
+              signed_token: docToView.meta_payload?.signed_token || docToView.qr_token,
               name_bn: teacher.name_bn,
               teacher_id: teacher.teacher_id,
               designation: teacher.designation,

@@ -46,6 +46,7 @@ export const PublicHomeShowcaseSections: React.FC<PublicHomeShowcaseSectionsProp
         institution={institution}
         websiteConfig={websiteConfig}
         isMadrasa={isMadrasa}
+        activeTeachers={activeTeachers}
         instDepartments={instDepartments}
         instClasses={instClasses}
         newsEvents={newsEvents}

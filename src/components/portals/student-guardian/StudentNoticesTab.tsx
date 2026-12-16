@@ -10,9 +10,31 @@ interface StudentNoticesTabProps {
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
-const sortNoticesPinnedNewest = (list: any[]) =>
+const STUDENT_PORTAL_AUDIENCE_ROLES = new Set([
+  'all',
+  'public',
+  'student',
+  'students',
+  'guardian',
+  'guardians',
+  'parent',
+  'parents',
+]);
+
+export const isNoticeVisibleForStudentPortal = (n: any): boolean => {
+  if (!n || n.distribute_to_student_portal === false) return false;
+  if (Array.isArray(n.target_roles) && n.target_roles.length > 0) {
+    const normalized = n.target_roles.map((r: any) => String(r || '').trim().toLowerCase());
+    if (!normalized.some((r: string) => STUDENT_PORTAL_AUDIENCE_ROLES.has(r))) {
+      return false;
+    }
+  }
+  return true;
+};
+
+export const sortNoticesPinnedNewest = (list: any[]) =>
   [...(list || [])]
-    .filter((n) => n && n.distribute_to_student_portal !== false)
+    .filter(isNoticeVisibleForStudentPortal)
     .sort((a, b) => {
       if (Boolean(a.is_pinned) !== Boolean(b.is_pinned)) {
         return a.is_pinned ? -1 : 1;

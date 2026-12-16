@@ -33,6 +33,7 @@ interface UserDirectoryTableProps {
   selectedInstitutionFilter?: string;
   setSelectedInstitutionFilter?: (instId: string) => void;
   userPasswords: Record<string, string>;
+  canManageUser?: (user: any) => boolean;
   canDeleteUser?: (user: any) => boolean;
   onOpenPasswordReset: (user: any) => void;
   onOpenEditRoles: (user: any) => void;
@@ -57,6 +58,7 @@ export const UserDirectoryTable: React.FC<UserDirectoryTableProps> = ({
   selectedInstitutionFilter,
   setSelectedInstitutionFilter,
   userPasswords,
+  canManageUser,
   canDeleteUser,
   onOpenPasswordReset,
   onOpenEditRoles,
@@ -117,7 +119,7 @@ export const UserDirectoryTable: React.FC<UserDirectoryTableProps> = ({
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
             }`}
           >
-            অ্যাডমিন ও অন্যান্য ({allUsers.filter((u) => u.type === 'custom').length})
+            অ্যাডমিন ও অন্যান্য ({allUsers.filter((u) => u.type === 'custom' || u.role === 'super_admin' || u.role === 'institution_admin').length})
           </button>
         </div>
 
@@ -217,7 +219,7 @@ export const UserDirectoryTable: React.FC<UserDirectoryTableProps> = ({
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-bold text-sm shrink-0">
-                            {user.name.charAt(0)}
+                            {(user.name || '?').charAt(0)}
                           </div>
                         )}
                         <div className="min-w-0">
@@ -309,7 +311,9 @@ export const UserDirectoryTable: React.FC<UserDirectoryTableProps> = ({
 
                     {/* Actions */}
                     <td className="px-6 py-4 text-right">
-                      {(user.role === 'super_admin' || user.roles?.includes('super_admin')) && !isSuperAdmin ? (
+                      {(canManageUser
+                        ? !canManageUser(user)
+                        : (user.role === 'super_admin' || user.roles?.includes('super_admin')) && !isSuperAdmin) ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
                           <Lock className="w-3 h-3" />
                           <span>সংরক্ষিত</span>

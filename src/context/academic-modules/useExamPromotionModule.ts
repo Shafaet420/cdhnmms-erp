@@ -38,6 +38,7 @@ interface UseExamPromotionParams {
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
   moveToRecycleBin?: (item: any) => void;
   issueDocument: (doc: any) => void;
+  issueDocumentsBatch?: (docs: any[]) => Promise<{ success: boolean; count: number; error?: string }>;
 }
 
 export function useExamPromotionModule({
@@ -53,6 +54,7 @@ export function useExamPromotionModule({
   addAuditLog,
   moveToRecycleBin,
   issueDocument,
+  issueDocumentsBatch,
 }: UseExamPromotionParams) {
   const [exams, setExams] = useState<Exam[]>(() => {
     const saved = safeStorage.getItem('cdhnms_exams');
@@ -157,6 +159,7 @@ export function useExamPromotionModule({
     classes,
     checkTenantAccess,
     issueDocument,
+    issueDocumentsBatch,
     addAuditLog,
     showToast,
   });

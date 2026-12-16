@@ -6,11 +6,13 @@ import {
   ACADEMIC_WRITE_ROLES,
   FINANCE_WRITE_ROLES,
   STAFF_MANAGEMENT_ROLES,
+  DELETE_AUTHORITY_ROLES,
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { extractSessionCookie } from '../../middleware/authCrypto.ts';
 import { getStudents } from '../../db/students.ts';
 import { getTeachers, getStaff } from '../../db/teachers.ts';
+import { getInstitutions } from '../../db/institutions.ts';
 import { getAdmissions } from '../../db/admissions.ts';
 import { getAttendanceRecords } from '../../db/attendance.ts';
 import { getExams, getExamMarks } from '../../db/exams.ts';
@@ -18,6 +20,7 @@ import { getTransactions, getInvoices } from '../../db/finance.ts';
 import { getNotices, getEvents, getCMSMedia } from '../../db/cms.ts';
 import { getStudentPerformances } from '../../db/performances.ts';
 import { extractTenantId, resolveInstitutionStringId } from '../../db/tenant.ts';
+import { alignPublicTeachersWithInstitution } from '../principalSyncServer.ts';
 import {
   getTenantSettingsBundle,
   updateTenantCurriculumDb,
@@ -44,18 +47,183 @@ import {
   filterAttendanceRecordsForCaller,
   collectCallerSelfEmployeeIds,
 } from '../attendanceValidators.ts';
-import { isExamPublishedRecord } from '../examValidators.ts';
+import {
+  isExamPublishedRecord,
+  EXAM_MARKS_WRITE_ROLES,
+  EXAM_CONTROLLER_ROLES,
+} from '../examValidators.ts';
 import { sanitizePaymentGatewayEntry, isSafeExternalGatewayUrl } from '../financeValidators.ts';
 import { getTenantMessagingSummary } from '../../db/messagingControl.ts';
+import { DEFAULT_INSTITUTION_HMAC_SALT } from '../../utils/securityCrypto.ts';
+
+const PUBLIC_STATS_CACHE_TTL_MS = 30_000;
+const publicStatsCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    stats: {
+      totalStudents: number;
+      activeTeachers: number;
+      publishedExamPassRate: number | null;
+      evaluatedStudentsCount: number;
+    };
+  }
+>();
+
+const LEARNER_VISIBLE_NOTICE_ROLES = new Set([
+  'all',
+  'public',
+  'student',
+  'students',
+  'guardian',
+  'guardians',
+  'parent',
+  'parents',
+]);
+
+export function isNoticeVisibleForLearner(n: any): boolean {
+  if (!n || typeof n !== 'object') return false;
+  const meta = n?.metaPayload && typeof n.metaPayload === 'object' ? n.metaPayload : {};
+  const distributeToStudentPortal =
+    n.distribute_to_student_portal ?? meta.distribute_to_student_portal;
+  if (distributeToStudentPortal === false) return false;
+  const targetRoles = Array.isArray(n.target_roles)
+    ? n.target_roles
+    : Array.isArray(meta.target_roles)
+    ? meta.target_roles
+    : [];
+  if (targetRoles.length > 0) {
+    const normalized = targetRoles.map((r: any) => String(r || '').trim().toLowerCase());
+    if (!normalized.some((r: string) => LEARNER_VISIBLE_NOTICE_ROLES.has(r))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function isPublicNoticeRecord(n: any): boolean {
   if (!n || typeof n !== 'object') return false;
+  const meta = n?.metaPayload && typeof n.metaPayload === 'object' ? n.metaPayload : {};
   return (
-    n.published_to_web !== false &&
-    n.distribute_to_web !== false &&
-    n.is_published !== false &&
-    n.is_public !== false
+    (n.published_to_web ?? meta.published_to_web) !== false &&
+    (n.distribute_to_web ?? meta.distribute_to_web) !== false &&
+    (n.is_published ?? meta.is_published) !== false &&
+    (n.is_public ?? meta.is_public) !== false
   );
+}
+
+function sanitizePublicTeacherRecord(t: any, tenantId: string) {
+  const meta = t?.metaPayload && typeof t.metaPayload === 'object' ? t.metaPayload : {};
+  const rawExp = meta.experience_years ?? t?.experience_years;
+  const parsedExp =
+    rawExp !== undefined && rawExp !== null && rawExp !== '' && Number.isFinite(Number(rawExp))
+      ? Math.max(0, Math.round(Number(rawExp)))
+      : undefined;
+  return {
+    id: String(meta.id || t?.id || ''),
+    teacher_id: String(t?.teacher_id || t?.teacherId || meta.teacher_id || meta.teacherId || ''),
+    institution_id: String(t?.institution_id || meta.institution_id || tenantId),
+    name_bn: String(t?.name_bn || meta.name_bn || t?.fullNameBn || meta.fullNameBn || t?.fullNameEn || meta.name_en || '').trim(),
+    name_en: String(t?.name_en || meta.name_en || t?.fullNameEn || meta.fullNameEn || '').trim(),
+    designation: String(t?.designation || meta.designation || meta.designation_bn || '').trim(),
+    department: String(t?.department || meta.department || meta.department_bn || '').trim(),
+    qualification: String(t?.qualification || meta.qualification || meta.educational_qualification || '').trim(),
+    ...(parsedExp !== undefined ? { experience_years: parsedExp } : {}),
+    joining_date: String(t?.joining_date || meta.joining_date || '').trim(),
+    photo_url: String(meta.photo_url ?? t?.photo_url ?? t?.photoUrl ?? '').trim(),
+    gender: meta.gender ?? t?.gender,
+    assigned_classes: Array.isArray(meta.assigned_classes)
+      ? meta.assigned_classes
+      : Array.isArray(t?.assigned_classes)
+      ? t.assigned_classes
+      : [],
+    assigned_subjects: Array.isArray(meta.assigned_subjects)
+      ? meta.assigned_subjects
+      : Array.isArray(t?.assigned_subjects)
+      ? t.assigned_subjects
+      : [],
+    status: String(t?.status ?? meta.status ?? 'active'),
+    role: t?.role || meta.role || 'teacher',
+    roles: Array.isArray(t?.roles) ? t.roles : Array.isArray(meta.roles) ? meta.roles : undefined,
+    is_principal:
+      String(t?.role || meta.role || '') === 'principal' ||
+      (Array.isArray(t?.roles) && t.roles.includes('principal')) ||
+      (Array.isArray(meta.roles) && meta.roles.includes('principal')),
+  };
+}
+
+function computePublicInstitutionStats(
+  rawStudents: any[],
+  rawTeachers: any[],
+  rawExams: any[],
+  rawExamMarks: any[]
+) {
+  const activeStudents = (rawStudents || []).filter((s: any) => {
+    const st = String(s?.status ?? s?.metaPayload?.status ?? 'active').trim().toLowerCase();
+    return st !== 'deleted' && st !== 'archived' && st !== 'tc_issued' && st !== 'dropped' && st !== 'inactive';
+  });
+  const activeTeachers = (rawTeachers || []).filter((t: any) => {
+    const st = String(t?.status ?? t?.metaPayload?.status ?? 'active').trim().toLowerCase();
+    return st === 'active' || st === '' || st === 'সক্রিয়';
+  });
+
+  const publishedExams = (rawExams || []).filter((e: any) => isExamPublishedRecord(e));
+  const latestPublishedExam = publishedExams.length > 0 ? publishedExams[publishedExams.length - 1] : null;
+  const latestExamKeys = new Set<string>(
+    latestPublishedExam
+      ? [latestPublishedExam.id, latestPublishedExam.examId, latestPublishedExam.metaPayload?.id]
+          .filter(Boolean)
+          .map(String)
+      : []
+  );
+
+  const validStudentKeys = new Set<string>();
+  for (const s of rawStudents || []) {
+    const meta = s?.metaPayload || {};
+    [s?.id, s?.student_id, s?.studentId, meta.id, meta.student_id, meta.studentId]
+      .filter(Boolean)
+      .map(String)
+      .forEach((k) => validStudentKeys.add(k));
+  }
+
+  const marksByStudent = new Map<string, any[]>();
+  if (latestExamKeys.size > 0) {
+    for (const m of rawExamMarks || []) {
+      const meta = m?.metaPayload || {};
+      const examId = String(m?.exam_id || m?.examId || meta.exam_id || '');
+      if (!examId || !latestExamKeys.has(examId)) continue;
+      const sid = String(m?.student_id || m?.studentId || meta.student_id || meta.studentId || '');
+      if (!sid || (validStudentKeys.size > 0 && !validStudentKeys.has(sid))) continue;
+      const list = marksByStudent.get(sid) || [];
+      list.push({ ...meta, ...m });
+      marksByStudent.set(sid, list);
+    }
+  }
+
+  const evaluatedStudentsCount = marksByStudent.size;
+  let passedStudentsCount = 0;
+  marksByStudent.forEach((sMarks) => {
+    const allPassed = sMarks.every((m: any) => {
+      const meta = m?.metaPayload || {};
+      const isAbsent = Boolean(m.is_absent ?? meta.is_absent);
+      const gpa = Number(m.gpa ?? meta.gpa ?? 0);
+      const grade = String(m.grade ?? meta.grade ?? '');
+      const totalMarks = Number(m.total_marks ?? meta.total_marks ?? m.obtained_marks ?? meta.obtained_marks ?? m.marks ?? 0);
+      const maxMarks = Number(m.max_marks ?? meta.max_marks ?? 100);
+      return !isAbsent && gpa > 0 && grade !== 'F' && totalMarks >= Math.ceil(maxMarks * 0.33);
+    });
+    if (allPassed) passedStudentsCount++;
+  });
+
+  const publishedExamPassRate =
+    evaluatedStudentsCount > 0 ? Math.round((passedStudentsCount / evaluatedStudentsCount) * 100) : null;
+
+  return {
+    totalStudents: activeStudents.length,
+    activeTeachers: activeTeachers.length,
+    publishedExamPassRate,
+    evaluatedStudentsCount,
+  };
 }
 
 function sanitizePaymentGatewaysForPublic(gateways: any[], tenantId: string) {
@@ -251,6 +419,13 @@ export function registerSettingsBundleRoutes(app: Express) {
         const isHrOrFinanceViewer = Boolean(
           isFinanceViewer || isStaffOrAdmissionManager
         );
+        const canViewUnpublishedMarks = Boolean(
+          verifiedSession?.is_super_admin ||
+            hasAnyRole(EXAM_MARKS_WRITE_ROLES) ||
+            hasAnyRole(EXAM_CONTROLLER_ROLES)
+        );
+        const canViewPublishedMarksOnly =
+          !canViewUnpublishedMarks && callerRoles.includes('office_staff');
 
         const [
           students,
@@ -258,7 +433,7 @@ export function registerSettingsBundleRoutes(app: Express) {
           rawStaff,
           admissions,
           exams,
-          examMarks,
+          rawExamMarks,
           attendanceRows,
           transactions,
           invoices,
@@ -273,7 +448,9 @@ export function registerSettingsBundleRoutes(app: Express) {
           getStaff(tenantId),
           isStaffOrAdmissionManager ? getAdmissions(tenantId) : Promise.resolve(undefined),
           getExams(tenantId),
-          getExamMarks(tenantId),
+          canViewUnpublishedMarks || canViewPublishedMarksOnly
+            ? getExamMarks(tenantId)
+            : Promise.resolve([]),
           getAttendanceRecords(tenantId),
           isFinanceViewer ? getTransactions(tenantId) : Promise.resolve(undefined),
           getInvoices(tenantId),
@@ -283,6 +460,24 @@ export function registerSettingsBundleRoutes(app: Express) {
           getStudentPerformances(tenantId),
           isStaffOrAdmissionManager || isAdminViewer ? getServerAuditLogs(tenantId, 150) : Promise.resolve(undefined),
         ]);
+
+        let scopedExamMarks: any[] = [];
+        if (canViewUnpublishedMarks) {
+          scopedExamMarks = rawExamMarks || [];
+        } else if (canViewPublishedMarksOnly) {
+          const publishedExamIds = new Set<string>();
+          for (const ex of exams || []) {
+            if (!isExamPublishedRecord(ex)) continue;
+            [ex?.id, ex?.examId, ex?.metaPayload?.id]
+              .filter(Boolean)
+              .map(String)
+              .forEach((k) => publishedExamIds.add(k));
+          }
+          scopedExamMarks = (rawExamMarks || []).filter((m: any) => {
+            const exId = String(m?.exam_id || m?.examId || m?.metaPayload?.exam_id || '');
+            return Boolean(exId && publishedExamIds.has(exId));
+          });
+        }
 
         const scopedTeachers = isHrSensitiveViewer
           ? rawTeachers
@@ -314,7 +509,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         const selfEmpIds = collectCallerSelfEmployeeIds(callerUid, rawTeachers, rawStaff);
 
         const scopedIssuedDocuments =
-          isHrOrFinanceViewer || isAdminViewer
+          isHrOrFinanceViewer || isAdminViewer || hasAnyRole(EXAM_CONTROLLER_ROLES)
             ? bundle.issuedDocuments || []
             : (bundle.issuedDocuments || []).filter((doc: any) => {
                 const recId = String(doc?.recipient_id || '').trim();
@@ -349,7 +544,8 @@ export function registerSettingsBundleRoutes(app: Express) {
           ...(isStaffOrAdmissionManager ? { admissions: admissions || [] } : {}),
           ...(Array.isArray(serverAuditLogs) ? { serverAuditLogs } : {}),
           exams: exams || [],
-          examMarks: examMarks || [],
+          examMarks: scopedExamMarks,
+          publicStats: computePublicInstitutionStats(students || [], rawTeachers || [], exams || [], rawExamMarks || []),
           ...(isFinanceViewer || isAdminViewer || isStaffOrAdmissionManager
             ? { invoices: invoices || [] }
             : {}),
@@ -376,15 +572,23 @@ export function registerSettingsBundleRoutes(app: Express) {
             tenantId
           );
         } else {
+          const isTopAuthorityViewer = Boolean(
+            verifiedSession?.is_super_admin || hasAnyRole(DELETE_AUTHORITY_ROLES)
+          );
           // SMS API gateway credentials/endpoints are strictly restricted to Super Admin
           if (verifiedSession?.is_super_admin && Array.isArray(bundle.smsGateways)) {
             safeBundle.smsGateways = maskSmsGatewaysForClient(bundle.smsGateways, tenantId);
           } else {
             delete safeBundle.smsGateways;
           }
+          if (!isTopAuthorityViewer) {
+            delete safeBundle.snapshots;
+          }
           if (safeBundle.securitySettings && typeof safeBundle.securitySettings === 'object') {
+            const { hmac_secret_salt: rawHmacSalt, ...secWithoutSalt } = safeBundle.securitySettings;
             safeBundle.securitySettings = {
-              ...safeBundle.securitySettings,
+              ...secWithoutSalt,
+              ...(isTopAuthorityViewer && rawHmacSalt ? { hmac_secret_salt: rawHmacSalt } : {}),
               client_ip: resolveClientIpForDisplay(req),
             };
           }
@@ -408,6 +612,18 @@ export function registerSettingsBundleRoutes(app: Express) {
       const isLearnerSession =
         isSameTenantSession &&
         (callerRoles.includes('student') || callerRoles.includes('guardian'));
+      const isStudentOnlySession =
+        isLearnerSession &&
+        callerRoles.includes('student') &&
+        !callerRoles.includes('guardian');
+      const effectiveLearnerRole = isStudentOnlySession
+        ? 'student'
+        : callerRoles.includes('guardian')
+        ? 'guardian'
+        : callerRole;
+
+      const cachedPublicStats = !isLearnerSession ? publicStatsCache.get(tenantId) : undefined;
+      const useCachedStats = Boolean(cachedPublicStats && cachedPublicStats.expiresAt > Date.now());
 
       const [
         callerAllowedIds,
@@ -416,15 +632,21 @@ export function registerSettingsBundleRoutes(app: Express) {
         cmsEvents,
         cmsMedia,
         rawPerformances,
+        tenantStudentsForStats,
+        tenantExamsForStats,
+        tenantMarksForStats,
       ] = await Promise.all([
         isSameTenantSession
-          ? resolveCallerStudentIds(tenantId, callerUid)
+          ? resolveCallerStudentIds(tenantId, callerUid, effectiveLearnerRole)
           : Promise.resolve(new Set<string>()),
         getTeachers(tenantId),
         getNotices(tenantId),
         getEvents(tenantId),
         getCMSMedia(tenantId),
         getStudentPerformances(tenantId),
+        useCachedStats ? Promise.resolve([]) : getStudents(tenantId),
+        useCachedStats ? Promise.resolve([]) : getExams(tenantId),
+        useCachedStats ? Promise.resolve([]) : getExamMarks(tenantId),
       ]);
 
       const sanitizedIssuedDocuments =
@@ -445,26 +667,42 @@ export function registerSettingsBundleRoutes(app: Express) {
         tenantId
       );
 
-      const publicTeachers = (allTenantTeachers || []).map((t: any) => ({
-        id: t.id,
-        teacher_id: t.teacher_id,
-        institution_id: t.institution_id || tenantId,
-        name_bn: t.name_bn,
-        name_en: t.name_en,
-        designation: t.designation,
-        department: t.department,
-        qualification: t.qualification,
-        experience_years: t.experience_years,
-        joining_date: t.joining_date,
-        photo_url: t.photo_url,
-        assigned_classes: t.assigned_classes || [],
-        assigned_subjects: t.assigned_subjects || [],
-        status: t.status || 'active',
-        role: t.role,
-        roles: t.roles,
-      }));
+      const [allInsts] = await Promise.all([getInstitutions().catch(() => [])]);
+      const activeInstForPublic = (allInsts || []).find(
+        (i: any) => resolveInstitutionStringId(i.id) === tenantId
+      );
 
-      const scopedNotices = isSameTenantSession
+      const rawPublicTeachers = (allTenantTeachers || []).map((t: any) =>
+        sanitizePublicTeacherRecord(t, tenantId)
+      );
+      const publicTeachers = alignPublicTeachersWithInstitution(
+        rawPublicTeachers,
+        allTenantTeachers || [],
+        activeInstForPublic,
+        tenantId
+      );
+
+      const publicStats = useCachedStats && cachedPublicStats
+        ? cachedPublicStats.stats
+        : computePublicInstitutionStats(
+            tenantStudentsForStats || [],
+            allTenantTeachers || [],
+            tenantExamsForStats || [],
+            tenantMarksForStats || []
+          );
+      if (!useCachedStats) {
+        if (publicStatsCache.size > 500) {
+          publicStatsCache.clear();
+        }
+        publicStatsCache.set(tenantId, {
+          expiresAt: Date.now() + PUBLIC_STATS_CACHE_TTL_MS,
+          stats: publicStats,
+        });
+      }
+
+      const scopedNotices = isLearnerSession
+        ? (rawNotices || []).filter(isNoticeVisibleForLearner)
+        : isSameTenantSession
         ? rawNotices || []
         : (rawNotices || []).filter(isPublicNoticeRecord);
 
@@ -475,12 +713,7 @@ export function registerSettingsBundleRoutes(app: Express) {
           );
 
       const scopedPerformances = (rawPerformances || [])
-        .filter((p: any) => {
-          if (isPublicApprovedPerformance(p)) return true;
-          if (!isLearnerSession || callerAllowedIds.size === 0) return false;
-          const linkedIds = Array.isArray(p.student_ids) ? p.student_ids : [];
-          return linkedIds.some((sid: any) => callerAllowedIds.has(String(sid)));
-        })
+        .filter(isPublicApprovedPerformance)
         .map((p: any) => sanitizePerformanceForViewer(p, isSameTenantSession ? callerUid : undefined, isLearnerSession));
 
       // Privacy-safe seating plans: hidden for unauthenticated visitors; self-scoped only for learners
@@ -522,6 +755,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         paymentGateways: publicPaymentGateways,
         securitySettings: publicSecuritySettings,
         teachers: publicTeachers,
+        publicStats,
         cmsNotices: scopedNotices,
         cmsEvents: scopedEvents,
         cmsMedia: isSameTenantSession
@@ -532,83 +766,97 @@ export function registerSettingsBundleRoutes(app: Express) {
       };
 
       // Strictly self-scoped learner/guardian domain hydration (Published exam marks & remarks only)
-      if (isLearnerSession && callerAllowedIds.size > 0) {
-        const [rawStudents, rawExams, rawMarks, rawAttendance, rawInvoices, rawTransactions] =
-          await Promise.all([
-            getStudents(tenantId),
-            getExams(tenantId),
-            getExamMarks(tenantId),
-            getAttendanceRecords(tenantId),
-            getInvoices(tenantId),
-            getTransactions(tenantId),
-          ]);
+      if (isLearnerSession) {
+        if (callerAllowedIds.size === 0) {
+          responseData.students = [];
+          responseData.exams = [];
+          responseData.examMarks = [];
+          responseData.attendance = [];
+          responseData.invoices = [];
+          responseData.transactions = [];
+        } else {
+          const [rawAttendance, rawInvoices, rawTransactions] =
+            await Promise.all([
+              getAttendanceRecords(tenantId),
+              getInvoices(tenantId),
+              getTransactions(tenantId),
+            ]);
+          const rawStudents = tenantStudentsForStats || [];
+          const rawExams = tenantExamsForStats || [];
+          const rawMarks = tenantMarksForStats || [];
 
-        responseData.students = (rawStudents || []).filter((st: any) => {
-          const meta = st.metaPayload || {};
-          const gMob = String(st.guardian_mobile || meta.guardian_mobile || st.mobile || meta.mobile || '');
-          const keys = [st.id, st.student_id, st.studentId, meta.id, meta.student_id, st.guardian_id, meta.guardian_id]
-            .filter(Boolean)
-            .map(String);
-          return keys.some((k) => callerAllowedIds.has(k)) || matchesGuardianMobileIdentity(callerUid, gMob);
-        });
+          responseData.students = (rawStudents || []).filter((st: any) => {
+            const meta = st.metaPayload || {};
+            const ownKeys = [st.id, st.student_id, st.studentId, meta.id, meta.student_id]
+              .filter(Boolean)
+              .map(String);
+            if (isStudentOnlySession) {
+              return ownKeys.some((k) => callerAllowedIds.has(k));
+            }
+            const gMob = String(st.guardian_mobile || meta.guardian_mobile || st.mobile || meta.mobile || '');
+            const guardianKeys = [...ownKeys, st.guardian_id, meta.guardian_id]
+              .filter(Boolean)
+              .map(String);
+            return guardianKeys.some((k) => callerAllowedIds.has(k)) || matchesGuardianMobileIdentity(callerUid, gMob);
+          });
 
-        responseData.exams = rawExams || [];
+          responseData.exams = rawExams || [];
 
-        const publishedExamIds = new Set<string>();
-        for (const e of rawExams || []) {
-          if (!isExamPublishedRecord(e)) continue;
-          const keys = [e.id, e.examId, e.metaPayload?.id].filter(Boolean).map(String);
-          for (const k of keys) publishedExamIds.add(k);
-        }
+          const publishedExamIds = new Set<string>();
+          for (const e of rawExams || []) {
+            if (!isExamPublishedRecord(e)) continue;
+            const keys = [e.id, e.examId, e.metaPayload?.id].filter(Boolean).map(String);
+            for (const k of keys) publishedExamIds.add(k);
+          }
 
-        responseData.examMarks = (rawMarks || []).filter((m: any) => {
-          const examId = String(m.exam_id || m.examId || m.metaPayload?.exam_id || '');
-          if (!publishedExamIds.has(examId)) return false;
-          const sid = String(m.student_id || m.studentId || m.metaPayload?.student_id || m.metaPayload?.studentId || '');
-          return callerAllowedIds.has(sid);
-        });
+          responseData.examMarks = (rawMarks || []).filter((m: any) => {
+            const examId = String(m.exam_id || m.examId || m.metaPayload?.exam_id || '');
+            if (!publishedExamIds.has(examId)) return false;
+            const sid = String(m.student_id || m.studentId || m.metaPayload?.student_id || m.metaPayload?.studentId || '');
+            return callerAllowedIds.has(sid);
+          });
 
-        const scopedExamRemarks: Record<string, string> = {};
-        if (bundle.examRemarks && typeof bundle.examRemarks === 'object') {
-          for (const [key, val] of Object.entries(bundle.examRemarks)) {
-            if (typeof val !== 'string') continue;
-            const parts = key.split('::');
-            const remarkExamId = parts.length > 1 ? parts[0] : '';
-            const targetStudentKey = parts.length > 1 ? parts[parts.length - 1] : key;
-            if (remarkExamId && !publishedExamIds.has(remarkExamId)) continue;
-            if (callerAllowedIds.has(targetStudentKey)) {
-              scopedExamRemarks[key] = val;
+          const scopedExamRemarks: Record<string, string> = {};
+          if (bundle.examRemarks && typeof bundle.examRemarks === 'object') {
+            for (const [key, val] of Object.entries(bundle.examRemarks)) {
+              if (typeof val !== 'string') continue;
+              const parts = key.split('::');
+              const remarkExamId = parts.length > 1 ? parts[0] : '';
+              const targetStudentKey = parts.length > 1 ? parts[parts.length - 1] : key;
+              if (remarkExamId && !publishedExamIds.has(remarkExamId)) continue;
+              if (callerAllowedIds.has(targetStudentKey)) {
+                scopedExamRemarks[key] = val;
+              }
             }
           }
-        }
-        responseData.examRemarks = scopedExamRemarks;
+          responseData.examRemarks = scopedExamRemarks;
 
-        const ownAttendance = (rawAttendance || []).filter((a: any) => {
-          const pid = String(
-            a.person_id || a.student_id || a.studentId || a.metaPayload?.person_id || a.metaPayload?.student_id || ''
+          responseData.attendance = (rawAttendance || []).filter((a: any) => {
+            const pType = String(a?.person_type || a?.metaPayload?.person_type || 'student').toLowerCase();
+            if (pType !== 'student') return false;
+            const pid = String(
+              a.person_id || a.student_id || a.studentId || a.metaPayload?.person_id || a.metaPayload?.student_id || ''
+            );
+            return callerAllowedIds.has(pid);
+          });
+
+          responseData.invoices = (rawInvoices || []).filter((inv: any) => {
+            const candidates = [inv.student_id, inv.metaPayload?.student_id, inv.studentId]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean);
+            return candidates.some((sid) => callerAllowedIds.has(sid));
+          });
+
+          const ownInvoiceNos = new Set<string>(
+            (responseData.invoices || [])
+              .map((inv: any) => String(inv.invoice_no || inv.invoiceNo || inv.metaPayload?.invoice_no || '').trim())
+              .filter(Boolean)
           );
-          return callerAllowedIds.has(pid);
-        });
-        if (ownAttendance.length > 0) {
-          responseData.attendance = ownAttendance;
+
+          responseData.transactions = (rawTransactions || []).filter((tx: any) =>
+            isTransactionOwnedByStudent(tx, callerAllowedIds, ownInvoiceNos)
+          );
         }
-
-        responseData.invoices = (rawInvoices || []).filter((inv: any) => {
-          const candidates = [inv.student_id, inv.metaPayload?.student_id, inv.studentId]
-            .map((v) => String(v || '').trim())
-            .filter(Boolean);
-          return candidates.some((sid) => callerAllowedIds.has(sid));
-        });
-
-        const ownInvoiceNos = new Set<string>(
-          (responseData.invoices || [])
-            .map((inv: any) => String(inv.invoice_no || inv.invoiceNo || inv.metaPayload?.invoice_no || '').trim())
-            .filter(Boolean)
-        );
-
-        responseData.transactions = (rawTransactions || []).filter((tx: any) =>
-          isTransactionOwnedByStudent(tx, callerAllowedIds, ownInvoiceNos)
-        );
       }
 
       res.json({
@@ -851,7 +1099,7 @@ export function registerSettingsBundleRoutes(app: Express) {
     }
   });
 
-  app.put('/api/settings/security', verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
+  app.put('/api/settings/security', verifyTenantGuard, requireRoles(DELETE_AUTHORITY_ROLES), async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
@@ -884,6 +1132,12 @@ export function registerSettingsBundleRoutes(app: Express) {
 
       if (body.hmac_secret_salt !== undefined) {
         const salt = typeof body.hmac_secret_salt === 'string' ? body.hmac_secret_salt.trim() : '';
+        if (salt === DEFAULT_INSTITUTION_HMAC_SALT) {
+          return res.status(400).json({
+            success: false,
+            error: 'পাবলিক ডিফল্ট HMAC সল্ট ব্যবহার করা যাবে না। অনুগ্রহ করে নতুন র‍্যান্ডম কী জেনারেট করুন।',
+          });
+        }
         if (salt && (salt.length < 16 || salt.length > 128 || /\s/.test(salt))) {
           return res.status(400).json({
             success: false,

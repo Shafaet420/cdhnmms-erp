@@ -324,3 +324,90 @@ export const canDeleteTarget = (
 
   return { allowed: true };
 };
+
+export const TOP_ADMIN_ROLES: ReadonlyArray<string> = [
+  'super_admin',
+  'institution_admin',
+  'principal',
+];
+
+export const isTargetTopAdmin = (target: DeletableTargetRef): boolean => {
+  if (isTargetSuperAdmin(target)) return true;
+  if (target.role && TOP_ADMIN_ROLES.includes(String(target.role))) return true;
+  if (Array.isArray(target.roles) && target.roles.some((r) => TOP_ADMIN_ROLES.includes(String(r)))) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Shared RBAC check for editing roles, toggling status, or resetting passwords of a target user.
+ * Enforces:
+ * - Only super_admin can manage super_admin or root accounts, or cross-tenant targets.
+ * - Only delete-authority admins (super_admin, institution_admin, principal) can manage
+ *   institution_admin / principal accounts or assign those roles.
+ * - Self-deactivation is blocked when options.forDeactivate is true.
+ */
+export const canManageUserTarget = (
+  actor: DeleteActorContext,
+  target: DeletableTargetRef,
+  options?: { forDeactivate?: boolean }
+): { allowed: boolean; reason?: string } => {
+  const isSuper = isSuperAdminActor(actor);
+
+  if (options?.forDeactivate && isSelfTarget(actor, target)) {
+    return {
+      allowed: false,
+      reason: 'নিরাপত্তার স্বার্থে নিজের বর্তমানে লগইন করা অ্যাকাউন্ট নিষ্ক্রিয় করা যাবে না।',
+    };
+  }
+
+  if (options?.forDeactivate && isProtectedRootAccount(target)) {
+    return {
+      allowed: false,
+      reason: 'মূল সিস্টেম সুপার অ্যাডমিন অ্যাকাউন্ট নিষ্ক্রিয় করা যাবে না।',
+    };
+  }
+
+  if (isSuper) {
+    return { allowed: true };
+  }
+
+  if (isTargetSuperAdmin(target) || isProtectedRootAccount(target)) {
+    return {
+      allowed: false,
+      reason: 'সুপার অ্যাডমিন অ্যাকাউন্ট শুধুমাত্র সুপার অ্যাডমিন পরিবর্তন করতে পারেন।',
+    };
+  }
+
+  const actorInst = String(
+    actor.currentUserDetails?.institution_id || actor.activeInstitutionId || 'inst-001'
+  ).trim();
+  const targetInst = String(target.institution_id || actorInst).trim();
+  if (targetInst !== actorInst) {
+    return {
+      allowed: false,
+      reason: 'অন্য প্রতিষ্ঠানের ইউজার পরিবর্তন করার অনুমতি আপনার নেই।',
+    };
+  }
+
+  if (isTargetTopAdmin(target) && !hasDeleteAuthority(actor)) {
+    return {
+      allowed: false,
+      reason: 'প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষকের অ্যাকাউন্ট পরিবর্তনের অনুমতি শুধুমাত্র শীর্ষ প্রশাসকের।',
+    };
+  }
+
+  return { allowed: true };
+};
+
+/**
+ * Returns YYYY-MM-DD in local timezone (avoiding UTC midnight shift in Asia/Dhaka UTC+6).
+ */
+export const getLocalIsoDate = (date: Date = new Date()): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+

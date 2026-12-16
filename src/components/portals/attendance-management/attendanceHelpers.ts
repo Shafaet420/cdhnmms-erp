@@ -18,7 +18,6 @@ export interface LivePunchFeedback {
   method: string;
   targetPortal: string;
   avatar?: string;
-  smsPhone?: string;
 }
 
 export const DEFAULT_BIOMETRIC_DEVICES: BiometricDevice[] = [

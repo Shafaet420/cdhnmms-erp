@@ -257,10 +257,12 @@ export const ALLOWED_ADMISSION_SUBMIT_FIELDS = new Set([
   'birth_registration_number',
   'father_name',
   'father_name_bn',
+  'father_name_en',
   'father_occupation',
   'father_nid',
   'mother_name',
   'mother_name_bn',
+  'mother_name_en',
   'mother_occupation',
   'mother_nid',
   'guardian_name',
@@ -276,11 +278,13 @@ export const ALLOWED_ADMISSION_SUBMIT_FIELDS = new Set([
   'classApplied',
   'class_name',
   'applying_class',
+  'section',
   'section_id',
   'shift',
   'session_id',
   'session',
   'department_id',
+  'department_name',
   'previous_school',
   'previous_institution',
   'last_exam_result',
@@ -308,22 +312,38 @@ export const ALLOWED_ADMISSION_SUBMIT_FIELDS = new Set([
   'remarks',
 ]);
 
-export function sanitizeAdmissionSubmitBody(rawBody: unknown): Record<string, any> {
+export function sanitizeUploadedDocumentsList(value: unknown): Array<{ name: string; url: string }> {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(0, 15)
+    .filter((d) => Boolean(d) && typeof d === 'object')
+    .map((d: any) => ({
+      name: String(d.name || 'Document').trim().slice(0, 150),
+      url: typeof d.url === 'string' ? d.url.trim() : '',
+    }))
+    .filter((d) => Boolean(d.url) && isSafeMediaUrl(d.url, true));
+}
+
+export function sanitizeAdmissionSubmitBody(
+  rawBody: unknown,
+  options?: { allowClientIdentifiers?: boolean }
+): Record<string, any> {
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     return {};
   }
+  const allowClientIdentifiers = Boolean(options?.allowClientIdentifiers);
   const cleaned: Record<string, any> = {};
   for (const [key, value] of Object.entries(rawBody as Record<string, any>)) {
     if (DANGEROUS_META_KEYS.has(key) || !ALLOWED_ADMISSION_SUBMIT_FIELDS.has(key)) continue;
+    if (
+      !allowClientIdentifiers &&
+      (key === 'id' || key === 'application_no' || key === 'applicationNo')
+    ) {
+      continue;
+    }
     if (key === 'uploaded_documents') {
       if (Array.isArray(value)) {
-        cleaned.uploaded_documents = value
-          .slice(0, 15)
-          .filter((d) => d && typeof d === 'object')
-          .map((d) => ({
-            name: String(d.name || 'Document').trim().slice(0, 150),
-            url: typeof d.url === 'string' ? d.url.trim() : '',
-          }));
+        cleaned.uploaded_documents = sanitizeUploadedDocumentsList(value);
       }
       continue;
     }
@@ -332,9 +352,81 @@ export function sanitizeAdmissionSubmitBody(rawBody: unknown): Record<string, an
   return cleaned;
 }
 
+export const ALLOWED_ADMISSION_UPDATE_FIELDS = new Set([
+  'applicant_name_bn',
+  'applicant_name_en',
+  'applicant_name_ar',
+  'gender',
+  'dob',
+  'blood_group',
+  'religion',
+  'nationality',
+  'birth_reg_no',
+  'father_name',
+  'father_name_bn',
+  'father_name_en',
+  'father_occupation',
+  'father_nid',
+  'mother_name',
+  'mother_name_bn',
+  'mother_name_en',
+  'mother_occupation',
+  'mother_nid',
+  'guardian_name',
+  'guardian_relation',
+  'guardian_mobile',
+  'guardian_email',
+  'email',
+  'present_address',
+  'permanent_address',
+  'class_id',
+  'applied_class_id',
+  'applying_class',
+  'class_name',
+  'department',
+  'department_id',
+  'department_name',
+  'section',
+  'section_id',
+  'shift',
+  'session_id',
+  'session',
+  'previous_school',
+  'previous_institution',
+  'last_exam_result',
+  'photo_url',
+  'birth_cert_url',
+  'previous_marksheet_url',
+  'uploaded_documents',
+  'residential_preference',
+  'residential_status',
+  'scholarship_requested',
+  'application_fee',
+  'official_admission_fee',
+  'admission_fee_paid',
+  'payment_status',
+  'payment_method',
+  'transaction_id',
+  'workflow_status',
+  'status',
+  'review_notes',
+  'notes',
+  'interview_date',
+  'interview_time',
+  'interview_venue',
+  'rejection_reason',
+  'remarks',
+  'verified_by',
+]);
+
 export function validateAdmissionUpdatePayload(
   existingStatusRaw: string,
-  rawBody: unknown
+  rawBody: unknown,
+  options?: {
+    canManageFinance?: boolean;
+    existingFee?: unknown;
+    existingPaymentStatus?: unknown;
+  }
 ): { ok: true; data: Record<string, any> } | { ok: false; error: string; statusCode?: number } {
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     return { ok: false, error: 'অবৈধ আপডেট তথ্য প্রদান করা হয়েছে।', statusCode: 400 };
@@ -342,9 +434,19 @@ export function validateAdmissionUpdatePayload(
 
   const body = rawBody as Record<string, any>;
   const existingStatus = String(existingStatusRaw || 'Submitted').trim() || 'Submitted';
+
+  // Terminal Approved applications are immutable audit records
+  if (existingStatus === 'Approved') {
+    return {
+      ok: false,
+      error: 'চূড়ান্তভাবে অনুমোদিত (Approved) ভর্তি আবেদনের তথ্য আর পরিবর্তন করা যাবে না। এটি স্থায়ী অডিট রেকর্ড।',
+      statusCode: 409,
+    };
+  }
+
   const nextStatus = String(body.workflow_status || body.status || existingStatus).trim();
 
-  if (nextStatus === 'Approved' && existingStatus !== 'Approved') {
+  if (nextStatus === 'Approved') {
     return {
       ok: false,
       error: 'ভর্তি চূড়ান্ত অনুমোদনের জন্য নিরাপদ অ্যাটমিক অনুমোদন প্রক্রিয়া (/approve) ব্যবহার করুন।',
@@ -377,23 +479,67 @@ export function validateAdmissionUpdatePayload(
     }
   }
 
+  const canManageFinance = options?.canManageFinance !== false;
+  const existingPaymentStatus = String(options?.existingPaymentStatus || 'Unpaid').trim() || 'Unpaid';
+  const hasExistingFee =
+    options?.existingFee !== undefined &&
+    options?.existingFee !== null &&
+    String(options.existingFee).trim() !== '' &&
+    Number.isFinite(Number(options.existingFee));
+
+  if (!canManageFinance) {
+    if (body.payment_status !== undefined) {
+      const reqPayStatus = String(body.payment_status || '').trim();
+      if (reqPayStatus && reqPayStatus !== existingPaymentStatus) {
+        return {
+          ok: false,
+          error: 'ভর্তি ফি পেমেন্ট স্ট্যাটাস পরিবর্তনের অনুমতি কেবল হিসাবরক্ষক বা অ্যাডমিনের রয়েছে।',
+          statusCode: 403,
+        };
+      }
+    }
+    if (body.admission_fee_paid !== undefined && Number(body.admission_fee_paid) > 0) {
+      return {
+        ok: false,
+        error: 'ভর্তি ফি নগদ আদায় এন্ট্রির অনুমতি কেবল হিসাবরক্ষক বা অ্যাডমিনের রয়েছে।',
+        statusCode: 403,
+      };
+    }
+    if (
+      body.official_admission_fee !== undefined &&
+      body.official_admission_fee !== null &&
+      String(body.official_admission_fee).trim() !== '' &&
+      hasExistingFee &&
+      Math.round(Number(body.official_admission_fee)) !== Math.round(Number(options?.existingFee))
+    ) {
+      return {
+        ok: false,
+        error: 'অফিশিয়াল ভর্তি ফি পরিবর্তনের অনুমতি কেবল হিসাবরক্ষক বা অ্যাডমিনের রয়েছে।',
+        statusCode: 403,
+      };
+    }
+  }
+
   const sanitized: Record<string, any> = {};
   for (const [key, value] of Object.entries(body)) {
-    if (DANGEROUS_META_KEYS.has(key)) continue;
+    if (DANGEROUS_META_KEYS.has(key) || !ALLOWED_ADMISSION_UPDATE_FIELDS.has(key)) continue;
     if (
-      key === 'institution_id' ||
-      key === 'institutionId' ||
-      key === 'application_no' ||
-      key === 'applicationNo' ||
-      key === 'id' ||
-      key === 'db_id'
+      !canManageFinance &&
+      (key === 'official_admission_fee' ||
+        key === 'payment_status' ||
+        key === 'admission_fee_paid' ||
+        key === 'payment_method' ||
+        key === 'transaction_id')
     ) {
       continue;
     }
-    if (existingStatus !== 'Approved' && (key === 'admitted_student_id' || key === 'admission_invoice_no')) {
+    if (key === 'uploaded_documents') {
+      if (Array.isArray(value)) {
+        sanitized.uploaded_documents = sanitizeUploadedDocumentsList(value);
+      }
       continue;
     }
-    sanitized[key] = value;
+    sanitized[key] = typeof value === 'string' && !key.endsWith('_url') ? value.slice(0, 1000) : value;
   }
 
   if (sanitized.guardian_mobile) {
@@ -410,6 +556,58 @@ export function validateAdmissionUpdatePayload(
       return { ok: false, error: 'জন্ম নিবন্ধন নম্বর সঠিক ১৭ ডিজিটের হতে হবে।', statusCode: 400 };
     }
     sanitized.birth_reg_no = normBrn;
+  }
+
+  if (sanitized.father_nid !== undefined && String(sanitized.father_nid || '').trim()) {
+    const normNid = normalizeDigitsOnly(String(sanitized.father_nid));
+    if (!isValidNid(normNid)) {
+      return { ok: false, error: 'পিতার এনআইডি নম্বর ১০, ১৩ অথবা ১৭ ডিজিটের হতে হবে।', statusCode: 400 };
+    }
+    sanitized.father_nid = normNid;
+  }
+
+  if (sanitized.mother_nid !== undefined && String(sanitized.mother_nid || '').trim()) {
+    const normNid = normalizeDigitsOnly(String(sanitized.mother_nid));
+    if (!isValidNid(normNid)) {
+      return { ok: false, error: 'মাতার এনআইডি নম্বর ১০, ১৩ অথবা ১৭ ডিজিটের হতে হবে।', statusCode: 400 };
+    }
+    sanitized.mother_nid = normNid;
+  }
+
+  if (sanitized.dob !== undefined && String(sanitized.dob || '').trim()) {
+    if (isFutureDate(String(sanitized.dob))) {
+      return { ok: false, error: 'জন্ম তারিখ ভবিষ্যতের কোনো তারিখ হতে পারবে না।', statusCode: 400 };
+    }
+  }
+
+  if (sanitized.payment_status !== undefined) {
+    const ps = String(sanitized.payment_status || '').trim();
+    if (!['Unpaid', 'Partial', 'Paid'].includes(ps)) {
+      return { ok: false, error: 'অবৈধ পেমেন্ট স্ট্যাটাস প্রদান করা হয়েছে।', statusCode: 400 };
+    }
+    sanitized.payment_status = ps;
+  }
+
+  if (sanitized.official_admission_fee !== undefined && sanitized.official_admission_fee !== null && String(sanitized.official_admission_fee).trim() !== '') {
+    const fee = Number(sanitized.official_admission_fee);
+    if (!Number.isFinite(fee) || fee < 0 || fee > 500_000) {
+      return { ok: false, error: 'অফিশিয়াল ভর্তি ফি ০ থেকে ৫,০০,০০০ টাকার মধ্যে হতে হবে।', statusCode: 400 };
+    }
+    sanitized.official_admission_fee = Math.round(fee);
+  }
+
+  if (sanitized.application_fee !== undefined && sanitized.application_fee !== null && String(sanitized.application_fee).trim() !== '') {
+    const fee = Number(sanitized.application_fee);
+    if (!Number.isFinite(fee) || fee < 0 || fee > 500_000) {
+      return { ok: false, error: 'আবেদন ফি ০ থেকে ৫,০০,০০০ টাকার মধ্যে হতে হবে।', statusCode: 400 };
+    }
+    sanitized.application_fee = Math.round(fee);
+  }
+
+  if (sanitized.section_id && !sanitized.section) {
+    sanitized.section = String(sanitized.section_id).trim().slice(0, 64);
+  } else if (sanitized.section && !sanitized.section_id) {
+    sanitized.section_id = String(sanitized.section).trim().slice(0, 64);
   }
 
   if (sanitized.workflow_status || sanitized.status) {
@@ -474,14 +672,31 @@ export function maskPublicAdmissionRecord(raw: any): Record<string, any> {
     shift: merged.shift || 'Morning',
     workflow_status: status,
     status,
+    payment_status: merged.payment_status || merged.paymentStatus || 'Unpaid',
+    application_fee:
+      merged.application_fee !== undefined && Number.isFinite(Number(merged.application_fee))
+        ? Number(merged.application_fee)
+        : 0,
+    official_admission_fee:
+      merged.official_admission_fee !== undefined && Number.isFinite(Number(merged.official_admission_fee))
+        ? Number(merged.official_admission_fee)
+        : undefined,
+    submitted_at: merged.submitted_at || merged.submission_date || merged.created_at || merged.createdAt || '',
     submission_date: merged.submission_date || merged.submitted_at || merged.created_at || merged.createdAt || '',
     created_at: merged.created_at || merged.createdAt || '',
     updated_at: merged.updated_at || merged.updatedAt || '',
     interview_date: merged.interview_date || undefined,
     interview_time: merged.interview_time || undefined,
     interview_venue: merged.interview_venue || undefined,
+    verified_by: merged.verified_by || undefined,
+    approved_by: status === 'Approved' ? (merged.approved_by || undefined) : undefined,
+    review_notes:
+      status === 'Need Correction' || status === 'Approved'
+        ? String(merged.review_notes || '').slice(0, 300)
+        : undefined,
     rejection_reason: status === 'Rejected' ? (merged.rejection_reason || '') : undefined,
     admitted_student_id: status === 'Approved' ? (merged.admitted_student_id || undefined) : undefined,
+    admitted_roll_no: status === 'Approved' ? (merged.admitted_roll_no || undefined) : undefined,
     admission_invoice_no: status === 'Approved' ? (merged.admission_invoice_no || undefined) : undefined,
     is_masked_public: true,
   };
@@ -556,6 +771,7 @@ export function validateAndNormalizeEmployeeInput(
     allowSensitiveHrFields: boolean;
     allowRoleChanges: boolean;
     allowSuperAdminRole?: boolean;
+    allowTopAdminRoles?: boolean;
   }
 ): { ok: true; data: Record<string, any> } | { ok: false; error: string } {
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
@@ -717,18 +933,32 @@ export function validateAndNormalizeEmployeeInput(
 
   if (options.allowRoleChanges) {
     const defaultRole = entityType === 'teacher' ? 'teacher' : 'office_staff';
-    const blockSuper = (r: string) => (r === 'super_admin' && !options.allowSuperAdminRole ? defaultRole : r);
+    const isBlockedTopRole = (r: string) =>
+      !options.allowTopAdminRoles && (r === 'institution_admin' || r === 'principal');
+    const sanitizeRole = (r: string) => {
+      if (r === 'super_admin' && !options.allowSuperAdminRole) return defaultRole;
+      if (isBlockedTopRole(r)) return defaultRole;
+      return r;
+    };
     if (cleaned.role !== undefined) {
-      cleaned.role = blockSuper(String(cleaned.role || defaultRole).trim() || defaultRole);
+      const reqRole = String(cleaned.role || defaultRole).trim() || defaultRole;
+      if (isBlockedTopRole(reqRole)) {
+        return {
+          ok: false,
+          error: 'প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষক রোল নির্ধারণের অনুমতি শুধুমাত্র শীর্ষ প্রশাসকের।',
+        };
+      }
+      cleaned.role = sanitizeRole(reqRole);
     }
     if (Array.isArray(cleaned.roles)) {
-      cleaned.roles = Array.from(
-        new Set(
-          cleaned.roles
-            .map((r: unknown) => blockSuper(String(r || '').trim()))
-            .filter(Boolean)
-        )
-      );
+      const rawRoles = cleaned.roles.map((r: unknown) => String(r || '').trim()).filter(Boolean);
+      if (rawRoles.some((r) => isBlockedTopRole(r))) {
+        return {
+          ok: false,
+          error: 'প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষক রোল নির্ধারণের অনুমতি শুধুমাত্র শীর্ষ প্রশাসকের।',
+        };
+      }
+      cleaned.roles = Array.from(new Set(rawRoles.map(sanitizeRole)));
     }
   }
 

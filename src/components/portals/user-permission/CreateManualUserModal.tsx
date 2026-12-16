@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Send, UserPlus, X } from 'lucide-react';
 import { UserRole } from '../../../types';
 import { ROLE_METAS, generateRandomPassword } from './rbacMetadata';
+import { getLocalIsoDate, TOP_ADMIN_ROLES } from '../../../utils/deletePermissions';
 
 interface CreateManualUserModalProps {
   isOpen: boolean;
@@ -9,6 +10,7 @@ interface CreateManualUserModalProps {
   institution: any;
   activeInstitutionId?: string;
   isSuperAdmin: boolean;
+  hasTopAdminAuthority?: boolean;
   isMadrasa: boolean;
   teachers: any[];
   staffList: any[];
@@ -20,7 +22,7 @@ interface CreateManualUserModalProps {
   addStaff: (payload: any) => void;
   addStudent: (payload: any) => void;
   addCustomUser: (payload: any) => void;
-  resetUserPassword: (userId: string, pass: string) => void;
+  resetUserPassword: (userId: string, pass: string, opts?: { silent?: boolean }) => void;
   sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -31,6 +33,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
   institution,
   activeInstitutionId,
   isSuperAdmin,
+  hasTopAdminAuthority,
   isMadrasa,
   teachers,
   staffList,
@@ -46,6 +49,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
   sendSMSNotification,
   showToast,
 }) => {
+  const canAssignTopAdmin = hasTopAdminAuthority ?? isSuperAdmin;
   const [createType, setCreateType] = useState<'teacher' | 'staff' | 'student' | 'system'>('teacher');
   const [createNameBn, setCreateNameBn] = useState<string>('');
   const [createNameEn, setCreateNameEn] = useState<string>('');
@@ -108,11 +112,17 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
       setCreatePermissions(ROLE_METAS.student.defaultPermissions);
     } else {
       setCreateUsername(`USR-${new Date().getFullYear()}-${String((customUsers?.length || 0) + 1).padStart(3, '0')}`);
-      const defaultSysRole = isSuperAdmin ? 'super_admin' : 'institution_admin';
-      setCreateDesignation(isSuperAdmin ? 'সিস্টেম সুপার অ্যাডমিন' : 'প্রতিষ্ঠান অ্যাডমিন');
+      const defaultSysRole: UserRole = isSuperAdmin
+        ? 'super_admin'
+        : canAssignTopAdmin
+        ? 'institution_admin'
+        : 'office_staff';
+      setCreateDesignation(
+        isSuperAdmin ? 'সিস্টেম সুপার অ্যাডমিন' : canAssignTopAdmin ? 'প্রতিষ্ঠান অ্যাডমিন' : 'সিস্টেম অপারেটর'
+      );
       setCreatePrimaryRole(defaultSysRole);
       setCreateRoles([defaultSysRole]);
-      setCreatePermissions(ROLE_METAS[defaultSysRole]?.defaultPermissions || ROLE_METAS.institution_admin.defaultPermissions);
+      setCreatePermissions(ROLE_METAS[defaultSysRole]?.defaultPermissions || ROLE_METAS.office_staff.defaultPermissions);
     }
   };
 
@@ -140,6 +150,9 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
     }
 
     const pass = createPassword.trim() || (createMobile ? createMobile.trim() : '123456');
+    const localToday = getLocalIsoDate();
+    const resolvedRoles = createRoles.length > 0 ? createRoles : [createPrimaryRole];
+    const resolvedPrimaryRole = resolvedRoles.includes(createPrimaryRole) ? createPrimaryRole : resolvedRoles[0];
 
     if (createType === 'teacher') {
       addTeacher({
@@ -149,12 +162,12 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
         mobile: createMobile,
         email: createEmail,
         designation: createDesignation || 'শিক্ষক',
-        role: createPrimaryRole,
-        roles: createRoles,
+        role: resolvedPrimaryRole,
+        roles: resolvedRoles,
         permissions: createPermissions,
         status: createStatus as any,
         qualification: isMadrasa ? 'দাওরায়ে হাদিস / স্নাতক' : 'স্নাতক / স্নাতকোত্তর',
-        joining_date: new Date().toISOString().split('T')[0],
+        joining_date: localToday,
         assigned_classes: [classes[0]?.id || 'cls-01'],
         assigned_subjects: [subjects?.[0]?.name_bn || (isMadrasa ? 'সহীহ কুরআন ও তাজবীদ' : 'বাংলা ও ইংরেজি')],
       });
@@ -166,13 +179,13 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
         mobile: createMobile,
         email: createEmail,
         designation: createDesignation || 'অফিস সহকারী',
-        role: createPrimaryRole,
-        roles: createRoles,
+        role: resolvedPrimaryRole,
+        roles: resolvedRoles,
         permissions: createPermissions,
         status: createStatus as any,
         department: 'সাধারণ প্রশাসন',
         salary_amount: 15000,
-        joining_date: new Date().toISOString().split('T')[0],
+        joining_date: localToday,
       });
     } else if (createType === 'student') {
       addStudent({
@@ -181,8 +194,8 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
         name_en: createNameEn || createNameBn,
         mobile: createMobile,
         email: createEmail,
-        role: createPrimaryRole,
-        roles: createRoles,
+        role: resolvedPrimaryRole,
+        roles: resolvedRoles,
         permissions: createPermissions,
         status: createStatus as any,
         admission_no: `ADM-${Date.now().toString().slice(-4)}`,
@@ -196,15 +209,15 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
         name: createNameBn,
         email: createEmail,
         mobile: createMobile,
-        role: createPrimaryRole,
-        roles: createRoles,
+        role: resolvedPrimaryRole,
+        roles: resolvedRoles,
         permissions: createPermissions,
         status: createStatus as any,
         institution_id: isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id,
       });
     }
 
-    resetUserPassword(username, pass);
+    resetUserPassword(username, pass, { silent: true });
 
     if (sendSMSOnCreate && createMobile) {
       sendSMSNotification(
@@ -215,7 +228,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
       );
     }
 
-    showToast(`নতুন ব্যবহারকারী '${createNameBn}' সফলভাবে তৈরি হয়েছে। লগইন পাসওয়ার্ড: ${pass}`, 'success');
+    showToast(`নতুন ব্যবহারকারী '${createNameBn}' (আইডি: ${username}) সফলভাবে তৈরি হয়েছে।`, 'success');
     onClose();
   };
 
@@ -381,7 +394,11 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {Object.values(ROLE_METAS)
-                .filter((meta) => isSuperAdmin || meta.role !== 'super_admin')
+                .filter(
+                  (meta) =>
+                    (isSuperAdmin || meta.role !== 'super_admin') &&
+                    (canAssignTopAdmin || !TOP_ADMIN_ROLES.includes(meta.role))
+                )
                 .map((meta) => {
                   const isChecked = createRoles.includes(meta.role);
                   return (
@@ -397,11 +414,21 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
                         type="checkbox"
                         checked={isChecked}
                         onChange={(e) => {
+                          let nextRoles = createRoles;
                           if (e.target.checked) {
-                            setCreateRoles([...createRoles, meta.role]);
+                            nextRoles = Array.from(new Set([...createRoles, meta.role]));
                           } else if (createRoles.length > 1) {
-                            setCreateRoles(createRoles.filter((r) => r !== meta.role));
+                            nextRoles = createRoles.filter((r) => r !== meta.role);
                           }
+                          setCreateRoles(nextRoles);
+                          if (!nextRoles.includes(createPrimaryRole) && nextRoles.length > 0) {
+                            setCreatePrimaryRole(nextRoles[0]);
+                          }
+                          const combinedPerms = new Set<string>();
+                          nextRoles.forEach((r) => {
+                            ROLE_METAS[r]?.defaultPermissions?.forEach((p) => combinedPerms.add(p));
+                          });
+                          setCreatePermissions(Array.from(combinedPerms));
                         }}
                         className="rounded text-indigo-600 focus:ring-indigo-500"
                       />

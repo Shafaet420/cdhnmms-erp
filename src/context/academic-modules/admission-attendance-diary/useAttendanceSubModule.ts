@@ -72,7 +72,7 @@ function normalizeServerAttendanceRow(raw: any, fallbackInst: string): Attendanc
 
 export function useAttendanceSubModule({
   currentInstId,
-  institution,
+  institution: _institution,
   isMadrasa,
   students,
   tenantStudents,
@@ -80,7 +80,7 @@ export function useAttendanceSubModule({
   classes,
   checkTenantAccess,
   showToast,
-  sendSMSNotification,
+  sendSMSNotification: _sendSMSNotification,
   addPortalNotification,
   setOfflineSyncQueue,
 }: UseAttendanceSubModuleParams) {
@@ -132,6 +132,7 @@ export function useAttendanceSubModule({
           const existingIdx = updated.findIndex((r) => {
             if ((r.institution_id || 'inst-001') !== targetInst) return false;
             if (r.date !== newRec.date) return false;
+            if ((r.person_type || 'student') !== (newRec.person_type || 'student')) return false;
             if (r.person_id === newRec.person_id) return true;
             if (matchedStudent && (r.person_id === matchedStudent.id || r.person_id === matchedStudent.student_id)) {
               return true;
@@ -155,18 +156,19 @@ export function useAttendanceSubModule({
   );
 
   const fetchMonthlyAttendance = useCallback(
-    async (month: string): Promise<AttendanceRecord[]> => {
-      if (!/^\d{4}-\d{2}$/.test(String(month || '').trim())) return [];
+    async (month: string): Promise<AttendanceRecord[] | null> => {
+      if (!/^\d{4}-\d{2}$/.test(String(month || '').trim())) return null;
       const targetInst = currentInstId || 'inst-001';
-      if (typeof window !== 'undefined' && !navigator.onLine) return [];
+      if (typeof window !== 'undefined' && !navigator.onLine) return null;
       try {
         const res = await fetchWithAuthRetry(
           `/api/attendance?month=${encodeURIComponent(month)}&institution_id=${encodeURIComponent(targetInst)}`,
           { method: 'GET' },
           targetInst
         );
-        if (!res.ok) return [];
+        if (!res.ok) return null;
         const json = await res.json().catch(() => null);
+        if (!json || json.success === false) return null;
         const rows = Array.isArray(json?.data) ? json.data : [];
         const normalized = rows
           .map((r: any) => normalizeServerAttendanceRow(r, targetInst))
@@ -176,7 +178,7 @@ export function useAttendanceSubModule({
         }
         return normalized;
       } catch {
-        return [];
+        return null;
       }
     },
     [currentInstId, mergeRecordsIntoState]
@@ -207,27 +209,12 @@ export function useAttendanceSubModule({
           )
         : undefined;
     const isOffline = typeof window !== 'undefined' ? !navigator.onLine : false;
-    const remarksLower = (data.remarks || '').toLowerCase();
-    const isPunchPre =
-      remarksLower.includes('card') ||
-      remarksLower.includes('finger') ||
-      remarksLower.includes('biometric') ||
-      (data.remarks || '').includes('পাঞ্চ') ||
-      (data.remarks || '').includes('ফিঙ্গার');
-    const studentPhonePre = matchedStudent
-      ? (matchedStudent.guardian_mobile || matchedStudent.mobile || '').trim()
-      : '';
-    const willDispatchSms =
-      !isOffline &&
-      data.person_type === 'student' &&
-      Boolean(studentPhonePre) &&
-      (data.status === 'absent' || isPunchPre);
 
     const newRecord: AttendanceRecord = {
       ...data,
       id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 9)}-${data.person_id}`,
       institution_id: targetInst,
-      sms_sent: willDispatchSms,
+      sms_sent: false,
       offline_logged: isOffline,
       synced_at: isOffline ? undefined : new Date().toISOString(),
     };
@@ -241,6 +228,7 @@ export function useAttendanceSubModule({
         summary_bn: `একক হাজিরা: ${data.person_id} (${data.status}) - ${data.date}`,
         payload: options?.backdate_override
           ? {
+              institution_id: targetInst,
               records: [newRecord],
               backdate_override: true,
               override_reason: options.override_reason,
@@ -290,12 +278,6 @@ export function useAttendanceSubModule({
       return { ok: false, error: errMsg };
     }
 
-    const isPunch =
-      (data.remarks || '').toLowerCase().includes('card') ||
-      (data.remarks || '').toLowerCase().includes('finger') ||
-      (data.remarks || '').toLowerCase().includes('biometric') ||
-      (data.remarks || '').includes('পাঞ্চ') ||
-      (data.remarks || '').includes('ফিঙ্গার');
     const punchMethod =
       (data.remarks || '').toLowerCase().includes('finger') ||
       (data.remarks || '').includes('ফিঙ্গার')
@@ -375,23 +357,6 @@ export function useAttendanceSubModule({
           class_name: studentClass,
         },
       });
-
-      const studentPhone = (student.guardian_mobile || student.mobile || '').trim();
-      if (data.status === 'absent' && studentPhone) {
-        sendSMSNotification(
-          studentPhone,
-          student.name_bn,
-          'Attendance',
-          `আসসালামু আলাইকুম, আপনার সন্তান ${student.name_bn} (রোল: ${student.roll_no}) আজ ${instTypeWord} অনুপস্থিত। জরুরি প্রয়োজনে যোগাযোগ করুন: ${institution.phone || ''}।`
-        );
-      } else if (isPunch && studentPhone) {
-        sendSMSNotification(
-          studentPhone,
-          student.name_bn,
-          'Attendance',
-          `আসসালামু আলাইকুম, আপনার সন্তান ${student.name_bn} আজ সকাল ${inTimeDisplay}-এ ${instTypeWord} উপস্থিত হয়েছে ও ডিজিটাল হাজিরা গৃহীত হয়েছে।`
-        );
-      }
     } else if (data.person_type === 'teacher' && matchedTeacher) {
       const teacher = matchedTeacher;
       const inTimeDisplay =
@@ -474,6 +439,7 @@ export function useAttendanceSubModule({
         summary_bn: `ব্যাচ হাজিরা (${batchRecords.length} জন) - ${date}`,
         payload: options?.backdate_override
           ? {
+              institution_id: targetInst,
               records: batchRecords,
               backdate_override: true,
               override_reason: options.override_reason || '',

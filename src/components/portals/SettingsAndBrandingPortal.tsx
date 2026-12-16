@@ -123,6 +123,7 @@ export const SettingsAndBrandingPortal: React.FC = () => {
           teachers={s.teachers}
           linkedPrincipalTeacher={s.linkedPrincipalTeacher}
           appPrincipalTeacher={s.appPrincipalTeacher}
+          canManagePrincipalRole={s.canManagePrincipalRole}
           isCreatingPrincipalProfile={s.isCreatingPrincipalProfile}
           onSelectPrincipalTeacher={s.handleSelectPrincipalTeacher}
           onUseExistingAppPrincipal={s.handleUseExistingAppPrincipal}

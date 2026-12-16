@@ -75,7 +75,6 @@ export const AuditRecycleBinTab: React.FC<AuditRecycleBinTabProps> = ({
               }
               setConfirmEmptyBin(false);
               emptyRecycleBin();
-              showToast('রিসাইকেল বিন স্থায়ীভাবে খালি করা হয়েছে।', 'info');
             }}
             onBlur={() => setConfirmEmptyBin(false)}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 self-start md:self-auto cursor-pointer shrink-0 ${
@@ -185,10 +184,16 @@ export const AuditRecycleBinTab: React.FC<AuditRecycleBinTabProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                 {filteredItems.map((item) => {
-                  const deletedDate = new Date(item.deleted_at);
-                  const daysPassed = Math.floor((Date.now() - deletedDate.getTime()) / (1000 * 60 * 60 * 24));
-                  const daysLeft = Math.max(0, (item.retention_days || 30) - daysPassed);
-                  const progressPct = Math.round((daysLeft / (item.retention_days || 30)) * 100);
+                  const retentionTotal = item.retention_days || 30;
+                  const deletedMs = Date.parse(item.deleted_at || '');
+                  const retentionUntilMs = item.retention_until ? Date.parse(item.retention_until) : NaN;
+                  const computedDaysLeft = Number.isFinite(retentionUntilMs)
+                    ? Math.max(0, Math.ceil((retentionUntilMs - Date.now()) / (1000 * 60 * 60 * 24)))
+                    : Number.isFinite(deletedMs)
+                    ? Math.max(0, retentionTotal - Math.floor((Date.now() - deletedMs) / (1000 * 60 * 60 * 24)))
+                    : item.days_left ?? retentionTotal;
+                  const daysLeft = Math.min(retentionTotal, computedDaysLeft);
+                  const progressPct = Math.max(0, Math.min(100, Math.round((daysLeft / retentionTotal) * 100)));
 
                   return (
                     <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/40 transition-colors">
@@ -232,8 +237,12 @@ export const AuditRecycleBinTab: React.FC<AuditRecycleBinTabProps> = ({
                         {(item.deleted_at || '').replace('T', ' ').substring(0, 19)}
                       </td>
                       <td className="p-3.5 text-[11px]">
-                        <div className="font-bold text-slate-800 dark:text-slate-200">{item.deleted_by}</div>
-                        <span className="text-[10px] font-mono text-slate-400">{item.ip_address}</span>
+                        <div className="font-bold text-slate-800 dark:text-slate-200">
+                          {item.deleted_by_name || item.deleted_by || 'অ্যাডমিন'}
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {item.ip_address || item.deleted_by_role || 'সিস্টেম'}
+                        </span>
                       </td>
                       <td className="p-3.5 text-[11px] text-slate-600 dark:text-slate-300 max-w-xs truncate" title={item.reason}>
                         {item.reason || 'সিস্টেম থেকে মোছা'}
@@ -272,7 +281,6 @@ export const AuditRecycleBinTab: React.FC<AuditRecycleBinTabProps> = ({
                                 }
                                 setConfirmDeleteId(null);
                                 permanentDeleteFromRecycleBin(item.id);
-                                showToast(`"${item.item_name}" রিসাইকেল বিন থেকে স্থায়ীভাবে মুছে ফেলা হয়েছে।`, 'info');
                               }}
                               onBlur={() => {
                                 if (confirmDeleteId === item.id) setConfirmDeleteId(null);

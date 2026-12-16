@@ -19,7 +19,6 @@ import {
   GraduationCap,
   Save,
   Send,
-  Smartphone,
   Users,
 } from 'lucide-react';
 import {
@@ -155,6 +154,7 @@ export const AttendanceManagement: React.FC = () => {
   React.useEffect(() => {
     setOverrideUnlocked(false);
     setOverrideReason('');
+    setAttPage(1);
   }, [selectedDate, activeTab]);
 
   React.useEffect(() => {
@@ -172,7 +172,7 @@ export const AttendanceManagement: React.FC = () => {
     [teachers]
   );
   const activeStaff = React.useMemo(
-    () => staffList.filter((st) => st.status !== 'inactive'),
+    () => staffList.filter((st) => st.status !== 'inactive' && st.status !== 'resigned'),
     [staffList]
   );
 
@@ -199,17 +199,25 @@ export const AttendanceManagement: React.FC = () => {
     }
   }, [canViewStaffAttendance, reportType]);
 
+  const loadedMonthsRef = React.useRef<Set<string>>(new Set());
+
   const loadMonthFromServer = React.useCallback(
-    async (month: string) => {
-      if (!fetchMonthlyAttendance) return;
+    async (month: string): Promise<boolean> => {
+      if (!fetchMonthlyAttendance || !/^\d{4}-\d{2}$/.test(month)) return false;
+      if (typeof window !== 'undefined' && !navigator.onLine) return false;
       setIsLoadingMonth(true);
       try {
-        await fetchMonthlyAttendance(month);
+        const rows = await fetchMonthlyAttendance(month);
+        if (Array.isArray(rows)) {
+          loadedMonthsRef.current.add(`${currentInstId}:${month}`);
+          return true;
+        }
+        return false;
       } finally {
         setIsLoadingMonth(false);
       }
     },
-    [fetchMonthlyAttendance]
+    [fetchMonthlyAttendance, currentInstId]
   );
 
   React.useEffect(() => {
@@ -217,6 +225,16 @@ export const AttendanceManagement: React.FC = () => {
       void loadMonthFromServer(reportMonth);
     }
   }, [activeTab, reportMonth, loadMonthFromServer]);
+
+  React.useEffect(() => {
+    if (activeTab === 'students' || activeTab === 'teachers' || activeTab === 'staff') {
+      const targetMonth = String(selectedDate || '').slice(0, 7);
+      const cacheKey = `${currentInstId}:${targetMonth}`;
+      if (/^\d{4}-\d{2}$/.test(targetMonth) && !loadedMonthsRef.current.has(cacheKey)) {
+        void loadMonthFromServer(targetMonth);
+      }
+    }
+  }, [activeTab, selectedDate, currentInstId, loadMonthFromServer]);
 
   const effectiveReportType = canViewStaffAttendance ? reportType : 'student';
   const reportData =
@@ -235,6 +253,10 @@ export const AttendanceManagement: React.FC = () => {
   const [attendanceMap, setAttendanceMap] = useState<Record<string, AttendanceStatus>>(() =>
     buildInitialAttendanceMap(peopleList, personType, attendanceRecords, selectedDate)
   );
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const hasUnsavedChangesRef = React.useRef(false);
+  const viewKey = `${currentInstId}|${activeTab}|${selectedClassId}|${selectedDate}|${activeStudents.length}|${activeTeachers.length}|${activeStaff.length}`;
+  const lastViewKeyRef = React.useRef<string>(viewKey);
   const punchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   React.useEffect(() => {
@@ -244,8 +266,18 @@ export const AttendanceManagement: React.FC = () => {
   }, []);
 
   React.useEffect(() => {
-    setAttendanceMap(buildInitialAttendanceMap(peopleList, personType, attendanceRecords, selectedDate));
-  }, [activeTab, selectedClassId, selectedDate, activeStudents.length, activeTeachers.length, activeStaff.length, attendanceRecords]);
+    const viewChanged = lastViewKeyRef.current !== viewKey;
+    if (viewChanged) {
+      lastViewKeyRef.current = viewKey;
+      hasUnsavedChangesRef.current = false;
+      setHasUnsavedChanges(false);
+      setAttendanceMap(buildInitialAttendanceMap(peopleList, personType, attendanceRecords, selectedDate));
+      return;
+    }
+    if (!hasUnsavedChangesRef.current) {
+      setAttendanceMap(buildInitialAttendanceMap(peopleList, personType, attendanceRecords, selectedDate));
+    }
+  }, [viewKey, attendanceRecords]);
 
   const handleDevicePunch = async (
     person: any,
@@ -296,7 +328,6 @@ export const AttendanceManagement: React.FC = () => {
       method: methodNameBn,
       targetPortal: targetPortalName,
       avatar: person.photo_url,
-      smsPhone: person.guardian_mobile || person.mobile,
     });
 
     showToast(
@@ -319,6 +350,8 @@ export const AttendanceManagement: React.FC = () => {
   const handleStatusChange = (id: string, status: AttendanceStatus) => {
     if (isReadOnlyMarking) return;
     setAttendanceMap((prev) => ({ ...prev, [id]: status }));
+    hasUnsavedChangesRef.current = true;
+    setHasUnsavedChanges(true);
   };
 
   const handleMarkAll = (status: AttendanceStatus) => {
@@ -328,10 +361,12 @@ export const AttendanceManagement: React.FC = () => {
       updated[p.id] = status;
     });
     setAttendanceMap(updated);
+    hasUnsavedChangesRef.current = true;
+    setHasUnsavedChanges(true);
   };
 
   const handleSaveAttendance = async () => {
-    if (isSaving) return;
+    if (isSaving || isLoadingMonth) return;
     if (!canWriteCurrentTab) {
       showToast('এই শ্রেণির বা বিভাগের হাজিরা সংরক্ষণের অনুমতি আপনার নেই।', 'error');
       return;
@@ -382,6 +417,8 @@ export const AttendanceManagement: React.FC = () => {
       });
 
       if (!res || res.ok !== false) {
+        hasUnsavedChangesRef.current = false;
+        setHasUnsavedChanges(false);
         playBiometricBeep('success');
         if (isDateLocked) {
           setOverrideUnlocked(false);
@@ -420,6 +457,28 @@ export const AttendanceManagement: React.FC = () => {
     const absentPeople = peopleList.filter((p) => attendanceMap[p.id] === 'absent');
     if (absentPeople.length === 0) {
       showToast('নির্বাচিত তারিখে কোনো অনুপস্থিত ব্যক্তি নেই।', 'info');
+      return;
+    }
+
+    const hasUnsavedAbsent =
+      hasUnsavedChanges ||
+      absentPeople.some((p: any) => {
+        const candidateIds =
+          personType === 'student'
+            ? [p.student_id, p.id].filter(Boolean)
+            : personType === 'teacher'
+            ? [p.teacher_id, p.id].filter(Boolean)
+            : [p.employee_id, p.staff_id, p.id].filter(Boolean);
+        return !attendanceRecords.some(
+          (r) =>
+            r.date === selectedDate &&
+            (!r.person_type || r.person_type === personType) &&
+            candidateIds.includes(r.person_id) &&
+            r.status === 'absent'
+        );
+      });
+    if (hasUnsavedAbsent) {
+      showToast('অনুপস্থিতি SMS পাঠানোর আগে অনুগ্রহ করে "হাজিরা সংরক্ষণ করুন" বাটনে ক্লিক করে হাজিরা সেভ করুন।', 'warning');
       return;
     }
 
@@ -489,7 +548,7 @@ export const AttendanceManagement: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={isSaving || isReadOnlyMarking}
+              disabled={isSaving || isLoadingMonth || isReadOnlyMarking}
               onClick={handleSaveAttendance}
               className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 border border-emerald-500 text-white flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -497,6 +556,8 @@ export const AttendanceManagement: React.FC = () => {
               <span>
                 {isSaving
                   ? 'সংরক্ষণ হচ্ছে...'
+                  : isLoadingMonth
+                  ? 'ডাটা লোড হচ্ছে...'
                   : isDateLocked && canOverrideBackdate && overrideUnlocked
                   ? 'ওভাররাইড সংরক্ষণ করুন'
                   : 'হাজিরা সংরক্ষণ করুন'}
@@ -526,13 +587,8 @@ export const AttendanceManagement: React.FC = () => {
               <p className="text-xs text-emerald-100 mt-0.5 flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 bg-emerald-950/40 px-2 py-0.5 rounded-full text-emerald-200 font-bold">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
-                  {livePunchFeedback.targetPortal}-এ তাৎক্ষণিক নোটিফিকেশন প্রেরিত
+                  {livePunchFeedback.targetPortal}-এ তাৎক্ষণিক পোর্টাল ও ডিভাইস নোটিফিকেশন প্রেরিত
                 </span>
-                {livePunchFeedback.smsPhone && (
-                  <span className="inline-flex items-center gap-1 bg-emerald-950/40 px-2 py-0.5 rounded-full text-emerald-200 font-mono">
-                    <Smartphone className="w-3 h-3" /> SMS প্রেরিত ({livePunchFeedback.smsPhone})
-                  </span>
-                )}
               </p>
             </div>
           </div>
@@ -641,6 +697,7 @@ export const AttendanceManagement: React.FC = () => {
           setPunchSearchTerm={setPunchSearchTerm}
           isPunchingAnimation={isPunchingAnimation}
           onDevicePunch={handleDevicePunch}
+          onServerSync={() => loadMonthFromServer(maxMonthBD)}
           playBiometricBeep={playBiometricBeep}
           showToast={showToast}
         />

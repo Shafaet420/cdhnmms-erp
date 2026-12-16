@@ -22,6 +22,7 @@ import {
   generateHMACSecretSalt,
   DEFAULT_INSTITUTION_HMAC_SALT,
 } from '../../../utils/securityCrypto';
+import { hasDeleteAuthority } from '../../../utils/deletePermissions';
 
 interface SettingsSecurityTabProps {
   isMadrasa: boolean;
@@ -30,6 +31,9 @@ interface SettingsSecurityTabProps {
 export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadrasa }) => {
   const {
     institution,
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles = [],
     securitySettings,
     updateSecuritySettings,
     createDatabaseSnapshot,
@@ -38,6 +42,13 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
     addAuditLog,
     showToast,
   } = useERP();
+
+  const canManageSecurity = hasDeleteAuthority({
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles,
+    activeInstitutionId: institution?.id || 'inst-001',
+  });
 
   const [isTakingSnapshot, setIsTakingSnapshot] = useState(false);
   const [isUpdatingSecurity, setIsUpdatingSecurity] = useState(false);
@@ -55,6 +66,10 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
     successMsg: string,
     severity: 'medium' | 'high' = 'medium'
   ): Promise<boolean> => {
+    if (!canManageSecurity) {
+      showToast('নিরাপত্তা নীতিমালা পরিবর্তনের অনুমতি শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন ও প্রধান শিক্ষকের রয়েছে।', 'error');
+      return false;
+    }
     setIsUpdatingSecurity(true);
     try {
       const ok = await updateSecuritySettings(patch);
@@ -96,6 +111,15 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
         </div>
       </div>
 
+      {!canManageSecurity && (
+        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
+          <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            সুরক্ষা নীতিমালা, HMAC কী রোটেশন ও ডাটাবেস ব্যাকআপ পরিবর্তনের অনুমতি শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন এবং প্রধান শিক্ষকের জন্য সংরক্ষিত। আপনি শুধুমাত্র তথ্য দেখতে পারবেন।
+          </span>
+        </div>
+      )}
+
       {/* Grid of Security Panels */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Panel 1: Inactivity Auto-Logout */}
@@ -113,10 +137,10 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
               </div>
             </div>
 
-            <label className="relative inline-flex items-center cursor-pointer">
+            <label className={`relative inline-flex items-center ${canManageSecurity ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
               <input
                 type="checkbox"
-                disabled={isUpdatingSecurity}
+                disabled={isUpdatingSecurity || !canManageSecurity}
                 checked={securitySettings?.enable_inactivity_timeout ?? true}
                 onChange={(e) => {
                   const enabled = e.target.checked;
@@ -147,7 +171,7 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
                 <button
                   key={opt.mins}
                   type="button"
-                  disabled={isUpdatingSecurity}
+                  disabled={isUpdatingSecurity || !canManageSecurity}
                   onClick={() =>
                     void applySecurityChange(
                       {
@@ -202,10 +226,10 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
               </div>
             </div>
 
-            <label className="relative inline-flex items-center cursor-pointer">
+            <label className={`relative inline-flex items-center ${canManageSecurity ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
               <input
                 type="checkbox"
-                disabled={isUpdatingSecurity}
+                disabled={isUpdatingSecurity || !canManageSecurity}
                 checked={securitySettings?.enable_concurrent_session_block ?? true}
                 onChange={(e) => {
                   const enabled = e.target.checked;
@@ -286,9 +310,9 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
           <div className="flex items-center justify-between pt-1">
             <button
               type="button"
-              disabled={isUpdatingSecurity}
+              disabled={isUpdatingSecurity || !canManageSecurity}
               onClick={() => setShowRotateConfirm(true)}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               নতুন সিক্রেট কি তৈরি (Rotate Key)
@@ -389,6 +413,10 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
           <button
             type="button"
             onClick={async () => {
+              if (!canManageSecurity) {
+                showToast('ডাটাবেস স্ন্যাপশট ডাউনলোডের অনুমতি শুধুমাত্র প্রধান অ্যাডমিনের রয়েছে।', 'error');
+                return;
+              }
               setIsTakingSnapshot(true);
               try {
                 if (downloadEncryptedBackup) {
@@ -402,8 +430,8 @@ export const SettingsSecurityTab: React.FC<SettingsSecurityTabProps> = ({ isMadr
                 setIsTakingSnapshot(false);
               }
             }}
-            disabled={isTakingSnapshot}
-            className="px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            disabled={isTakingSnapshot || !canManageSecurity}
+            className="px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <DownloadCloud className={`w-4 h-4 ${isTakingSnapshot ? 'animate-bounce' : ''}`} />
             {isTakingSnapshot ? 'ডাউনলোড হচ্ছে...' : 'স্ন্যাপশট ডাউনলোড'}

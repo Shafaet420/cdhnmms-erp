@@ -5,7 +5,16 @@ import { useFinance } from '../../context/FinanceContext';
 import { DocumentRenderer } from '../common/DocumentRenderer';
 import { PrintPreviewModal } from '../common/PrintPreviewModal';
 import { AccessDeniedShield } from '../common/AccessDeniedShield';
-import { isUserAuthorizedForView } from '../../utils/examRoleGuards';
+import {
+  CLIENT_INSTITUTION_ADMIN_ROLES,
+  hasAnyRole,
+  isUserAuthorizedForView,
+} from '../../utils/examRoleGuards';
+import {
+  getLocalIsoDate,
+  hasDeleteAuthority,
+  isSuperAdminActor,
+} from '../../utils/deletePermissions';
 import { printElement } from '../../utils/printUtils';
 import { safeStorage } from '../../utils/safeStorage';
 import { IssuedDocument } from '../../types';
@@ -14,7 +23,6 @@ import {
   QrCode,
   FileText,
   PenTool,
-  CheckCircle2,
   Layers,
 } from 'lucide-react';
 import { DocCategory, DocTypeOption, DOCUMENT_OPTIONS } from './document-engine/documentOptions';
@@ -30,9 +38,11 @@ export const DocumentEnginePortal: React.FC = () => {
     institution,
     issuedDocuments,
     issueDocument,
+    issueDocumentsBatch,
     deleteDocument,
     revokeDocument,
     updateInstitution,
+    showToast,
     currentUserRole,
     currentUserRoles = [],
     currentUserDetails,
@@ -58,6 +68,40 @@ export const DocumentEnginePortal: React.FC = () => {
       institution.category
     );
 
+  const actorCtx = useMemo(
+    () => ({
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId: institution?.id,
+    }),
+    [currentUserDetails, currentUserRole, currentUserRoles, institution?.id]
+  );
+
+  const isSuperAdmin = useMemo(() => isSuperAdminActor(actorCtx), [actorCtx]);
+
+  const canManageDocuments = useMemo(
+    () =>
+      isSuperAdmin ||
+      hasAnyRole(currentUserRole, currentUserRoles, [
+        ...CLIENT_INSTITUTION_ADMIN_ROLES,
+        'office_staff',
+        'admission_officer',
+        'accountant',
+        'exam_controller',
+      ]),
+    [isSuperAdmin, currentUserRole, currentUserRoles]
+  );
+
+  const canDeleteDocuments = useMemo(() => hasDeleteAuthority(actorCtx), [actorCtx]);
+
+  const canEditSignatures = useMemo(
+    () =>
+      isSuperAdmin ||
+      hasAnyRole(currentUserRole, currentUserRoles, CLIENT_INSTITUTION_ADMIN_ROLES),
+    [isSuperAdmin, currentUserRole, currentUserRoles]
+  );
+
   const [activeTab, setActiveTab] = useState<'single' | 'bulk' | 'archive' | 'settings'>('single');
   const [selectedCategory, setSelectedCategory] = useState<DocCategory>('id_card');
   const [selectedDocOption, setSelectedDocOption] = useState<DocTypeOption>(DOCUMENT_OPTIONS[0]);
@@ -66,6 +110,7 @@ export const DocumentEnginePortal: React.FC = () => {
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>('');
   const [viewingArchivedDoc, setViewingArchivedDoc] = useState<IssuedDocument | null>(null);
 
   const principalSigStorageKey = `cdhnms_principal_signature_${institution.id || 'inst-001'}`;
@@ -97,12 +142,19 @@ export const DocumentEnginePortal: React.FC = () => {
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState<boolean>(false);
   const [isIssuing, setIsIssuing] = useState<boolean>(false);
-  const [toastMsg, setToastMsg] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
 
-  const showToast = useCallback((message: string, type: 'success' | 'info' | 'error' = 'success') => {
-    setToastMsg({ message, type });
-    setTimeout(() => setToastMsg(null), 3800);
-  }, []);
+  // Strict white-label tenant isolation: reset studio selections on institution switch
+  useEffect(() => {
+    setSelectedClassId('all');
+    setSelectedStudentId('');
+    setSelectedTeacherId('');
+    setSelectedExamId('');
+    setSelectedInvoiceId('');
+    setViewingArchivedDoc(null);
+    setCustomMemoNo('');
+    setIsPreviewModalOpen(false);
+    setCustomConduct(isMadrasa ? 'উত্তম, দ্বীনদার ও প্রশংসনীয়' : 'উত্তম, সুশৃঙ্খল ও প্রশংসনীয়');
+  }, [institution.id, isMadrasa]);
 
   const filteredStudents = useMemo(() => {
     if (!selectedClassId || selectedClassId === 'all') return students;
@@ -110,20 +162,43 @@ export const DocumentEnginePortal: React.FC = () => {
   }, [students, selectedClassId]);
 
   useEffect(() => {
-    if (filteredStudents.length > 0 && (!selectedStudentId || !filteredStudents.some((s) => s.id === selectedStudentId))) {
+    if (filteredStudents.length === 0) {
+      if (selectedStudentId) setSelectedStudentId('');
+      return;
+    }
+    if (!selectedStudentId || !filteredStudents.some((s) => s.id === selectedStudentId)) {
       setSelectedStudentId(filteredStudents[0].id);
     }
   }, [filteredStudents, selectedStudentId]);
 
+  // Reset selected invoice whenever student changes
   useEffect(() => {
-    const allStaff = [...teachers, ...staffList];
-    if (allStaff.length > 0 && (!selectedTeacherId || !allStaff.some((p) => p.id === selectedTeacherId))) {
-      setSelectedTeacherId(allStaff[0].id);
+    setSelectedInvoiceId('');
+  }, [selectedStudentId]);
+
+  // Keep teacher/staff selection valid for teacher-id vs staff-id vs combined HR docs
+  useEffect(() => {
+    const pool =
+      selectedDocOption.id === 'teacher-id'
+        ? teachers
+        : selectedDocOption.id === 'staff-id'
+        ? staffList
+        : [...teachers, ...staffList];
+    if (pool.length === 0) {
+      if (selectedTeacherId) setSelectedTeacherId('');
+      return;
     }
-  }, [teachers, staffList, selectedTeacherId]);
+    if (!selectedTeacherId || !pool.some((p) => p.id === selectedTeacherId)) {
+      setSelectedTeacherId(pool[0].id);
+    }
+  }, [selectedDocOption.id, teachers, staffList, selectedTeacherId]);
 
   useEffect(() => {
-    if (exams.length > 0 && (!selectedExamId || !exams.some((e) => e.id === selectedExamId))) {
+    if (exams.length === 0) {
+      if (selectedExamId) setSelectedExamId('');
+      return;
+    }
+    if (!selectedExamId || !exams.some((e) => e.id === selectedExamId)) {
       const published = exams.filter((e) => e.status === 'Published' || e.approved_by_principal);
       const preferred = published[published.length - 1] || exams[exams.length - 1] || exams[0];
       if (preferred?.id) {
@@ -133,7 +208,13 @@ export const DocumentEnginePortal: React.FC = () => {
   }, [exams, selectedExamId, institution.id]);
 
   const buildStudentDocumentData = useCallback(
-    (rawStudent: any, targetDoc: DocTypeOption, customSerialOverride?: string, examIdOverride?: string) =>
+    (
+      rawStudent: any,
+      targetDoc: DocTypeOption,
+      customSerialOverride?: string,
+      examIdOverride?: string,
+      invoiceIdOverride?: string
+    ) =>
       buildStudentDocumentPayload(
         rawStudent,
         targetDoc,
@@ -156,7 +237,8 @@ export const DocumentEnginePortal: React.FC = () => {
           getExamRemark,
         },
         customSerialOverride,
-        examIdOverride
+        examIdOverride,
+        invoiceIdOverride
       ),
     [
       institution,
@@ -178,6 +260,23 @@ export const DocumentEnginePortal: React.FC = () => {
     ]
   );
 
+  const buildTeacherDocumentForPerson = useCallback(
+    (personId: string, targetDoc: DocTypeOption, customSerialOverride?: string) =>
+      buildTeacherDocumentPayload({
+        selectedDocOption: targetDoc,
+        selectedTeacherId: personId,
+        teachers,
+        staffList,
+        payrollRecords,
+        institution,
+        customMemoNo: customSerialOverride || '',
+        userSignature,
+        controllerSignature,
+        viewingArchivedDoc: null,
+      }),
+    [teachers, staffList, payrollRecords, institution, userSignature, controllerSignature]
+  );
+
   const liveDocumentData = useMemo(() => {
     if (selectedDocOption.recipientType === 'teacher') {
       return buildTeacherDocumentPayload({
@@ -195,7 +294,13 @@ export const DocumentEnginePortal: React.FC = () => {
     }
 
     const rawStudent = students.find((s) => s.id === selectedStudentId) || students[0];
-    const baseStudentData = buildStudentDocumentData(rawStudent, selectedDocOption, customMemoNo, selectedExamId);
+    const baseStudentData = buildStudentDocumentData(
+      rawStudent,
+      selectedDocOption,
+      customMemoNo,
+      selectedExamId,
+      selectedInvoiceId || undefined
+    );
 
     if (viewingArchivedDoc) {
       return {
@@ -219,6 +324,7 @@ export const DocumentEnginePortal: React.FC = () => {
     selectedStudentId,
     selectedTeacherId,
     selectedExamId,
+    selectedInvoiceId,
     viewingArchivedDoc,
     students,
     teachers,
@@ -231,7 +337,11 @@ export const DocumentEnginePortal: React.FC = () => {
     buildStudentDocumentData,
   ]);
 
-  const handleIssueAndArchive = () => {
+  const handleIssueAndArchive = async () => {
+    if (!canManageDocuments) {
+      showToast('অফিসিয়াল ডকুমেন্ট ইস্যু ও আর্কাইভ করার অনুমতি শুধুমাত্র অ্যাডমিন বা দায়িত্বপ্রাপ্ত কর্মকর্তার রয়েছে।', 'warning');
+      return;
+    }
     if (isIssuing) return;
     const recipientId = String(liveDocumentData?.recipient_id || '').trim();
     const recipientName = String(liveDocumentData?.recipient_name || '').trim();
@@ -241,27 +351,35 @@ export const DocumentEnginePortal: React.FC = () => {
     }
 
     setIsIssuing(true);
-    const classOrDesig = (liveDocumentData as any)?.designation || liveDocumentData?.class_name || '';
+    try {
+      const classOrDesig = (liveDocumentData as any)?.designation || liveDocumentData?.class_name || '';
 
-    issueDocument({
-      institution_id: institution?.id || 'inst-001',
-      document_type: selectedDocOption.rendererDocType as any,
-      recipient_id: recipientId,
-      recipient_name: recipientName,
-      class_or_designation: classOrDesig,
-      serial_no: liveDocumentData.serial_no,
-      qr_token: liveDocumentData.qr_token,
-      issue_date: new Date().toISOString().split('T')[0],
-      status: 'Valid',
-      digital_signature_present: true,
-      meta_payload: {
-        ...liveDocumentData,
-        document_code: selectedDocOption.id,
-      },
-    });
+      const res = await issueDocument({
+        institution_id: institution?.id || 'inst-001',
+        document_type: selectedDocOption.rendererDocType as any,
+        recipient_id: recipientId,
+        recipient_name: recipientName,
+        class_or_designation: classOrDesig,
+        serial_no: liveDocumentData.serial_no,
+        qr_token: liveDocumentData.qr_token,
+        issue_date: getLocalIsoDate(),
+        status: 'Valid',
+        digital_signature_present: true,
+        meta_payload: {
+          ...liveDocumentData,
+          document_code: selectedDocOption.id,
+        },
+      });
 
-    showToast(`"${selectedDocOption.name_bn}" সফলভাবে ইস্যু এবং আর্কাইভে সংরক্ষিত হয়েছে!`, 'success');
-    setTimeout(() => setIsIssuing(false), 600);
+      if (res?.success) {
+        if (res.document) {
+          setViewingArchivedDoc(res.document);
+        }
+        showToast(`"${selectedDocOption.name_bn}" সফলভাবে ইস্যু এবং আর্কাইভে সংরক্ষিত হয়েছে!`, 'success');
+      }
+    } finally {
+      setIsIssuing(false);
+    }
   };
 
   const handlePrintDocument = () => {
@@ -275,13 +393,16 @@ export const DocumentEnginePortal: React.FC = () => {
   };
 
   const handleLoadArchivedDoc = (doc: IssuedDocument) => {
+    const archivedCode = String(doc.meta_payload?.document_code || '').trim();
     const target =
+      (archivedCode ? DOCUMENT_OPTIONS.find((d) => d.id === archivedCode) : undefined) ||
       DOCUMENT_OPTIONS.find(
         (d) =>
           d.name_en === doc.document_type ||
           d.rendererDocType === doc.document_type ||
           d.name_bn === doc.document_type
-      ) || DOCUMENT_OPTIONS[0];
+      ) ||
+      DOCUMENT_OPTIONS[0];
     setSelectedCategory(target.category);
     setSelectedDocOption(target);
     setViewingArchivedDoc(doc);
@@ -310,7 +431,7 @@ export const DocumentEnginePortal: React.FC = () => {
       const matchS = staffList.find(
         (s) => s.employee_id === doc.recipient_id || s.id === doc.recipient_id || s.name_bn === doc.recipient_name
       );
-      const match = matchT || matchS;
+      const match = target.id === 'staff-id' ? matchS || matchT : matchT || matchS;
       if (match) {
         setSelectedTeacherId(match.id);
       }
@@ -338,23 +459,6 @@ export const DocumentEnginePortal: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 font-sans text-slate-900 dark:text-slate-100 pb-16">
-      {toastMsg && (
-        <div className="fixed top-5 right-5 z-50 animate-bounce">
-          <div
-            className={`px-5 py-3 rounded-xl shadow-2xl flex items-center gap-3 border text-sm font-semibold ${
-              toastMsg.type === 'success'
-                ? 'bg-emerald-800 text-white border-emerald-700'
-                : toastMsg.type === 'info'
-                ? 'bg-slate-800 text-white border-slate-700'
-                : 'bg-rose-700 text-white border-rose-600'
-            }`}
-          >
-            <CheckCircle2 className="w-5 h-5 text-emerald-300" />
-            <span>{toastMsg.message}</span>
-          </div>
-        </div>
-      )}
-
       {/* Top Banner Header */}
       <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -417,12 +521,15 @@ export const DocumentEnginePortal: React.FC = () => {
               setSelectedStudentId={setSelectedStudentId}
               selectedTeacherId={selectedTeacherId}
               setSelectedTeacherId={setSelectedTeacherId}
+              selectedInvoiceId={selectedInvoiceId}
+              setSelectedInvoiceId={setSelectedInvoiceId}
               exams={exams}
               classes={classes}
               students={students}
               filteredStudents={filteredStudents}
               teachers={teachers}
               staffList={staffList}
+              invoices={invoices}
               liveDocumentData={liveDocumentData}
               customLeavingReason={customLeavingReason}
               setCustomLeavingReason={setCustomLeavingReason}
@@ -430,6 +537,8 @@ export const DocumentEnginePortal: React.FC = () => {
               setCustomConduct={setCustomConduct}
               customMemoNo={customMemoNo}
               setCustomMemoNo={setCustomMemoNo}
+              canManageDocuments={canManageDocuments}
+              isIssuing={isIssuing}
               onPrint={handlePrintDocument}
               onIssueAndArchive={handleIssueAndArchive}
               onOpenPreviewModal={() => setIsPreviewModalOpen(true)}
@@ -452,11 +561,15 @@ export const DocumentEnginePortal: React.FC = () => {
             exams={exams}
             selectedExamId={selectedExamId}
             setSelectedExamId={setSelectedExamId}
+            canManageDocuments={canManageDocuments}
             buildStudentDocumentData={buildStudentDocumentData}
             issueDocument={issueDocument}
+            issueDocumentsBatch={issueDocumentsBatch}
             onOpenSinglePreview={(studentId, docOption) => {
+              setSelectedCategory(docOption.category);
               setSelectedStudentId(studentId);
               setSelectedDocOption(docOption);
+              setViewingArchivedDoc(null);
               setActiveTab('single');
             }}
             showToast={showToast}
@@ -465,11 +578,17 @@ export const DocumentEnginePortal: React.FC = () => {
 
         {activeTab === 'archive' && (
           <ArchiveVerifyTab
+            institutionId={institution?.id || 'inst-001'}
             issuedDocuments={issuedDocuments}
             students={students}
+            teachers={teachers}
+            staffList={staffList}
             selectedExamId={selectedExamId}
             customLeavingReason={customLeavingReason}
+            canManageDocuments={canManageDocuments}
+            canDeleteDocuments={canDeleteDocuments}
             buildStudentDocumentData={buildStudentDocumentData}
+            buildTeacherDocumentForPerson={buildTeacherDocumentForPerson}
             issueDocument={issueDocument}
             revokeDocument={revokeDocument}
             deleteDocument={deleteDocument}
@@ -486,6 +605,7 @@ export const DocumentEnginePortal: React.FC = () => {
             setUserSignature={setUserSignature}
             controllerSignature={controllerSignature}
             setControllerSignature={setControllerSignature}
+            canEditSignatures={canEditSignatures}
             updateInstitution={updateInstitution}
             showToast={showToast}
           />
@@ -510,3 +630,4 @@ export const DocumentEnginePortal: React.FC = () => {
     </div>
   );
 };
+

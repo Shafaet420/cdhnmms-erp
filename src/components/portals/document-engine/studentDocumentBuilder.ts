@@ -1,5 +1,5 @@
 import { normalizeStudent } from '../../../context/AcademicContext';
-import { generateDocumentSerial, toBengaliDigits } from '../../../services/documentEngine';
+import { generateDocumentSerial, numberToBengaliWords, toBengaliDigits } from '../../../services/documentEngine';
 import { Institution } from '../../../types';
 import { DocTypeOption } from './documentOptions';
 import { evaluateStudentExamResult } from './studentResultEvaluator';
@@ -28,7 +28,8 @@ export function buildStudentDocumentPayload(
   targetDoc: DocTypeOption,
   ctx: StudentDocBuilderContext,
   customSerialOverride?: string,
-  examIdOverride?: string
+  examIdOverride?: string,
+  invoiceIdOverride?: string
 ) {
   const {
     institution,
@@ -54,7 +55,7 @@ export function buildStudentDocumentPayload(
   const student = normalizeStudent(rawStudent);
 
   const studentClass = classes.find((c) => c.id === student?.class_id);
-  const classNameBn = studentClass ? (studentClass.name_bn || studentClass.name) : (classes[0]?.name_bn || 'প্রযোজ্য শ্রেণি');
+  const classNameBn = studentClass ? (studentClass.name_bn || studentClass.name) : 'প্রযোজ্য শ্রেণি';
 
   const guardian = (guardians || []).find(
     (g) => g.id === student?.guardian_id || (student?.guardian_mobile && g.mobile === student?.guardian_mobile)
@@ -103,6 +104,9 @@ export function buildStudentDocumentPayload(
       return tB - tA;
     });
   const studentInvoice =
+    (invoiceIdOverride
+      ? studentInvoices.find((inv) => inv.id === invoiceIdOverride || inv.invoice_no === invoiceIdOverride)
+      : null) ||
     studentInvoices.find((inv) => inv.status === 'Paid') ||
     studentInvoices[0] ||
     null;
@@ -123,8 +127,9 @@ export function buildStudentDocumentPayload(
 
   const serial = customSerialOverride || generateDocumentSerial(targetDoc.name_en, student?.roll_no || '01');
   const qrToken = `VERIFY-${student?.student_id || 'STD'}-${serial}`;
+  const currentYearBn = toBengaliDigits(today.getFullYear());
   const examTitleDisplay =
-    activeExam?.title_bn || activeExam?.title || `বার্ষিক পরীক্ষা ${institution.current_session || '২০২৬'}`;
+    activeExam?.title_bn || activeExam?.title || `বার্ষিক পরীক্ষা ${institution.current_session || currentYearBn}`;
 
   return {
     institution_name: institution.name_bn,
@@ -149,8 +154,8 @@ export function buildStudentDocumentPayload(
     class: classNameBn,
     class_name: classNameBn,
     section: (student as any)?.section || 'ক',
-    session: institution.current_session || '২০২৬',
-    academic_session: institution.current_session || '২০২৬',
+    session: institution.current_session || currentYearBn,
+    academic_session: institution.current_session || currentYearBn,
     department: (studentClass as any)?.department || (isMadrasa ? 'কুরআন ও ইসলামিক স্টাডিজ' : 'সাধারণ শিক্ষা বিভাগ'),
     blood_group: student?.blood_group || '-',
     birth_date: student?.dob ? toBengaliDigits(student.dob) : '-',
@@ -183,12 +188,19 @@ export function buildStudentDocumentPayload(
     conduct_character: customConduct || (isMadrasa ? 'উত্তম, দ্বীনদার ও প্রশংসনীয়' : 'উত্তম, সুশৃঙ্খল ও প্রশংসনীয়'),
 
     has_invoice: Boolean(studentInvoice),
+    invoice_id: studentInvoice?.id || '',
     invoice_no: invoiceNo,
     invoice_number: invoiceNo,
+    status: studentInvoice?.status || undefined,
+    waiver_discount: Number(studentInvoice?.waiver_discount ?? studentInvoice?.discount_amount ?? 0),
+    transaction_id: studentInvoice?.transaction_id || '',
+    refund_reason: studentInvoice?.refund_reason || '',
+    cancel_reason: studentInvoice?.cancel_reason || '',
+    contra_voucher_no: studentInvoice?.contra_voucher_no || '',
     items: receiptItems,
     total_amount: totalAmt,
     paid_amount: paidAmt,
-    paid_amount_words: `${toBengaliDigits(paidAmt)} টাকা মাত্র`,
+    paid_amount_words: numberToBengaliWords(paidAmt),
     due_amount: dueAmt,
     payment_method: studentInvoice?.payment_method || 'ক্যাশ',
     payment_date: studentInvoice?.payment_date || todayFormattedBn,
@@ -196,6 +208,7 @@ export function buildStudentDocumentPayload(
     month: feeMonth,
     year: toBengaliDigits(feeYear),
 
+    document_code: targetDoc.id,
     serial_no: serial,
     qr_token: qrToken,
     issue_date: todayFormattedBn,

@@ -28,6 +28,7 @@ import {
   savePersistedRevokedBeforeAsync,
   loadPersistedDeletedAccountsSync,
   savePersistedDeletedAccountsAsync,
+  hydrateAuthStoresFromSql,
   SEED_DEFAULT_PASSWORD_HASH,
   isDemoSeedLoginEnabled,
   SYSTEM_ACCOUNT_DIRECTORY,
@@ -83,6 +84,14 @@ const userRevokedBeforeMap = loadPersistedRevokedBeforeSync();
 const serverCustomPasswordMap = loadPersistedCustomPasswordsSync();
 const serverCustomUserRegistry = loadPersistedCustomUsersRegistrySync();
 const deletedAccountIdentifiers = loadPersistedDeletedAccountsSync();
+
+void hydrateAuthStoresFromSql({
+  customPasswords: serverCustomPasswordMap,
+  customUsersRegistry: serverCustomUserRegistry,
+  revokedSessions: revokedSessionIds,
+  revokedBefore: userRevokedBeforeMap,
+  deletedAccounts: deletedAccountIdentifiers,
+});
 
 /**
  * Immediately revokes all active server sessions belonging to a specific user ID or username
@@ -182,6 +191,20 @@ export function clearServerUserPasswordHash(uidOrUsername: string, institutionId
   if (removed) {
     void savePersistedCustomPasswordsAsync(serverCustomPasswordMap);
   }
+}
+
+export function hasServerUserPasswordHash(uidOrUsername: string, institutionId?: string): boolean {
+  const cleanKey = String(uidOrUsername || '').trim();
+  if (!cleanKey) return false;
+  const lowerKey = cleanKey.toLowerCase();
+  const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : null;
+  if (scopedInst) {
+    return (
+      serverCustomPasswordMap.has(`${scopedInst}::${cleanKey}`) ||
+      serverCustomPasswordMap.has(`${scopedInst}::${lowerKey}`)
+    );
+  }
+  return serverCustomPasswordMap.has(cleanKey) || serverCustomPasswordMap.has(lowerKey);
 }
 
 export function revokeAccountAccess(
@@ -1150,6 +1173,8 @@ export function canManageTargetAccount(
 
   const lowerTarget = cleanTarget.toLowerCase();
   const callerInst = resolveInstitutionStringId(caller?.institution_id || authorizedTenantId || 'inst-001');
+  const callerHasTopAuthority = hasDeleteAuthoritySession(caller as any);
+  const isTopTenantRole = (r?: string) => r === 'institution_admin' || r === 'principal';
 
   // Block non-super-admins from modifying any super_admin account or alias
   if (AUTHORIZED_SUPER_ADMIN_UIDS.has(cleanTarget) || AUTHORIZED_SUPER_ADMIN_UIDS.has(lowerTarget)) {
@@ -1173,6 +1198,12 @@ export function canManageTargetAccount(
         error: 'Forbidden: Cannot modify a system account belonging to another institution',
       };
     }
+    if (!callerHasTopAuthority && isTopTenantRole(sysMatch.role)) {
+      return {
+        allowed: false,
+        error: 'Forbidden: Only institution_admin, principal, or super_admin can modify a top-level admin account',
+      };
+    }
   }
 
   const customMatch = findCustomUserInTenant(cleanTarget, callerInst) || findCustomUserInTenant(cleanTarget);
@@ -1187,6 +1218,15 @@ export function canManageTargetAccount(
       return {
         allowed: false,
         error: 'Forbidden: Cannot modify or delete a user belonging to another institution',
+      };
+    }
+    const targetHasTopRole =
+      isTopTenantRole(customMatch.role) ||
+      (Array.isArray(customMatch.roles) && customMatch.roles.some((r) => isTopTenantRole(r)));
+    if (!callerHasTopAuthority && targetHasTopRole) {
+      return {
+        allowed: false,
+        error: 'Forbidden: Only institution_admin, principal, or super_admin can modify a top-level admin user',
       };
     }
   }

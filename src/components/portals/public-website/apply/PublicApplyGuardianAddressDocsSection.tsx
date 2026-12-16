@@ -209,10 +209,10 @@ export const PublicApplyGuardianAddressDocsSection: React.FC<PublicApplyGuardian
           onDrop={onDrop}
         >
           <UploadCloud className={`w-8 h-8 mb-2 ${isDragging ? 'text-emerald-500' : 'text-slate-400'}`} />
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            Drag & drop certificates/NID here, or{' '}
-            <label className="text-emerald-600 cursor-pointer hover:underline">
-              browse
+          <p className="text-sm font-medium text-slate-700 dark:text-slate-300 text-center">
+            সার্টিফিকেট বা এনআইডি এখানে টেনে আনুন, অথবা{' '}
+            <label className="text-emerald-600 cursor-pointer hover:underline font-bold">
+              ব্রাউজ করুন
               <input
                 type="file"
                 multiple
@@ -223,7 +223,7 @@ export const PublicApplyGuardianAddressDocsSection: React.FC<PublicApplyGuardian
             </label>
           </p>
           <p className="text-[10px] text-slate-500 mt-1">
-            Supports PDF, JPG, PNG, WEBP (Max 1MB • ছবি অটো-কমপ্রেস হবে)
+            সমর্থিত ফরম্যাট: PDF, JPG, PNG, WEBP (সর্বোচ্চ ১ এমবি • ছবি অটো-কমপ্রেস হবে)
           </p>
         </div>
 

@@ -281,7 +281,12 @@ export const PublicContentModals: React.FC<PublicContentModalsProps> = ({
                   <div>
                     <span className="font-bold text-slate-400 block text-[10px] uppercase">অভিজ্ঞতা ও যোগদানের তথ্য</span>
                     <span>
-                      {selectedTeacherModal.experience_years} বছর শিক্ষকতা অভিজ্ঞতা • যোগদানের তারিখ: {selectedTeacherModal.joining_date}
+                      {selectedTeacherModal.experience_years !== undefined &&
+                      selectedTeacherModal.experience_years !== null &&
+                      Number.isFinite(Number(selectedTeacherModal.experience_years))
+                        ? `${selectedTeacherModal.experience_years} বছর শিক্ষকতা অভিজ্ঞতা`
+                        : 'অভিজ্ঞ শিক্ষক'}
+                      {selectedTeacherModal.joining_date ? ` • যোগদানের তারিখ: ${selectedTeacherModal.joining_date}` : ''}
                     </span>
                   </div>
                 </div>

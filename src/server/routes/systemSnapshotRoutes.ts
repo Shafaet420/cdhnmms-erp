@@ -2,8 +2,10 @@ import type { Express } from 'express';
 import {
   verifyTenantGuard,
   requireRoles,
+  DELETE_AUTHORITY_ROLES,
   type AuthRequest,
 } from '../../middleware/auth.ts';
+import { ALLOWED_SYSTEM_ROLES } from '../../middleware/authStores.ts';
 import { updateStudent } from '../../db/students.ts';
 import { updateAdmission } from '../../db/admissions.ts';
 import { updateTeacher, updateStaff } from '../../db/teachers.ts';
@@ -23,7 +25,7 @@ import {
   getTenantSettingsBundle,
   updateTenantExtendedCollectionsDb,
 } from '../../db/settings.ts';
-import { ADMIN_INSTITUTION_ROLES, resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
+import { resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
 import {
   sanitizePaymentGatewayEntry,
   sanitizeSmsGatewayEntry,
@@ -34,6 +36,7 @@ import {
 import { rateLimiter } from '../../middleware/security.ts';
 import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { sanitizeAllowedIpsList } from '../tenantPolicyGuard.ts';
 
 const MEDIA_KEY_RE = /(url|photo|avatar|logo|seal|signature|image|file|attachment|thumbnail|video)$/i;
 const FORBIDDEN_RESTORE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'is_super_admin']);
@@ -60,8 +63,45 @@ function sanitizeRestoredRecord<T>(input: T, depth = 0): T {
   return input;
 }
 
+const ALLOWED_WEBSITE_THEMES = new Set(['classic_islamic', 'modern_academy', 'university_portal']);
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function sanitizeRestoredEmployeeRecord(
+  raw: Record<string, any>,
+  defaultRole: 'teacher' | 'office_staff',
+  tenantId: string,
+  allowSuperAdmin: boolean
+): Record<string, any> {
+  const filterRole = (val: unknown): string | null => {
+    const clean = String(val || '').trim();
+    if (!clean || !ALLOWED_SYSTEM_ROLES.has(clean)) return null;
+    if (!allowSuperAdmin && clean === 'super_admin') return null;
+    return clean;
+  };
+  const copy: Record<string, any> = { ...raw, institution_id: tenantId };
+  if (copy.role !== undefined) {
+    copy.role = filterRole(copy.role) || defaultRole;
+  }
+  if (Array.isArray(copy.roles)) {
+    const cleaned = Array.from(new Set(copy.roles.map(filterRole).filter((r): r is string => Boolean(r))));
+    copy.roles = cleaned.length > 0 ? cleaned : [copy.role || defaultRole];
+  }
+  if (copy.metaPayload && typeof copy.metaPayload === 'object' && !Array.isArray(copy.metaPayload)) {
+    const metaCopy: Record<string, any> = { ...copy.metaPayload, institution_id: tenantId };
+    if (metaCopy.role !== undefined) {
+      metaCopy.role = filterRole(metaCopy.role) || defaultRole;
+    }
+    if (Array.isArray(metaCopy.roles)) {
+      const cleanedMeta = Array.from(new Set(metaCopy.roles.map(filterRole).filter((r): r is string => Boolean(r))));
+      metaCopy.roles = cleanedMeta.length > 0 ? cleanedMeta : [metaCopy.role || defaultRole];
+    }
+    copy.metaPayload = metaCopy;
+  }
+  return copy;
+}
+
 export function registerSystemSnapshotRoutes(app: Express) {
-  app.get('/api/system/snapshots', verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
+  app.get('/api/system/snapshots', verifyTenantGuard, requireRoles(DELETE_AUTHORITY_ROLES), async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const snapshots = await getTenantSnapshotsDb(tenantId);
@@ -71,7 +111,7 @@ export function registerSystemSnapshotRoutes(app: Express) {
     }
   });
 
-  app.post('/api/system/snapshots', rateLimiter(60000, 15, 'system_snapshots_write'), verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
+  app.post('/api/system/snapshots', rateLimiter(60000, 15, 'system_snapshots_write'), verifyTenantGuard, requireRoles(DELETE_AUTHORITY_ROLES), async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
@@ -93,7 +133,7 @@ export function registerSystemSnapshotRoutes(app: Express) {
   });
 
   // Disaster Recovery Snapshot Restore Endpoint (Syncs restored backup package to server DB/stores)
-  app.post('/api/system/restore-snapshot', rateLimiter(60000, 8, 'system_snapshot_restore'), verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
+  app.post('/api/system/restore-snapshot', rateLimiter(60000, 8, 'system_snapshot_restore'), verifyTenantGuard, requireRoles(DELETE_AUTHORITY_ROLES), async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const userRoles = Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : [];
@@ -107,8 +147,11 @@ export function registerSystemSnapshotRoutes(app: Express) {
       await withKeyLock(`restore:${tenantId}`, async () => {
         if (payload.institution && typeof payload.institution === 'object') {
           const safeInstPatch = { ...payload.institution, id: tenantId };
-          delete safeInstPatch._tenant_settings_sync;
-          delete safeInstPatch._website_config_sync;
+          for (const key of Object.keys(safeInstPatch)) {
+            if (key.startsWith('_')) {
+              delete safeInstPatch[key];
+            }
+          }
           if (!isSuper) {
             delete safeInstPatch.status;
             delete safeInstPatch.subscription_plan;
@@ -126,8 +169,18 @@ export function registerSystemSnapshotRoutes(app: Express) {
           }
           await updateInstitutionDb(tenantId, safeInstPatch);
         }
-        if (payload.websiteConfig && typeof payload.websiteConfig === 'object') {
-          await updateWebsiteConfigDb(tenantId, { ...payload.websiteConfig, institution_id: tenantId });
+        if (payload.websiteConfig && typeof payload.websiteConfig === 'object' && !Array.isArray(payload.websiteConfig)) {
+          const safeWebsitePatch: Record<string, any> = { ...payload.websiteConfig, institution_id: tenantId };
+          if (safeWebsitePatch.primary_color !== undefined && !HEX_COLOR_RE.test(String(safeWebsitePatch.primary_color))) {
+            delete safeWebsitePatch.primary_color;
+          }
+          if (safeWebsitePatch.layout_theme !== undefined && !ALLOWED_WEBSITE_THEMES.has(String(safeWebsitePatch.layout_theme))) {
+            delete safeWebsitePatch.layout_theme;
+          }
+          if (Array.isArray(safeWebsitePatch.banner_slides)) {
+            safeWebsitePatch.banner_slides = safeWebsitePatch.banner_slides.slice(0, 15);
+          }
+          await updateWebsiteConfigDb(tenantId, safeWebsitePatch);
         }
       if (
         Array.isArray(payload.departments) ||
@@ -181,8 +234,45 @@ export function registerSystemSnapshotRoutes(app: Express) {
           });
         }
       }
-      if (payload.securitySettings && typeof payload.securitySettings === 'object') {
-        await updateTenantSecuritySettingsDb(tenantId, payload.securitySettings);
+      if (payload.securitySettings && typeof payload.securitySettings === 'object' && !Array.isArray(payload.securitySettings)) {
+        const rawSec = payload.securitySettings as Record<string, any>;
+        const safeSecPatch: Record<string, any> = {};
+        if (typeof rawSec.enable_inactivity_timeout === 'boolean') {
+          safeSecPatch.enable_inactivity_timeout = rawSec.enable_inactivity_timeout;
+        }
+        if (rawSec.inactivity_timeout_minutes !== undefined && Number.isFinite(Number(rawSec.inactivity_timeout_minutes))) {
+          safeSecPatch.inactivity_timeout_minutes = Math.min(120, Math.max(5, Math.round(Number(rawSec.inactivity_timeout_minutes))));
+        }
+        if (typeof rawSec.enable_concurrent_session_block === 'boolean') {
+          safeSecPatch.enable_concurrent_session_block = rawSec.enable_concurrent_session_block;
+        }
+        if (typeof rawSec.maintenance_mode === 'boolean') {
+          safeSecPatch.maintenance_mode = rawSec.maintenance_mode;
+        }
+        if (typeof rawSec.maintenance_message === 'string') {
+          safeSecPatch.maintenance_message = rawSec.maintenance_message.trim().slice(0, 300);
+        }
+        if (typeof rawSec.require_2fa === 'boolean') {
+          safeSecPatch.require_2fa = rawSec.require_2fa;
+        }
+        if (typeof rawSec.strict_ip_whitelist === 'boolean') {
+          safeSecPatch.strict_ip_whitelist = rawSec.strict_ip_whitelist;
+        }
+        if (rawSec.allowed_ips !== undefined) {
+          const parsedIps = sanitizeAllowedIpsList(rawSec.allowed_ips);
+          if (parsedIps.valid) {
+            safeSecPatch.allowed_ips = parsedIps.ips;
+          }
+        }
+        if (typeof rawSec.hmac_secret_salt === 'string') {
+          const salt = rawSec.hmac_secret_salt.trim();
+          if (salt.length >= 16 && salt.length <= 128 && !/\s/.test(salt)) {
+            safeSecPatch.hmac_secret_salt = salt;
+          }
+        }
+        if (Object.keys(safeSecPatch).length > 0) {
+          await updateTenantSecuritySettingsDb(tenantId, safeSecPatch);
+        }
       }
       const runInBatches = async <T>(items: T[], batchSize: number, fn: (item: T) => Promise<any>) => {
         for (let i = 0; i < items.length; i += batchSize) {
@@ -206,17 +296,25 @@ export function registerSystemSnapshotRoutes(app: Express) {
       if (Array.isArray(payload.teachers)) {
         const validTeachers = payload.teachers
           .slice(0, 200)
-          .filter((tc: any) => tc && matchRestoreTenant(tc.institution_id));
+          .filter((tc: any) => tc && typeof tc === 'object' && matchRestoreTenant(tc.institution_id));
         await runInBatches(validTeachers, 25, (tc: any) =>
-          updateTeacher(tc.id || tc.teacher_id, { ...tc, institution_id: tenantId }, tenantId)
+          updateTeacher(
+            tc.id || tc.teacher_id,
+            sanitizeRestoredEmployeeRecord(tc, 'teacher', tenantId, isSuper),
+            tenantId
+          )
         );
       }
       if (Array.isArray(payload.staff)) {
         const validStaff = payload.staff
           .slice(0, 200)
-          .filter((sf: any) => sf && matchRestoreTenant(sf.institution_id));
+          .filter((sf: any) => sf && typeof sf === 'object' && matchRestoreTenant(sf.institution_id));
         await runInBatches(validStaff, 25, (sf: any) =>
-          updateStaff(sf.id || sf.employee_id, { ...sf, institution_id: tenantId }, tenantId)
+          updateStaff(
+            sf.id || sf.employee_id,
+            sanitizeRestoredEmployeeRecord(sf, 'office_staff', tenantId, isSuper),
+            tenantId
+          )
         );
       }
       if (Array.isArray(payload.invoices)) {

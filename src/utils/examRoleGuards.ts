@@ -61,7 +61,7 @@ export const CLIENT_VIEW_ALLOWED_ROLES: Record<string, UserRole[]> = {
   notice_board: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'admission_officer', 'accountant', 'exam_controller', 'librarian', 'hostel_super'],
   communication: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'accountant'],
   messaging: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'student', 'guardian'],
-  documents: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'accountant', 'librarian', 'hostel_super'],
+  documents: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'exam_controller', 'teacher', 'office_staff', 'admission_officer', 'accountant', 'librarian', 'hostel_super'],
   dashboard: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'office_staff', 'admission_officer', 'accountant', 'exam_controller', 'librarian', 'hostel_super', 'teacher', 'student', 'guardian'],
   future_modules: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'accountant', 'office_staff', 'librarian', 'hostel_super'],
   ai_question_generator: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'exam_controller', 'teacher'],

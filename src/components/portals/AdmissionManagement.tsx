@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
 import { useFinance } from '../../context/FinanceContext';
@@ -12,7 +12,11 @@ import { AdmissionAnalyticsDashboard } from './admission-management/AdmissionAna
 import { AdmissionPipelineBoard } from './admission-management/AdmissionPipelineBoard';
 import { AdmissionReviewModal } from './admission-management/AdmissionReviewModal';
 import { AdmissionDocsPreviewModals } from './admission-management/AdmissionDocsPreviewModals';
-import { hasStaffManagementAuthority } from '../../utils/deletePermissions';
+import {
+  hasStaffManagementAuthority,
+  hasFinanceWriteAuthority,
+  hasDeleteAuthority,
+} from '../../utils/deletePermissions';
 
 export const AdmissionManagement: React.FC = () => {
   const {
@@ -24,31 +28,70 @@ export const AdmissionManagement: React.FC = () => {
     currentUserRoles,
     applyQuotaUpdate,
   } = useERP();
-  const { admissions, classes, departments, students, updateAdmissionWorkflow } = useAcademic();
-  const { invoices } = useFinance();
+  const { admissions, classes, departments, students, updateAdmissionWorkflow, deleteAdmission } = useAcademic();
+  const { invoices, feeStructures } = useFinance();
 
-  const canManageAdmissions = hasStaffManagementAuthority({
+  const actorCtx = {
     currentUserDetails,
     currentUserRole,
     currentUserRoles,
     activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
-  });
+  };
+  const canManageAdmissions = hasStaffManagementAuthority(actorCtx);
+  const canManageFinance = hasFinanceWriteAuthority(actorCtx);
+  const canDeleteAdmissions = hasDeleteAuthority(actorCtx);
+
+  const resolveConfiguredAdmissionFee = (classId?: string): number => {
+    const isAdmissionHead = (fs: any) => {
+      if (!fs || fs.is_active === false) return false;
+      const ft = String(fs.fee_type || '').trim();
+      if (ft === 'Admission' || ft === 'Session') return true;
+      const lbl = String(fs.fee_name_bn || fs.fee_name_en || fs.fee_head || fs.title || '');
+      return /ভর্তি|admission|সেশন|session/i.test(lbl);
+    };
+    const matchFs =
+      (feeStructures || []).find((fs: any) => fs.class_id === classId && isAdmissionHead(fs)) ||
+      (feeStructures || []).find((fs: any) => (!fs.class_id || fs.class_id === 'all') && isAdmissionHead(fs));
+    if (matchFs && Number(matchFs.amount) > 0) return Math.round(Number(matchFs.amount));
+    const cls = classes.find((c) => c.id === classId);
+    if (cls && Number(cls.admission_fee) > 0) return Math.round(Number(cls.admission_fee));
+    return 0;
+  };
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClassFilter, setSelectedClassFilter] = useState('all');
   const [viewMode, setViewMode] = useState<'pipeline' | 'dashboard' | 'tracking'>('pipeline');
   const [selectedApp, setSelectedApp] = useState<AdmissionApplication | null>(null);
+  const [selectedSection, setSelectedSection] = useState<string>('ক');
   const [reviewNotes, setReviewNotes] = useState('');
-  const [editableAdmissionFee, setEditableAdmissionFee] = useState<number>(1500);
+  const [editableAdmissionFee, setEditableAdmissionFee] = useState<number>(0);
+  const [configuredSelectedFee, setConfiguredSelectedFee] = useState<number>(0);
   const [admissionPaymentStatus, setAdmissionPaymentStatus] = useState<'Paid' | 'Unpaid'>('Unpaid');
   const [isUpdatingWorkflow, setIsUpdatingWorkflow] = useState(false);
+  const [isDeletingApp, setIsDeletingApp] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [localDocs, setLocalDocs] = useState<{ name: string; url: string }[]>([]);
   const [generatedDocsApp, setGeneratedDocsApp] = useState<AdmissionApplication | null>(null);
   const [activeDocTab, setActiveDocTab] = useState<'form' | 'id' | 'receipt'>('form');
   const [previewAdmissionFormApp, setPreviewAdmissionFormApp] = useState<AdmissionApplication | null>(null);
 
-  const generatedStudent = generatedDocsApp ? (students || []).find(s => s.admission_no === generatedDocsApp.application_no) : null;
+  useEffect(() => {
+    setSelectedClassFilter('all');
+    setSearchQuery('');
+    setSelectedApp(null);
+    setGeneratedDocsApp(null);
+    setPreviewAdmissionFormApp(null);
+    setReviewNotes('');
+    setLocalDocs([]);
+  }, [institution?.id]);
+
+  const generatedStudent = generatedDocsApp
+    ? (students || []).find(
+        (s) =>
+          (generatedDocsApp.admitted_student_id && s.student_id === generatedDocsApp.admitted_student_id) ||
+          s.admission_no === generatedDocsApp.application_no
+      )
+    : null;
   const generatedClass = generatedDocsApp ? classes.find(c => c.id === generatedDocsApp.class_id) : null;
   const matchedInvoice = generatedDocsApp
     ? (invoices || []).find(
@@ -62,7 +105,7 @@ export const AdmissionManagement: React.FC = () => {
     name_en: generatedStudent?.name_en || generatedDocsApp.applicant_name_en || generatedDocsApp.applicant_name_bn,
     name_bn: generatedStudent?.name_bn || generatedDocsApp.applicant_name_bn,
     student_id: generatedStudent?.student_id || generatedDocsApp.application_no,
-    roll_no: generatedStudent?.roll_no || '০১',
+    roll_no: generatedStudent?.roll_no || generatedDocsApp.admitted_roll_no || '০১',
     photo_url: generatedStudent?.photo_url || generatedDocsApp.photo_url,
     class_name: generatedClass?.name_bn || generatedClass?.name || '',
     blood_group: generatedStudent?.blood_group || generatedDocsApp.blood_group,
@@ -73,17 +116,15 @@ export const AdmissionManagement: React.FC = () => {
   const rawTotalAdmFee =
     matchedInvoice?.total_amount ??
     generatedDocsApp?.official_admission_fee ??
-    generatedClass?.admission_fee ??
-    generatedDocsApp?.application_fee ??
-    1500;
-  const totalAdmFee = Number.isFinite(Number(rawTotalAdmFee)) ? Math.max(0, Number(rawTotalAdmFee)) : 1500;
+    resolveConfiguredAdmissionFee(generatedDocsApp?.class_id);
+  const totalAdmFee = Number.isFinite(Number(rawTotalAdmFee)) ? Math.max(0, Number(rawTotalAdmFee)) : 0;
   const admMainPart = Math.round(totalAdmFee * 0.65);
   const admIdDiaryPart = Math.round(totalAdmFee * 0.2);
   const admSessionPart = Math.max(0, totalAdmFee - admMainPart - admIdDiaryPart);
 
   const isGeneratedReceiptPaid = matchedInvoice
     ? matchedInvoice.status === 'Paid'
-    : generatedDocsApp?.payment_status === 'Paid';
+    : generatedDocsApp?.payment_status === 'Paid' || totalAdmFee === 0;
 
   const feeReceiptData = generatedDocsApp ? {
     invoice_no:
@@ -107,8 +148,16 @@ export const AdmissionManagement: React.FC = () => {
     ]
   } : {};
 
+  const isSelectedAppLocked = Boolean(
+    !selectedApp ||
+      !canManageAdmissions ||
+      selectedApp.workflow_status === 'Approved' ||
+      selectedApp.workflow_status === 'Rejected'
+  );
+
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
+    if (isSelectedAppLocked) return;
     setIsDragging(true);
   };
 
@@ -120,11 +169,16 @@ export const AdmissionManagement: React.FC = () => {
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
+    if (isSelectedAppLocked) return;
     const files = Array.from(e.dataTransfer.files) as File[];
     handleFiles(files);
   };
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isSelectedAppLocked) {
+      e.target.value = '';
+      return;
+    }
     if (e.target.files) {
       handleFiles(Array.from(e.target.files) as File[]);
       e.target.value = '';
@@ -132,6 +186,7 @@ export const AdmissionManagement: React.FC = () => {
   };
 
   const handleFiles = async (files: File[]) => {
+    if (isSelectedAppLocked) return;
     for (const file of files) {
       const res = await processDocumentUpload(file);
       if ('error' in res) {
@@ -143,6 +198,7 @@ export const AdmissionManagement: React.FC = () => {
   };
 
   const removeDoc = (index: number) => {
+    if (isSelectedAppLocked) return;
     setLocalDocs(prev => prev.filter((_, i) => i !== index));
   };
 
@@ -170,10 +226,23 @@ export const AdmissionManagement: React.FC = () => {
     if (!selectedApp || isUpdatingWorkflow) return;
     setIsUpdatingWorkflow(true);
     try {
+      const effectivePaymentStatus: 'Paid' | 'Unpaid' = canManageFinance
+        ? admissionPaymentStatus
+        : 'Unpaid';
+      const effectiveFee =
+        !canManageFinance && configuredSelectedFee > 0
+          ? configuredSelectedFee
+          : editableAdmissionFee;
+      const includeFinanceOptions = status === 'Approved' || canManageFinance;
       const updatedApp = await updateAdmissionWorkflow(selectedApp.id, status, reviewNotes, {
         uploaded_documents: localDocs,
-        official_admission_fee: editableAdmissionFee,
-        admission_payment_status: admissionPaymentStatus,
+        ...(includeFinanceOptions
+          ? {
+              official_admission_fee: effectiveFee,
+              admission_payment_status: effectivePaymentStatus,
+            }
+          : {}),
+        section_id: selectedSection,
       });
       if (!updatedApp) return;
       if (localDocs.length > 0) {
@@ -255,16 +324,41 @@ export const AdmissionManagement: React.FC = () => {
 
   const handleSelectApplication = (app: AdmissionApplication) => {
     const cls = classes.find((c) => c.id === app.class_id);
+    const configuredFee = resolveConfiguredAdmissionFee(app.class_id);
     const defaultFee =
-      app.official_admission_fee ??
-      cls?.admission_fee ??
-      app.application_fee ??
-      1500;
+      app.official_admission_fee !== undefined && app.official_admission_fee !== null
+        ? Number(app.official_admission_fee)
+        : configuredFee;
     setSelectedApp(app);
+    setSelectedSection((app.section || cls?.sections?.[0] || 'ক').trim() || 'ক');
     setReviewNotes(app.review_notes || '');
     setLocalDocs(app.uploaded_documents || []);
-    setEditableAdmissionFee(Number.isFinite(Number(defaultFee)) ? Math.max(0, Number(defaultFee)) : 0);
-    setAdmissionPaymentStatus(app.payment_status === 'Paid' ? 'Paid' : 'Unpaid');
+    setConfiguredSelectedFee(configuredFee);
+    setEditableAdmissionFee(Number.isFinite(defaultFee) ? Math.max(0, defaultFee) : 0);
+    setAdmissionPaymentStatus(
+      app.workflow_status === 'Approved'
+        ? app.payment_status === 'Paid'
+          ? 'Paid'
+          : 'Unpaid'
+        : canManageFinance && app.payment_status === 'Paid'
+        ? 'Paid'
+        : 'Unpaid'
+    );
+  };
+
+  const handleDeleteSelectedApplication = async (appId: string) => {
+    if (!canDeleteAdmissions || isDeletingApp) return;
+    setIsDeletingApp(true);
+    try {
+      const deleted = await deleteAdmission(appId);
+      if (deleted) {
+        setSelectedApp(null);
+        setReviewNotes('');
+        setLocalDocs([]);
+      }
+    } finally {
+      setIsDeletingApp(false);
+    }
   };
 
   return (
@@ -367,6 +461,8 @@ export const AdmissionManagement: React.FC = () => {
         selectedApp={selectedApp}
         onClose={() => setSelectedApp(null)}
         classes={classes}
+        selectedSection={selectedSection}
+        setSelectedSection={setSelectedSection}
         isDragging={isDragging}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -376,13 +472,18 @@ export const AdmissionManagement: React.FC = () => {
         onRemoveDoc={removeDoc}
         editableAdmissionFee={editableAdmissionFee}
         setEditableAdmissionFee={setEditableAdmissionFee}
+        configuredAdmissionFee={configuredSelectedFee}
         admissionPaymentStatus={admissionPaymentStatus}
         setAdmissionPaymentStatus={setAdmissionPaymentStatus}
         reviewNotes={reviewNotes}
         setReviewNotes={setReviewNotes}
         isUpdatingWorkflow={isUpdatingWorkflow}
+        isDeleting={isDeletingApp}
         canManageAdmissions={canManageAdmissions}
+        canManageFinance={canManageFinance}
+        canDeleteAdmission={canDeleteAdmissions}
         onUpdateStatus={handleUpdateStatus}
+        onDeleteApplication={handleDeleteSelectedApplication}
         onPreviewForm={setPreviewAdmissionFormApp}
         onViewGeneratedDocs={(app) => {
           setSelectedApp(null);

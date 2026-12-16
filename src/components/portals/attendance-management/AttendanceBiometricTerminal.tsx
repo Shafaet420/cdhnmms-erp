@@ -312,7 +312,7 @@ export const AttendanceBiometricTerminal: React.FC<AttendanceBiometricTerminalPr
                     <span>
                       পাঞ্চ করার সাথে সাথে{' '}
                       <strong>{selectedPunchType === 'student' ? 'শিক্ষার্থী ও অভিভাবক' : 'শিক্ষক'}</strong> পোর্টালে
-                      সরাসরি নোটিফিকেশন যাবে এবং এসএমএস ট্রিগার হবে।
+                      ও ডিভাইসে সরাসরি নোটিফিকেশন যাবে (স্বয়ংক্রিয় এসএমএস বন্ধ)।
                     </span>
                   </div>
                 </div>

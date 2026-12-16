@@ -111,7 +111,6 @@ export function verifySnapshotPackage(
       [
         secretKey,
         DEFAULT_INSTITUTION_HMAC_SALT,
-        payload?.securitySettings?.hmac_secret_salt,
       ].filter((k): k is string => typeof k === 'string' && k.trim().length >= 8)
     )
   );

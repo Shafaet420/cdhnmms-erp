@@ -5,7 +5,7 @@ import { UserRole } from '../../types';
 
 interface AccessDeniedShieldProps {
   attemptedView: string;
-  userRole: UserRole;
+  userRole: UserRole | 'guest';
   userRoles?: UserRole[];
 }
 
@@ -26,13 +26,15 @@ export const AccessDeniedShield: React.FC<AccessDeniedShieldProps> = ({
   }, [attemptedView, userRole, currentUserDetails?.id, addAuditLog]);
 
   const getSafeReturnView = () => {
+    if (userRole === 'guest') return 'public_home';
     if (userRole === 'student' || userRole === 'guardian') return 'student_portal';
     if (userRole === 'teacher') return 'teacher_portal';
     return 'dashboard';
   };
 
-  const getRoleDisplayName = (r: UserRole) => {
+  const getRoleDisplayName = (r: UserRole | 'guest') => {
     switch (r) {
+      case 'guest': return 'অতিথি';
       case 'student': return 'শিক্ষার্থী';
       case 'guardian': return 'অভিভাবক';
       case 'teacher': return 'শিক্ষক';

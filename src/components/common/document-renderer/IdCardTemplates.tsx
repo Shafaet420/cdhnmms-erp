@@ -2,6 +2,7 @@ import React from 'react';
 import { User, QrCode } from 'lucide-react';
 import { IdCardTemplateId } from '../../../types';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { toBengaliDigits } from '../../../services/documentEngine';
 import { ModestGenderAvatarSvg } from '../EmployeeAvatar';
 import { DocumentTemplateSharedProps, ISLAMIC_PATTERN_BG } from './documentRendererHelpers';
 import {
@@ -566,7 +567,9 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
                 <h3 className="text-[11px] font-bold leading-tight line-clamp-2">
                   {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
                 </h3>
-                <p className="text-[8px] text-sky-100 truncate">সেশন {institution?.current_session || '২০২৬'}</p>
+                <p className="text-[8px] text-sky-100 truncate">
+                  সেশন {institution?.current_session || toBengaliDigits(new Date().getFullYear())}
+                </p>
               </div>
             </div>
             <div

@@ -130,8 +130,13 @@ export function computeClassBreakdown(
 
     const clsStudentIds = new Set(clsStudents.flatMap((s) => [s.id, s.student_id].filter(Boolean)));
     const clsAttRecords = todayAttendance.filter((r) => clsStudentIds.has(r.person_id) || r.class_id === cls.id);
-    const clsPresent = clsAttRecords.filter((r) => r.status === 'present' || r.status === 'late').length;
-    const clsAbsent = clsAttRecords.filter((r) => r.status === 'absent').length;
+    const clsPresent = clsAttRecords.filter((r) => {
+      const st = String(r.status || '').toLowerCase();
+      return st === 'present' || st === 'late';
+    }).length;
+    const clsAbsent = clsAttRecords.filter(
+      (r) => String(r.status || '').toLowerCase() === 'absent'
+    ).length;
     const attRate =
       clsAttRecords.length > 0 && count > 0
         ? Math.min(100, Math.round((clsPresent / Math.max(count, clsAttRecords.length)) * 100))
@@ -173,5 +178,10 @@ export function computePendingDueTotal(invoices: FeeInvoice[]): {
 }
 
 export function getPendingAdmissions(admissions: AdmissionApplication[]): AdmissionApplication[] {
-  return admissions.filter((a) => a.workflow_status === 'Submitted' || a.workflow_status === 'Verified');
+  return admissions.filter(
+    (a) =>
+      a.workflow_status === 'Submitted' ||
+      a.workflow_status === 'Under Review' ||
+      a.workflow_status === 'Verified'
+  );
 }

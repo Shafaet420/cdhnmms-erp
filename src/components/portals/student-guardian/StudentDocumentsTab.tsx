@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
 import { printElement } from '../../../utils/printUtils';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 
 interface StudentDocumentsTabProps {
   student: any;
@@ -25,7 +26,7 @@ interface StudentDocumentsTabProps {
   hasPublishedMarksheet?: boolean;
   totalDueAmount: number;
   studentDocuments: any[];
-  issueDocument: (payload: any) => void;
+  issueDocument: (payload: any) => Promise<{ success: boolean; document?: any; error?: string }> | any;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
   setActiveTab: (tab: any) => void;
 }
@@ -47,8 +48,19 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
 }) => {
   const [selectedDocToView, setSelectedDocToView] = useState<any>(null);
   const [isRequestingDoc, setIsRequestingDoc] = useState(false);
+  const [isSubmittingDoc, setIsSubmittingDoc] = useState(false);
   const [docReqType, setDocReqType] = useState('Testimonial');
   const [docReason, setDocReason] = useState('');
+
+  const statusLower = String(student?.status || 'active').toLowerCase();
+  const isStudentActive = statusLower === 'active' || !student?.status;
+  const studentStatusShort = isStudentActive
+    ? 'সক্রিয় শিক্ষার্থী'
+    : statusLower === 'transferred'
+    ? 'ছাড়পত্রপ্রাপ্ত'
+    : statusLower === 'graduated'
+    ? 'উত্তীর্ণ / প্রাক্তন'
+    : 'নিষ্ক্রিয়';
 
   return (
     <div className="space-y-6 animate-in slide-in-from-bottom-2">
@@ -69,21 +81,39 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
               <div className="p-3.5 bg-slate-50 dark:bg-slate-700/40 rounded-xl border border-slate-200 dark:border-slate-600 flex flex-col justify-between gap-3">
                 <div className="flex items-start justify-between">
                   <div className="flex items-center gap-2.5">
-                    <div className="p-2 bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 rounded-lg">
+                    <div
+                      className={`p-2 rounded-lg ${
+                        isStudentActive
+                          ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
                       <CreditCard size={18} />
                     </div>
                     <div>
                       <p className="text-xs font-bold text-slate-900 dark:text-white">শিক্ষার্থী আইডি কার্ড</p>
-                      <span className="text-[10px] text-emerald-600 font-semibold flex items-center gap-1">
-                        <CheckCircle2 size={11} /> সক্রিয় শিক্ষার্থী
+                      <span
+                        className={`text-[10px] font-semibold flex items-center gap-1 ${
+                          isStudentActive ? 'text-emerald-600' : 'text-amber-600'
+                        }`}
+                      >
+                        <CheckCircle2 size={11} /> {studentStatusShort}
                       </span>
                     </div>
                   </div>
-                  <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded text-[9px] font-bold">অনুমোদিত</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                      isStudentActive
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-amber-100 text-amber-700'
+                    }`}
+                  >
+                    {isStudentActive ? 'অনুমোদিত' : 'সীমিত'}
+                  </span>
                 </div>
                 <button
                   onClick={() => setActiveTab('id_card')}
-                  className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                  className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <Printer size={13} />
                   আইডি কার্ড দেখুন
@@ -110,7 +140,11 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
                           isAdmitCardPermitted ? 'text-emerald-600' : 'text-rose-600'
                         }`}
                       >
-                        {isAdmitCardPermitted ? 'ফি ক্লিয়ারড' : `বকেয়া ৳${totalDueAmount}`}
+                        {isAdmitCardPermitted
+                          ? 'ফি ক্লিয়ারড'
+                          : totalDueAmount > 0
+                          ? `বকেয়া ৳${totalDueAmount}`
+                          : studentStatusShort}
                       </span>
                     </div>
                   </div>
@@ -123,8 +157,10 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
                   </span>
                 </div>
                 <button
-                  onClick={() => setActiveTab(isAdmitCardPermitted ? 'admit_card' : 'fees')}
-                  className={`w-full py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-xs ${
+                  onClick={() =>
+                    setActiveTab(isAdmitCardPermitted || totalDueAmount <= 0 ? 'admit_card' : 'fees')
+                  }
+                  className={`w-full py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                     isAdmitCardPermitted
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                       : 'bg-rose-600 hover:bg-rose-700 text-white'
@@ -135,10 +171,15 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
                       <Printer size={13} />
                       প্রবেশপত্র ডাউনলোড
                     </>
-                  ) : (
+                  ) : totalDueAmount > 0 ? (
                     <>
                       <CircleDollarSign size={13} />
                       ফি পরিশোধ করুন
+                    </>
+                  ) : (
+                    <>
+                      <Lock size={13} />
+                      বিস্তারিত দেখুন
                     </>
                   )}
                 </button>
@@ -229,7 +270,9 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
               <div className="flex gap-3">
                 <button
                   type="button"
-                  onClick={() => {
+                  disabled={isSubmittingDoc}
+                  onClick={async () => {
+                    if (isSubmittingDoc) return;
                     const cleanReason = docReason.trim();
                     if (cleanReason.length < 3) {
                       showToast('অনুগ্রহ করে আবেদনের কারণ সংক্ষেপে লিখুন (কমপক্ষে ৩ অক্ষর)।', 'warning');
@@ -242,37 +285,44 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
                       showToast(`আপনার ${docReqType}-এর একটি আবেদন ইতিমধ্যেই অনুমোদনের অপেক্ষায় রয়েছে।`, 'warning');
                       return;
                     }
-                    issueDocument({
-                      institution_id: student?.institution_id || 'inst-001',
-                      document_type: docReqType as any,
-                      recipient_id: student?.student_id || student?.id,
-                      recipient_name: student?.name_bn || 'শিক্ষার্থী',
-                      class_or_designation: className,
-                      issue_date: new Date().toISOString().split('T')[0],
-                      status: 'Pending',
-                      meta_payload: {
-                        student_name: student?.name_bn,
-                        student_id: student?.student_id,
-                        roll_no: student?.roll_no,
-                        class_name: className,
-                        father_name: fatherName,
-                        mother_name: motherName,
-                        guardian_mobile: guardianMobile,
-                        address: presentAddress,
-                        dob: student?.dob,
-                        blood_group: student?.blood_group,
-                        photo_url: student?.photo_url,
-                        reason: cleanReason,
-                      },
-                      digital_signature_present: false,
-                    });
-                    showToast(`আপনার ${docReqType}-এর আবেদন সফলভাবে জমা দেওয়া হয়েছে (অনুমোদনের অপেক্ষায়)।`, 'success');
-                    setIsRequestingDoc(false);
-                    setDocReason('');
+                    setIsSubmittingDoc(true);
+                    try {
+                      const res = await issueDocument({
+                        institution_id: student?.institution_id || 'inst-001',
+                        document_type: docReqType as any,
+                        recipient_id: student?.student_id || student?.id,
+                        recipient_name: student?.name_bn || 'শিক্ষার্থী',
+                        class_or_designation: className,
+                        issue_date: getLocalIsoDate(),
+                        status: 'Pending',
+                        meta_payload: {
+                          student_name: student?.name_bn,
+                          student_id: student?.student_id,
+                          roll_no: student?.roll_no,
+                          class_name: className,
+                          father_name: fatherName,
+                          mother_name: motherName,
+                          guardian_mobile: guardianMobile,
+                          address: presentAddress,
+                          dob: student?.dob,
+                          blood_group: student?.blood_group,
+                          photo_url: student?.photo_url,
+                          reason: cleanReason,
+                        },
+                        digital_signature_present: false,
+                      });
+                      if (!res || res.success !== false) {
+                        showToast(`আপনার ${docReqType}-এর আবেদন সফলভাবে জমা দেওয়া হয়েছে (অনুমোদনের অপেক্ষায়)।`, 'success');
+                        setIsRequestingDoc(false);
+                        setDocReason('');
+                      }
+                    } finally {
+                      setIsSubmittingDoc(false);
+                    }
                   }}
-                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 transition-colors cursor-pointer"
+                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  আবেদন সাবমিট করুন
+                  {isSubmittingDoc ? 'জমা হচ্ছে...' : 'আবেদন সাবমিট করুন'}
                 </button>
                 <button
                   onClick={() => setIsRequestingDoc(false)}
@@ -319,7 +369,13 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
                   <div className="text-xs text-slate-600 dark:text-slate-400 mb-4">
                     <p>
                       <strong>{doc.status === 'Pending' ? 'আবেদনের তারিখ:' : 'ইস্যুর তারিখ:'}</strong>{' '}
-                      {new Date(doc.issue_date).toLocaleDateString('en-GB')}
+                      {(() => {
+                        if (!doc.issue_date) return 'নির্ধারিত নয়';
+                        const parsed = new Date(doc.issue_date);
+                        return Number.isNaN(parsed.getTime())
+                          ? String(doc.issue_date)
+                          : parsed.toLocaleDateString('en-GB');
+                      })()}
                     </p>
                   </div>
                   {doc.status === 'Pending' ? (
@@ -389,6 +445,8 @@ export const StudentDocumentsTab: React.FC<StudentDocumentsTabProps> = ({
                 photo_url: selectedDocToView.meta_payload?.photo_url || student.photo_url,
                 issue_date: selectedDocToView.issue_date,
                 serial_no: selectedDocToView.serial_no,
+                qr_token: selectedDocToView.qr_token,
+                signed_token: selectedDocToView.meta_payload?.signed_token || selectedDocToView.qr_token,
               }}
             />
           </div>

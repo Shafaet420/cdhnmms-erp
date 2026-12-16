@@ -1,12 +1,14 @@
 import React from 'react';
-import { Institution, Staff, Teacher } from '../../../types';
+import { Institution, IssuedDocument, Staff, Teacher } from '../../../types';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
 import { printElement } from '../../../utils/printUtils';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 import { Award, QrCode, Printer, X } from 'lucide-react';
 
 interface TeacherDocumentsModalsProps {
   institution: Institution;
   selectedTeacherForCert: Teacher | null;
+  selectedTeacherCertDoc?: IssuedDocument | null;
   selectedTeacherForIdCard: Teacher | null;
   selectedStaffForIdCard?: Staff | null;
   onCloseCert: () => void;
@@ -17,6 +19,7 @@ interface TeacherDocumentsModalsProps {
 export const TeacherDocumentsModals: React.FC<TeacherDocumentsModalsProps> = ({
   institution,
   selectedTeacherForCert,
+  selectedTeacherCertDoc,
   selectedTeacherForIdCard,
   selectedStaffForIdCard,
   onCloseCert,
@@ -66,8 +69,12 @@ export const TeacherDocumentsModals: React.FC<TeacherDocumentsModalsProps> = ({
                   recipient_name: selectedTeacherForCert.name_bn,
                   recipient_id: selectedTeacherForCert.teacher_id,
                   class_or_designation: selectedTeacherForCert.designation,
-                  serial_no: `${institution.code || 'INST'}-EXP-${institution.current_session || new Date().getFullYear()}-${selectedTeacherForCert.teacher_id}`,
-                  issue_date: new Date().toISOString().split('T')[0],
+                  serial_no:
+                    selectedTeacherCertDoc?.serial_no ||
+                    `${institution.code || 'INST'}-EXP-${institution.current_session || getLocalIsoDate().slice(0, 4)}-${selectedTeacherForCert.teacher_id}`,
+                  issue_date: selectedTeacherCertDoc?.issue_date || getLocalIsoDate(),
+                  qr_token: selectedTeacherCertDoc?.qr_token,
+                  signed_token: selectedTeacherCertDoc?.meta_payload?.signed_token || selectedTeacherCertDoc?.qr_token,
                   meta_payload: {
                     department: selectedTeacherForCert.department,
                     joining_date: selectedTeacherForCert.joining_date,

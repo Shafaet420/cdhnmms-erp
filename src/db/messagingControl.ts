@@ -6,7 +6,8 @@ import {
   encryptSecretAtRest,
   isStrongEncryptionKeyConfigured,
 } from '../server/secretCipher.ts';
-import { findInstitutionByIdExact, updateInstitutionDb } from './institutions.ts';
+import { findInstitutionByIdExact } from './institutions.ts';
+import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
 import type {
   GlobalMessagingConfigPublic,
   InstitutionMessagingQuota,
@@ -299,8 +300,17 @@ export async function ensureMessagingControlHydrated(): Promise<void> {
   if (hydratedFromDb) return;
   hydratedFromDb = true;
   try {
-    const inst = await findInstitutionByIdExact('inst-001');
-    const synced = inst?._global_messaging_control_sync;
+    let synced = await readSqlKvJson<any>('global:messaging_control');
+    let migratedFromLegacyInst = false;
+    if (!synced || typeof synced !== 'object') {
+      // One-time backward-compatible read from legacy inst-001 sync field
+      const inst = await findInstitutionByIdExact('inst-001');
+      const legacy = inst?._global_messaging_control_sync;
+      if (legacy && typeof legacy === 'object') {
+        synced = legacy;
+        migratedFromLegacyInst = true;
+      }
+    }
     if (!synced || typeof synced !== 'object') return;
     if (
       synced.updated_at &&
@@ -335,7 +345,15 @@ export async function ensureMessagingControlHydrated(): Promise<void> {
       }
       store.updated_at = String(synced.updated_at);
       store.updated_by = String(synced.updated_by || store.updated_by);
-      await atomicWriteJsonFile(DB_FILE_PATH, buildEncryptedDiskPayload());
+      const encrypted = buildEncryptedDiskPayload();
+      await atomicWriteJsonFile(DB_FILE_PATH, encrypted);
+      if (migratedFromLegacyInst) {
+        await writeSqlKvJson('global:messaging_control', {
+          ...encrypted,
+          ledger: encrypted.ledger.slice(0, 500),
+          sms_logs: (encrypted.sms_logs || []).slice(0, 500),
+        });
+      }
     }
   } catch {
     // Ignore DB sync fallback error when SQL is offline
@@ -347,17 +365,11 @@ void ensureMessagingControlHydrated();
 async function persistStore(): Promise<void> {
   const diskPayload = buildEncryptedDiskPayload();
   await atomicWriteJsonFile(DB_FILE_PATH, diskPayload);
-  try {
-    await updateInstitutionDb('inst-001', {
-      _global_messaging_control_sync: {
-        ...diskPayload,
-        ledger: diskPayload.ledger.slice(0, 500),
-        sms_logs: (diskPayload.sms_logs || []).slice(0, 500),
-      },
-    });
-  } catch {
-    // SQL dual-sync is best-effort when DB is not configured
-  }
+  await writeSqlKvJson('global:messaging_control', {
+    ...diskPayload,
+    ledger: diskPayload.ledger.slice(0, 500),
+    sms_logs: (diskPayload.sms_logs || []).slice(0, 500),
+  });
 }
 
 export async function recordSmsDispatchLog(entry: Omit<SMSQueueItem, 'id'> & { id?: string }): Promise<SMSQueueItem> {

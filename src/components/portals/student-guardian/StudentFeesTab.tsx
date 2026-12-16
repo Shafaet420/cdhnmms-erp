@@ -41,7 +41,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
                     Math.max(
                       0,
                       Number(inv.total_amount || 0) -
-                        Number(inv.waiver_discount || 0) -
+                        Number(inv.waiver_discount ?? inv.discount_amount ?? 0) -
                         Number(inv.paid_amount || 0)
                     )
                 ) || 0

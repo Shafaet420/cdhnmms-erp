@@ -20,6 +20,8 @@ import { getInvoices } from '../../db/finance.ts';
 import { resolveInstitutionStringId } from '../../db/tenant.ts';
 import {
   resolveAuthorizedTenantId,
+  resolveCallerStudentIds,
+  resolveEffectiveLearnerRole,
   matchesGuardianMobileIdentity,
 } from '../serverHelpers.ts';
 import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
@@ -36,12 +38,14 @@ function formatStudentRow(s: any, tenantId: string) {
   const fullNameBn = s.fullNameBn || meta.name_bn || s.name_bn || '';
   const fullNameEn = s.fullNameEn || meta.name_en || s.name_en || fullNameBn || '';
   const studentId = s.studentId || meta.student_id || s.student_id || `STD-${s.id}`;
+  const defaultFemaleAvatar =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='60' fill='%23ecfdf5'/%3E%3Ccircle cx='60' cy='46' r='20' fill='%23059669'/%3E%3Cpath d='M28 104c4-20 18-30 32-30s28 10 32 30' fill='%23059669'/%3E%3C/svg%3E";
+  const defaultMaleAvatar =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='60' fill='%23eff6ff'/%3E%3Ccircle cx='60' cy='46' r='20' fill='%230284c7'/%3E%3Cpath d='M28 104c4-20 18-30 32-30s28 10 32 30' fill='%230284c7'/%3E%3C/svg%3E";
   const photoUrl =
     meta.photo_url ||
     s.photoUrl ||
-    (meta.gender === 'Female'
-      ? 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80'
-      : 'https://images.unsplash.com/photo-1543332164-6e82f355badc?w=200&auto=format&fit=crop&q=80');
+    (meta.gender === 'Female' ? defaultFemaleAvatar : defaultMaleAvatar);
   const resolvedInstId =
     meta.institution_id ||
     (s.institutionId ? resolveInstitutionStringId(s.institutionId) : tenantId);
@@ -190,15 +194,22 @@ export function registerStudentsRoutes(app: Express) {
         isStaffManager ||
           callerRoles.some((r) => r !== 'student' && r !== 'guardian')
       );
-      if (!isNonLearnerStaff && callerRoles.some((r) => r === 'student' || r === 'guardian') && callerUid) {
+      if (!isNonLearnerStaff && callerRoles.some((r) => r === 'student' || r === 'guardian')) {
+        if (!callerUid) {
+          return res.json({ success: true, data: [] });
+        }
+        const effectiveRole = resolveEffectiveLearnerRole(req.user);
+        const isStudentOnly = effectiveRole === 'student';
+        const callerAllowedIds = await resolveCallerStudentIds(tenantId, callerUid, effectiveRole);
         const ownStudents = studentsList.filter((st: any) => {
+          const ownKeys = [st.id, st.student_id].filter(Boolean).map(String);
+          if (isStudentOnly) {
+            return ownKeys.some((k) => callerAllowedIds.has(k));
+          }
           const gMob = String(st.guardian_mobile || st.mobile || '');
+          const guardianKeys = [...ownKeys, st.guardian_id].filter(Boolean).map(String);
           return (
-            st.student_id === callerUid ||
-            st.id === callerUid ||
-            st.guardian_id === callerUid ||
-            st.mobile === callerUid ||
-            st.guardian_mobile === callerUid ||
+            guardianKeys.some((k) => callerAllowedIds.has(k)) ||
             matchesGuardianMobileIdentity(callerUid, gMob)
           );
         });

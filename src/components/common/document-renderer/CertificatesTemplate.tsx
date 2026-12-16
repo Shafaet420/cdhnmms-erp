@@ -1,4 +1,6 @@
 import React from 'react';
+import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 import { DocumentTemplateSharedProps } from './documentRendererHelpers';
 
 export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
@@ -9,6 +11,11 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
   qrDataUrl,
   resolvedControllerSig,
 }) => {
+  const safeLogoUrl = institution.logo_url && isSafeClientUrl(institution.logo_url, true) ? institution.logo_url : '';
+  const safeSealUrl = institution.seal_url && isSafeClientUrl(institution.seal_url, true) ? institution.seal_url : '';
+  const safeControllerSig = resolvedControllerSig && isSafeClientUrl(resolvedControllerSig, true) ? resolvedControllerSig : '';
+  const rawPrincipalSig = data.user_signature || institution.signature_url || '';
+  const safePrincipalSig = rawPrincipalSig && isSafeClientUrl(rawPrincipalSig, true) ? rawPrincipalSig : '';
   const titleText =
     documentType === 'Transfer Certificate'
       ? 'ছাড়পত্র (Transfer Certificate)'
@@ -28,10 +35,10 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
     <div className="erp-a4-single-page relative border-[14px] border-double border-emerald-800 p-2 bg-white w-[760px] min-w-[760px] mx-auto">
       <div className="border-[2px] border-emerald-400 p-7 min-h-[600px] relative flex flex-col">
         {/* Background Watermark */}
-        {institution.logo_url && (
+        {safeLogoUrl && (
           <div className="absolute inset-0 flex items-center justify-center opacity-[0.04] pointer-events-none">
             <img
-              src={institution.logo_url}
+              src={safeLogoUrl}
               alt="Watermark"
               className="w-96 h-96 object-contain grayscale"
               onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -59,9 +66,9 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
               )}
             </div>
             <div className="flex-1 flex justify-center">
-              {institution.logo_url && (
+              {safeLogoUrl && (
                 <img
-                  src={institution.logo_url}
+                  src={safeLogoUrl}
                   alt="Logo"
                   className="w-20 h-20 object-contain drop-shadow-md"
                   onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -92,7 +99,7 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
         <div className="text-base leading-[2.2] text-slate-800 space-y-4 py-8 relative z-10 flex-1">
           <div className="flex justify-between text-xs font-mono text-slate-700 font-bold mb-6">
             <span>স্মারক নং: {data.serial_no || `${institution.code || 'CDH'}-CERT-${new Date().getFullYear()}-0042`}</span>
-            <span>তারিখ: {data.issue_date || new Date().toISOString().split('T')[0]}</span>
+            <span>তারিখ: {data.issue_date || getLocalIsoDate()}</span>
           </div>
 
           {documentType === 'Experience Certificate' ? (
@@ -100,7 +107,7 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
               এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, <strong className="text-emerald-950 text-xl font-bold border-b border-emerald-800 border-dashed pb-0.5">{data.name_bn || data.recipient_name || 'শিক্ষক / কর্মকর্তা'}</strong>,
               পিতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-1">{data.father_name || data.meta_payload?.father_name || data.meta_payload?.father || 'তথ্য নেই'}</strong>,
               মাতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-1">{data.mother_name || data.meta_payload?.mother_name || 'তথ্য নেই'}</strong>।
-              তিনি অত্র প্রতিষ্ঠানে <strong>{data.joining_date || data.meta_payload?.joining_date || '০১-০১-২০২০'}</strong> তারিখ হতে{' '}
+              তিনি অত্র প্রতিষ্ঠানে <strong>{data.joining_date || data.meta_payload?.joining_date || 'নির্ধারিত নয়'}</strong> তারিখ হতে{' '}
               <strong>{data.department || data.meta_payload?.department || 'সাধারণ'}</strong> বিভাগে <strong>{data.designation || data.class_or_designation || 'সিনিয়র শিক্ষক'}</strong> পদে অত্যন্ত নিষ্ঠা, সততা ও সফলতার সহিত দায়িত্ব পালন করে আসছেন। কর্মজীবনে তিনি একজন দায়িত্বশীল ও সৎ ব্যক্তি।
               <br /><br />
               আমি তাঁর ভবিষ্যৎ জীবনের সার্বিক উন্নতি ও মঙ্গল কামনা করি।
@@ -137,8 +144,8 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
                 এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, <strong className="text-emerald-950 text-xl font-bold border-b border-emerald-800 border-dashed pb-0.5 px-2">{data.recipient_name || data.name_bn || 'শিক্ষার্থী'}</strong>,
                 পিতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.father_name || data.meta_payload?.father_name || data.meta_payload?.father || 'তথ্য নেই'}</strong>,
                 মাতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.mother_name || data.meta_payload?.mother_name || 'তথ্য নেই'}</strong>,
-                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || data.meta_payload?.class_name || data.class_or_designation || (isMadrasa ? 'নূরানী ১ম শ্রেণি' : '১ম শ্রেণি')}</strong> এর নিয়মিত শিক্ষার্থী ছিল।
-                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || data.meta_payload?.roll_no || '০১'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'CDH'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
+                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || data.meta_payload?.class_name || data.class_or_designation || 'প্রযোজ্য শ্রেণি'}</strong> এর নিয়মিত শিক্ষার্থী ছিল।
+                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || data.meta_payload?.roll_no || '—'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'CDH'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
               </p>
               <p className="text-justify text-lg mt-4 indent-12">
                 অভিভাবকের আবেদনের প্রেক্ষিতে{(data.leaving_reason || data.meta_payload?.leaving_reason || data.meta_payload?.reason) ? <> (কারণ: <strong>{data.leaving_reason || data.meta_payload?.leaving_reason || data.meta_payload?.reason}</strong>)</> : ''} তাহাকে অত্র {isMadrasa ? 'মাদ্রাসা' : 'প্রতিষ্ঠান'} হইতে <strong>স্থানান্তর প্রত্যয়নপত্র (Transfer Certificate)</strong> প্রদান করা হইল। অত্র প্রতিষ্ঠানের যাবতীয় পাওনাদি পরিশোধিত রহিয়াছে।
@@ -153,8 +160,8 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
                 এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, <strong className="text-emerald-950 text-xl font-bold border-b border-emerald-800 border-dashed pb-0.5 px-2">{data.recipient_name || data.name_bn || 'শিক্ষার্থী'}</strong>,
                 পিতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.father_name || data.meta_payload?.father_name || data.meta_payload?.father || 'তথ্য নেই'}</strong>,
                 মাতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.mother_name || data.meta_payload?.mother_name || 'তথ্য নেই'}</strong>,
-                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে আমার সুপরিচিত এবং অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || (isMadrasa ? 'নূরানী ১ম শ্রেণি' : '১ম শ্রেণি')}</strong> এর নিয়মিত শিক্ষার্থী।
-                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || '০১'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'CDH'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
+                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে আমার সুপরিচিত এবং অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || 'প্রযোজ্য শ্রেণি'}</strong> এর নিয়মিত শিক্ষার্থী।
+                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || '—'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'CDH'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
               </p>
               <p className="text-justify text-lg mt-4 indent-12">
                 অত্র প্রতিষ্ঠানে অধ্যয়নকালে তাহার নৈতিক চরিত্র, শৃঙ্খলা ও লেখাপড়ার মান অত্যন্ত <strong>{data.conduct_character || data.meta_payload?.conduct_character || 'উত্তম ও প্রশংসনীয়'}</strong> ছিল। সে কোনো প্রকার রাষ্ট্রবিরোধী বা সমাজবিরোধী কার্যকলাপে জড়িত নয়।
@@ -169,8 +176,8 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
                 এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, <strong className="text-emerald-950 text-xl font-bold border-b border-emerald-800 border-dashed pb-0.5 px-2">{data.recipient_name || data.name_bn || 'শিক্ষার্থী'}</strong>,
                 পিতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.father_name || data.meta_payload?.father_name || data.meta_payload?.father || 'তথ্য নেই'}</strong>,
                 মাতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.mother_name || data.meta_payload?.mother_name || 'তথ্য নেই'}</strong>,
-                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || '১ম শ্রেণি'}</strong> এর একজন নিয়মিত শিক্ষার্থী।
-                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || '০১'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'INST'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
+                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || 'প্রযোজ্য শ্রেণি'}</strong> এর একজন নিয়মিত শিক্ষার্থী।
+                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || '—'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'INST'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
               </p>
               <p className="text-justify text-lg mt-4 indent-12">
                 {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} রেকর্ড অনুযায়ী সে নিয়মিত ক্লাসে উপস্থিত থাকে এবং তাহার আচরণ সন্তোষজনক।
@@ -201,8 +208,8 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
                 এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, <strong className="text-emerald-950 text-xl font-bold border-b border-emerald-800 border-dashed pb-0.5 px-2">{data.recipient_name || data.name_bn || 'শিক্ষার্থী'}</strong>,
                 পিতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.father_name || data.meta_payload?.father_name || data.meta_payload?.father || 'তথ্য নেই'}</strong>,
                 মাতা: <strong className="border-b border-slate-400 border-dashed pb-0.5 px-2">{data.mother_name || data.meta_payload?.mother_name || 'তথ্য নেই'}</strong>,
-                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || '১ম শ্রেণি'}</strong> এর নিয়মিত শিক্ষার্থী ছিল।
-                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || '০১'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'INST'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
+                ঠিকানা: {data.present_address || data.address || data.meta_payload?.present_address || data.meta_payload?.address || institution.address_bn || institution.address || 'বাংলাদেশ'}। সে অত্র {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.class_name || 'প্রযোজ্য শ্রেণি'}</strong> এর নিয়মিত শিক্ষার্থী ছিল।
+                তাহার রোল নম্বর <strong className="border-b border-emerald-600 border-dashed pb-0.5 px-2">{data.roll_no || '—'}</strong> ও আইডি নং <strong>{data.recipient_id || data.student_id || `${institution.code || 'INST'}-STD-${institution.current_session || new Date().getFullYear()}-001`}</strong>।
               </p>
               <p className="text-justify text-lg mt-4 indent-12">
                 অত্র প্রতিষ্ঠানে অধ্যয়নকালে তাহার নৈতিক চরিত্র, শৃঙ্খলা ও লেখাপড়ার মান অত্যন্ত <strong>{data.conduct_character || data.meta_payload?.conduct_character || 'উত্তম ও প্রশংসনীয়'}</strong> ছিল। {isMadrasa ? 'মাদ্রাসার' : 'প্রতিষ্ঠানের'} নিয়মভঙ্গের কোনো অভিযোগ তাহার বিরুদ্ধে নেই এবং অত্র প্রতিষ্ঠানের যাবতীয় পাওনাদি পরিশোধিত রহিয়াছে।
@@ -218,17 +225,17 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
         <div className="pt-16 pb-4 flex items-end justify-between relative z-10">
           <div className="text-center">
             <div className="w-40 h-10 border-b-2 border-slate-400 border-dashed flex items-end justify-center pb-1">
-              {resolvedControllerSig && (
-                <img src={resolvedControllerSig} className="h-8 object-contain" alt="controller sig" />
+              {safeControllerSig && (
+                <img src={safeControllerSig} className="h-8 object-contain" alt="controller sig" />
               )}
             </div>
             <p className="mt-2 font-bold text-sm text-slate-800">প্রস্তুতকারীর স্বাক্ষর</p>
           </div>
 
           <div className="flex flex-col items-center">
-            {institution.seal_url ? (
+            {safeSealUrl ? (
               <div className="w-20 h-20 flex items-center justify-center">
-                <img src={institution.seal_url} alt="Official Seal" className="w-full h-full object-contain opacity-90" />
+                <img src={safeSealUrl} alt="Official Seal" className="w-full h-full object-contain opacity-90" />
               </div>
             ) : (
               <div className="w-20 h-20 rounded-full border-4 border-emerald-100 flex items-center justify-center opacity-70">
@@ -241,8 +248,8 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
 
           <div className="text-center">
             <div className="w-48 h-10 border-b-2 border-emerald-800 flex items-end justify-center pb-1">
-              {(data.user_signature || institution.signature_url) ? (
-                <img src={data.user_signature || institution.signature_url} className="h-8 object-contain" alt="sig" />
+              {safePrincipalSig ? (
+                <img src={safePrincipalSig} className="h-8 object-contain" alt="sig" />
               ) : (
                 <span className="font-serif italic text-emerald-950 font-bold text-sm">{isMadrasa ? 'Al-Muhtamim' : 'Principal'}</span>
               )}

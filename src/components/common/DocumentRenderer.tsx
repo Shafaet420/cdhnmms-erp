@@ -288,7 +288,7 @@ export const DocumentRenderer: React.FC<DocumentRendererProps> = ({
               : undefined
           }
         >
-          <div ref={printAreaRef} className="print-area">
+          <div ref={printAreaRef} className="print-area" data-qr-loading={qrDataUrl ? 'false' : 'true'}>
             {renderTemplate()}
           </div>
         </div>

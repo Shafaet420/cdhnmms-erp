@@ -107,6 +107,7 @@ export interface ERPContextType {
     item_data: any;
     institution_id?: string;
     reason?: string;
+    silent?: boolean;
   }) => void;
   restoreFromRecycleBin: (id: string) => boolean;
   permanentDeleteFromRecycleBin: (id: string) => void;
@@ -158,6 +159,12 @@ export interface ERPContextType {
   updateInstitutionConfig: (updated: Partial<Institution>) => Promise<boolean>;
   websiteConfig: WebsiteConfig;
   updateWebsiteConfig: (updated: Partial<WebsiteConfig>, options?: { silent?: boolean }) => Promise<boolean> | void;
+  publicStats?: {
+    totalStudents: number;
+    activeTeachers: number;
+    publishedExamPassRate: number | null;
+    evaluatedStudentsCount: number;
+  } | null;
   isSidebarOpen: boolean;
   setIsSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>;
   toggleSidebar: () => void;
@@ -261,9 +268,12 @@ export interface ERPContextType {
 
   issueDocument: (
     doc: Partial<IssuedDocument> & { recipient_id: string; recipient_name: string; document_type: any }
-  ) => IssuedDocument;
-  deleteDocument: (id: string) => void;
-  revokeDocument: (id: string, reason?: string) => void;
+  ) => Promise<{ success: boolean; document?: IssuedDocument; error?: string }>;
+  issueDocumentsBatch: (
+    docs: Array<Partial<IssuedDocument> & { recipient_id: string; recipient_name: string; document_type: any }>
+  ) => Promise<{ success: boolean; count: number; error?: string }>;
+  deleteDocument: (id: string) => Promise<{ success: boolean; error?: string }>;
+  revokeDocument: (id: string, reason?: string) => Promise<{ success: boolean; error?: string }>;
 
   addNotice: (notice: Omit<CMSNotice, 'id'>) => void;
   updateNotice: (id: string, updated: Partial<CMSNotice>) => void;

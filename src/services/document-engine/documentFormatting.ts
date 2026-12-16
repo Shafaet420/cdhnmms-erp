@@ -7,11 +7,43 @@ export const toBengaliDigits = (num: number | string | undefined | null): string
   return num.toString().replace(/\d/g, (d) => bnDigits[parseInt(d, 10)]);
 };
 
+const BN_NUM_WORDS_0_99: string[] = [
+  'শূন্য', 'এক', 'দুই', 'তিন', 'চার', 'পাঁচ', 'ছয়', 'সাত', 'আট', 'নয়',
+  'দশ', 'এগারো', 'বারো', 'তেরো', 'চৌদ্দ', 'পনেরো', 'ষোলো', 'সতেরো', 'আঠারো', 'উনিশ',
+  'বিশ', 'একুশ', 'বাইশ', 'তেইশ', 'চব্বিশ', 'পঁচিশ', 'ছাব্বিশ', 'সাতাশ', 'আটাশ', 'ঊনত্রিশ',
+  'ত্রিশ', 'একত্রিশ', 'বত্রিশ', 'তেত্রিশ', 'চৌত্রিশ', 'পঁয়ত্রিশ', 'ছত্রিশ', 'সাঁইত্রিশ', 'আটত্রিশ', 'ঊনচল্লিশ',
+  'চল্লিশ', 'একচল্লিশ', 'বিয়াল্লিশ', 'তেতাল্লিশ', 'চুয়াল্লিশ', 'পঁয়তাল্লিশ', 'ছেচল্লিশ', 'সাতচল্লিশ', 'আটচল্লিশ', 'ঊনপঞ্চাশ',
+  'পঞ্চাশ', 'একান্ন', 'বাহান্ন', 'তিপ্পান্ন', 'চুয়ান্ন', 'পঞ্চান্ন', 'ছাপ্পান্ন', 'সাতান্ন', 'আটান্ন', 'ঊনষাট',
+  'ষাট', 'একষট্টি', 'বাষট্টি', 'তেষট্টি', 'চৌষট্টি', 'পঁয়ষট্টি', 'ছেষট্টি', 'সাতষট্টি', 'আটষট্টি', 'ঊনসত্তর',
+  'সত্তর', 'একাত্তর', 'বাহাত্তর', 'তিয়াত্তর', 'চুয়াত্তর', 'পঁচাত্তর', 'ছিয়াত্তর', 'সাতাত্তর', 'আটাত্তর', 'ঊনআশি',
+  'আশি', 'একাশি', 'বিরাশি', 'তিরাশি', 'চুরাশি', 'পঁচাশি', 'ছিয়াশি', 'সাতাশি', 'আটাশি', 'ঊননব্বই',
+  'নব্বই', 'একানব্বই', 'বিরানব্বই', 'তিরানব্বই', 'চুরানব্বই', 'পঁচানব্বই', 'ছিয়ানব্বই', 'সাতানব্বই', 'আটানব্বই', 'নিরানব্বই',
+];
+
+function integerToBengaliWords(n: number): string {
+  const num = Math.floor(Math.abs(n));
+  if (num === 0) return 'শূন্য';
+  const parts: string[] = [];
+  const crore = Math.floor(num / 10000000);
+  const lakh = Math.floor((num % 10000000) / 100000);
+  const thousand = Math.floor((num % 100000) / 1000);
+  const hundred = Math.floor((num % 1000) / 100);
+  const rem = num % 100;
+
+  if (crore > 0) parts.push(`${crore < 100 ? BN_NUM_WORDS_0_99[crore] : integerToBengaliWords(crore)} কোটি`);
+  if (lakh > 0) parts.push(`${BN_NUM_WORDS_0_99[lakh]} লক্ষ`);
+  if (thousand > 0) parts.push(`${BN_NUM_WORDS_0_99[thousand]} হাজার`);
+  if (hundred > 0) parts.push(`${BN_NUM_WORDS_0_99[hundred]} শত`);
+  if (rem > 0) parts.push(BN_NUM_WORDS_0_99[rem]);
+
+  return parts.join(' ');
+}
+
 // Convert number to words in Bengali
 export const numberToBengaliWords = (amount: number): string => {
-  if (isNaN(amount) || amount === 0) return 'শূন্য';
-  // simple readable string
-  return `${toBengaliDigits(amount)} টাকা মাত্র`;
+  const val = Number(amount);
+  if (!Number.isFinite(val) || val <= 0) return 'শূন্য টাকা মাত্র';
+  return `${integerToBengaliWords(Math.round(val))} টাকা মাত্র`;
 };
 
 // Automatic Serial Number Generator
@@ -49,7 +81,7 @@ export const interpolateDocumentTemplate = (
   });
 };
 
-// Build comprehensive context object from system models
+// Build comprehensive context object from system models (without fabricated defaults)
 export const buildDocumentContext = (
   institution: Institution,
   student?: any,
@@ -60,6 +92,7 @@ export const buildDocumentContext = (
   const today = new Date();
   const todayFormatted = `${today.getDate().toString().padStart(2, '0')}-${(today.getMonth() + 1).toString().padStart(2, '0')}-${today.getFullYear()}`;
   const todayFormattedBn = `${toBengaliDigits(today.getDate())}/${toBengaliDigits(today.getMonth() + 1)}/${toBengaliDigits(today.getFullYear())}`;
+  const currentYearBn = toBengaliDigits(today.getFullYear());
 
   return {
     // Institution
@@ -68,76 +101,76 @@ export const buildDocumentContext = (
     institution_name_en: institution.name_en,
     institution_name_ar: institution.name_ar,
     institution_address: institution.address_bn || institution.address || '',
-    institution_phone: institution.phone,
-    institution_email: institution.email,
-    institution_eiin: institution.eiin || institution.eiin_or_reg_no || '১২৩৪৫৬',
-    institution_code: institution.code,
-    institution_logo: institution.logo_url,
-    session: institution.current_session || today.getFullYear().toString(),
-    academic_session: institution.current_session || today.getFullYear().toString(),
+    institution_phone: institution.phone || '',
+    institution_email: institution.email || '',
+    institution_eiin: institution.eiin || institution.eiin_or_reg_no || institution.code || 'N/A',
+    institution_code: institution.code || '',
+    institution_logo: institution.logo_url || '',
+    session: institution.current_session || currentYearBn,
+    academic_session: institution.current_session || currentYearBn,
     current_date: todayFormattedBn,
     current_date_en: todayFormatted,
     issue_date: todayFormattedBn,
     print_date: todayFormattedBn,
 
     // Student (if applicable)
-    student_name: student?.name_bn || student?.student_name || 'মুহাম্মদ আব্দুল্লাহ',
-    student_name_bn: student?.name_bn || student?.student_name || 'মুহাম্মদ আব্দুল্লাহ',
-    student_name_en: student?.name_en || 'Muhammad Abdullah',
-    student_id: student?.student_id || student?.recipient_id || `${institution.code || 'INST'}-STD-001`,
-    roll: toBengaliDigits(student?.roll_no || student?.roll || '০১'),
-    roll_no: toBengaliDigits(student?.roll_no || student?.roll || '০১'),
-    class: student?.class_name || student?.class_id || (institution.institution_type === 'polytechnic' ? 'কম্পিউটার সায়েন্স (১ম পর্ব)' : institution.institution_type === 'kindergarten_school' ? 'নার্সারি শ্রেণি' : '১ম শ্রেণি'),
-    class_name: student?.class_name || student?.class_id || (institution.institution_type === 'polytechnic' ? 'কম্পিউটার সায়েন্স (১ম পর্ব)' : institution.institution_type === 'kindergarten_school' ? 'নার্সারি শ্রেণি' : '১ম শ্রেণি'),
-    section: student?.section || 'ক',
-    department: student?.department || (institution.institution_type === 'polytechnic' ? 'ইঞ্জিনিয়ারিং ও টেকনোলজি বিভাগ' : institution.institution_type === 'school_college_cadet' ? 'সাধারণ শিক্ষা ও ক্যাডেট বিভাগ' : 'একাডেমিক বিভাগ'),
-    birth_date: student?.dob ? toBengaliDigits(student.dob) : '০১/০১/২০১৬',
-    birth_registration: toBengaliDigits(student?.birth_reg_no || '২০১৬১২৩৪৫৬৭৮৯০১'),
-    blood_group: student?.blood_group || 'A+',
-    present_address: student?.present_address || guardian?.address || institution.address_bn || institution.address || 'প্রযোজ্য নয়',
-    permanent_address: student?.permanent_address || institution.address_bn || institution.address || 'প্রযোজ্য নয়',
-    guardian_mobile: student?.guardian_mobile || guardian?.mobile || student?.mobile || institution.phone || '০১৮১২৩৪৫৬৭৮',
-    father_name: student?.father_name || guardian?.father_name_bn || 'মোঃ আব্দুর রহমান',
-    mother_name: student?.mother_name || guardian?.mother_name_bn || 'আমেনা খাতুন',
-    guardian_name: student?.guardian_name || guardian?.father_name_bn || student?.father_name || 'মোঃ আব্দুর রহমান',
+    student_name: student?.name_bn || student?.student_name || 'শিক্ষার্থী',
+    student_name_bn: student?.name_bn || student?.student_name || 'শিক্ষার্থী',
+    student_name_en: student?.name_en || '',
+    student_id: student?.student_id || student?.recipient_id || '',
+    roll: student?.roll_no || student?.roll ? toBengaliDigits(student?.roll_no || student?.roll) : '-',
+    roll_no: student?.roll_no || student?.roll ? toBengaliDigits(student?.roll_no || student?.roll) : '-',
+    class: student?.class_name || student?.class_id || 'প্রযোজ্য শ্রেণি',
+    class_name: student?.class_name || student?.class_id || 'প্রযোজ্য শ্রেণি',
+    section: student?.section || '-',
+    department: student?.department || 'সাধারণ বিভাগ',
+    birth_date: student?.dob ? toBengaliDigits(student.dob) : '-',
+    birth_registration: student?.birth_reg_no ? toBengaliDigits(student.birth_reg_no) : '-',
+    blood_group: student?.blood_group || '-',
+    present_address: student?.present_address || guardian?.address || institution.address_bn || institution.address || '',
+    permanent_address: student?.permanent_address || guardian?.address || institution.address_bn || institution.address || '',
+    guardian_mobile: student?.guardian_mobile || guardian?.mobile || student?.mobile || '',
+    father_name: student?.father_name || guardian?.father_name_bn || 'তথ্য নেই',
+    mother_name: student?.mother_name || guardian?.mother_name_bn || 'তথ্য নেই',
+    guardian_name: student?.guardian_name || guardian?.father_name_bn || student?.father_name || 'অভিভাবক',
 
     // Teacher / Staff (if applicable)
-    teacher_name_bn: teacher?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
-    teacher_name_en: teacher?.name_en || 'Principal / Head Teacher',
-    teacher_id: teacher?.teacher_id || `${institution.code || 'INST'}-TCH-001`,
-    designation: teacher?.designation || 'সিনিয়র শিক্ষক ও বিভাগীয় প্রধান',
-    joining_date: teacher?.joining_date || '০১/০১/২০২০',
-    salary_amount: teacher?.salary_amount || '২৫,০০০',
-    experience_years: teacher?.experience_years || '৫ বছর',
-    mobile: teacher?.mobile || student?.mobile || institution.phone || '০১৭xxxxxxxx',
+    teacher_name_bn: teacher?.name_bn || '',
+    teacher_name_en: teacher?.name_en || '',
+    teacher_id: teacher?.teacher_id || teacher?.employee_id || '',
+    designation: teacher?.designation || '',
+    joining_date: teacher?.joining_date ? toBengaliDigits(teacher.joining_date) : 'নির্ধারিত নয়',
+    salary_amount: teacher?.salary_amount ? toBengaliDigits(teacher.salary_amount) : 'নির্ধারিত নয়',
+    experience_years: teacher?.experience_years ? `${toBengaliDigits(teacher.experience_years)} বছর` : '-',
+    mobile: teacher?.mobile || student?.mobile || '',
 
     // Academic & Result placeholders
     exam_name: extra?.exam_name || `বার্ষিক পরীক্ষা ${toBengaliDigits(institution.current_session || today.getFullYear())}`,
-    total_marks: toBengaliDigits(extra?.total_marks || '৬৭০'),
-    gpa: toBengaliDigits(extra?.gpa || '৫.০০'),
-    grade: extra?.grade || 'A+',
-    position: toBengaliDigits(extra?.position || '১ম'),
-    attendance_percentage: toBengaliDigits(extra?.attendance_percentage || '৯৫'),
-    leaving_reason: extra?.leaving_reason || 'পারিবারিক স্থানান্তর ও উচ্চশিক্ষা',
+    total_marks: extra?.total_marks !== undefined ? toBengaliDigits(extra.total_marks) : 'অপ্রকাশিত',
+    gpa: extra?.gpa !== undefined ? toBengaliDigits(extra.gpa) : '-',
+    grade: extra?.grade || 'অপ্রকাশিত',
+    position: extra?.position !== undefined ? toBengaliDigits(extra.position) : '-',
+    attendance_percentage: extra?.attendance_percentage !== undefined ? toBengaliDigits(extra.attendance_percentage) : '-',
+    leaving_reason: extra?.leaving_reason || 'অভিভাবকের আবেদন',
     conduct_character: extra?.conduct_character || 'উত্তম ও প্রশংসনীয়',
 
     // Finance placeholders
-    invoice_number: extra?.invoice_number || `REC-${today.getFullYear()}-0881`,
-    voucher_number: extra?.voucher_number || `VCH-${today.getFullYear()}-0104`,
-    paid_amount: toBengaliDigits(extra?.paid_amount || '১,৫০০'),
-    paid_amount_words: extra?.paid_amount_words || 'এক হাজার পাঁচশত টাকা মাত্র',
-    due_amount: toBengaliDigits(extra?.due_amount || '০'),
-    month: extra?.month || 'জানুয়ারি',
+    invoice_number: extra?.invoice_number || '-',
+    voucher_number: extra?.voucher_number || '-',
+    paid_amount: extra?.paid_amount !== undefined ? toBengaliDigits(extra.paid_amount) : '০',
+    paid_amount_words: extra?.paid_amount_words || numberToBengaliWords(Number(extra?.paid_amount ?? 0)),
+    due_amount: extra?.due_amount !== undefined ? toBengaliDigits(extra.due_amount) : '০',
+    month: extra?.month || 'চলতি সেশন',
     year: toBengaliDigits(extra?.year || today.getFullYear()),
 
     // Administrative
-    memo_number: extra?.memo_number || `স্মারক নং: ${institution.code || 'INST'}/${toBengaliDigits(institution.current_session || today.getFullYear())}/০৮৮`,
-    notice_title: extra?.notice_title || 'বার্ষিক পরীক্ষা ও একাডেমিক কার্যক্রম উপলক্ষে জরুরি নোটিশ',
+    memo_number: extra?.memo_number || `স্মারক নং: ${institution.code || 'INST'}/${toBengaliDigits(institution.current_session || today.getFullYear())}`,
+    notice_title: extra?.notice_title || '',
     notice_effective_date: extra?.notice_effective_date || todayFormattedBn,
-    notice_body: extra?.notice_body || 'প্রতিষ্ঠান সাময়িক বন্ধ থাকিবে এবং নির্ধারিত তারিখে পুনরায় শ্রেণি কার্যক্রম শুরু হইবে',
-    meeting_date: extra?.meeting_date || 'আগামী শনিবার সকাল ১০:০০ ঘটিকায়',
-    letter_body: extra?.letter_body || 'আপনার সন্তানের পড়ালেখায় বিশেষ মনোযোগ আকর্ষণ করা যাইতেছে',
+    notice_body: extra?.notice_body || '',
+    meeting_date: extra?.meeting_date || '',
+    letter_body: extra?.letter_body || '',
 
-    ...extra
+    ...extra,
   };
 };

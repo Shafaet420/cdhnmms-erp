@@ -5,6 +5,35 @@
 
 const memoryFallback = new Map<string, string>();
 
+// Security-sensitive keys held strictly in JS memory (never written to browser localStorage/sessionStorage)
+const MEMORY_ONLY_KEYS = new Set<string>(['cdhnms_current_session_token']);
+
+/**
+ * Extracts a non-secret session identifier marker from a signed server session token
+ * for cross-tab concurrent session detection without storing usable bearer tokens in localStorage.
+ */
+export const extractNonSecretSessionMarker = (token: string | null | undefined): string => {
+  const raw = String(token || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('sid:')) return raw;
+  if (raw.startsWith('cdh_sess.v1.')) {
+    try {
+      const parts = raw.split('.');
+      if (parts.length >= 3 && parts[2]) {
+        const b64 = parts[2].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const decoded = JSON.parse(atob(padded));
+        if (decoded && typeof decoded.sessionId === 'string' && decoded.sessionId.trim()) {
+          return `sid:${decoded.sessionId.trim()}`;
+        }
+      }
+    } catch {
+      // fall through to non-secret opaque fallback
+    }
+  }
+  return `sid:${raw.length}:${raw.slice(-8)}`;
+};
+
 // Keys that can be safely evicted if storage quota is exceeded
 const PURGEABLE_KEYS = [
   'cdhnms_db_snapshots',
@@ -23,6 +52,9 @@ const PURGEABLE_KEYS = [
 
 export const safeStorage = {
   getItem: (key: string): string | null => {
+    if (MEMORY_ONLY_KEYS.has(key)) {
+      return memoryFallback.get(key) ?? null;
+    }
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         const value = window.localStorage.getItem(key);
@@ -37,6 +69,10 @@ export const safeStorage = {
   setItem: (key: string, value: string): boolean => {
     // Keep in-memory copy synchronized
     memoryFallback.set(key, value);
+
+    if (MEMORY_ONLY_KEYS.has(key)) {
+      return true;
+    }
 
     if (typeof window === 'undefined' || !window.localStorage) {
       return true;
@@ -223,12 +259,16 @@ export const ensureServerSessionToken = async (
       if (res.ok) {
         const data = await res.json();
         if (data?.success && data.sessionToken) {
+          const sessionMarker =
+            typeof data?.session?.sessionId === 'string' && data.session.sessionId.trim()
+              ? `sid:${data.session.sessionId.trim()}`
+              : extractNonSecretSessionMarker(data.sessionToken);
           safeStorage.setItem('cdhnms_current_session_token', data.sessionToken);
-          safeStorage.setItem(`cdhnms_active_session_${uid}`, data.sessionToken);
+          safeStorage.setItem(`cdhnms_active_session_${uid}`, sessionMarker);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(
               new CustomEvent('cdhnms_session_token_refreshed', {
-                detail: { uid, sessionToken: data.sessionToken },
+                detail: { uid, sessionToken: sessionMarker },
               })
             );
           }
@@ -348,9 +388,22 @@ export const fetchSettingsBundle = (institutionId?: string, forceRefresh = false
   return promise;
 };
 
-// Immediate pre-flight sanity check on module load
+// Immediate pre-flight sanity check & purge any legacy persisted tokens from localStorage
 if (typeof window !== 'undefined' && window.localStorage) {
   try {
+    for (const memKey of MEMORY_ONLY_KEYS) {
+      window.localStorage.removeItem(memKey);
+    }
+    window.localStorage.removeItem('cdhnms_session_auth_proof');
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('cdhnms_active_session_')) {
+        const val = window.localStorage.getItem(k);
+        if (val && val.startsWith('cdh_sess.v1.')) {
+          window.localStorage.setItem(k, extractNonSecretSessionMarker(val));
+        }
+      }
+    }
     const testKey = '__cdhnms_quota_test__';
     window.localStorage.setItem(testKey, '1');
     window.localStorage.removeItem(testKey);

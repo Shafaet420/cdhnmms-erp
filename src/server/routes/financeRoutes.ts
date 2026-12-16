@@ -15,13 +15,16 @@ import {
 } from '../../db/finance.ts';
 import {
   FINANCE_PORTAL_ROLES,
+  getTodayBangladeshIsoDate,
   isTransactionOwnedByStudent,
   resolveAuthorizedTenantId,
   resolveCallerStudentIds,
+  resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
 import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
+import { getTenantSettingsBundle } from '../../db/settings.ts';
 import {
   normalizeFinancePaymentMethod,
   sanitizeInvoiceWritePayload,
@@ -220,7 +223,11 @@ export function registerFinanceRoutes(app: Express) {
         if (!callerUid) {
           return res.json({ success: true, data: [] });
         }
-        const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+        const allowedIds = await resolveCallerStudentIds(
+          tenantId,
+          callerUid,
+          resolveEffectiveLearnerRole(req.user)
+        );
         const allInvoices = await getInvoices(tenantId);
         const ownInvoiceNos = new Set<string>(
           (allInvoices || [])
@@ -303,7 +310,11 @@ export function registerFinanceRoutes(app: Express) {
         if (!callerUid) {
           return res.json({ success: true, data: [] });
         }
-        const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+        const allowedIds = await resolveCallerStudentIds(
+          tenantId,
+          callerUid,
+          resolveEffectiveLearnerRole(req.user)
+        );
         const ownInvoices = (inv || []).filter((i: any) =>
           invoiceMatchesAllowedStudentIds(i, allowedIds)
         );
@@ -576,12 +587,37 @@ export function registerFinanceRoutes(app: Express) {
         const ownerSid = resolveCanonicalInvoiceStudentId(targetInv);
 
         if (!isFinanceStaff) {
-          const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+          const allowedIds = await resolveCallerStudentIds(
+            tenantId,
+            callerUid,
+            resolveEffectiveLearnerRole(req.user)
+          );
           if (!callerUid || !invoiceMatchesAllowedStudentIds(targetInv, allowedIds)) {
             return {
               status: 403,
               error: 'অননুমোদিত: অন্য শিক্ষার্থীর ইনভয়েস পরিশোধ করার অনুমতি নেই।',
             };
+          }
+
+          const tenantBundle = await getTenantSettingsBundle(tenantId);
+          const configuredGateways = Array.isArray(tenantBundle?.paymentGateways)
+            ? tenantBundle.paymentGateways
+            : [];
+          if (configuredGateways.length > 0) {
+            const matchedGw = configuredGateways.find((gw: any) => {
+              const providerRaw = String(gw?.provider || '').trim();
+              const normalizedProvider = normalizeOnlineMethod(providerRaw);
+              return (
+                normalizedProvider === paymentMethod ||
+                providerRaw.toLowerCase() === paymentMethod.toLowerCase()
+              );
+            });
+            if (!matchedGw || matchedGw.is_enabled === false) {
+              return {
+                status: 400,
+                error: `${paymentMethod} পেমেন্ট মাধ্যমটি বর্তমানে বন্ধ রয়েছে। অন্য সক্রিয় মাধ্যম নির্বাচন করুন।`,
+              };
+            }
           }
         }
 
@@ -620,7 +656,7 @@ export function registerFinanceRoutes(app: Express) {
           };
         }
 
-        const todayDate = new Date().toISOString().split('T')[0];
+        const todayDate = getTodayBangladeshIsoDate();
         const invNo = String(targetInv.invoice_no || targetInv.invoiceNo || origMeta.invoice_no || targetInv.id);
         const studentName = String(targetInv.student_name || targetInv.studentName || origMeta.student_name || 'শিক্ষার্থী');
         const monthLabel = String(targetInv.month || origMeta.month || 'চলতি মাস');
@@ -912,7 +948,7 @@ export function registerFinanceRoutes(app: Express) {
           const nextPaid = origPaid + payAmount;
           const nextDue = Math.max(0, netPayable - nextPaid);
           const nextStatus = nextDue === 0 ? 'Paid' : 'Partial';
-          const todayDate = new Date().toISOString().split('T')[0];
+          const todayDate = getTodayBangladeshIsoDate();
           const method = normalizeOnlineMethod(pending?.payment_method || targetInv.payment_method || origMeta.payment_method || 'Online') || 'Online';
           const txnId = String(pending?.transaction_id || targetInv.transaction_id || origMeta.transaction_id || `TXN-VER-${Date.now().toString().slice(-6)}`);
           const dupTrx = findDuplicateTrxInvoice(existingList, [txnId], {

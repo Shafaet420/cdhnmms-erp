@@ -69,6 +69,7 @@ export const StudentGuardianPortal: React.FC = () => {
     studentInstitution,
     studentBanglaQR,
     currentGwConfig,
+    enabledGatewayProviders,
     dueInvoices,
     paidInvoices,
     totalDueAmount,
@@ -297,6 +298,7 @@ export const StudentGuardianPortal: React.FC = () => {
         studentInstitution={studentInstitution}
         studentBanglaQR={studentBanglaQR}
         currentGwConfig={currentGwConfig}
+        enabledGatewayProviders={enabledGatewayProviders}
         gatewayModalInvoice={gatewayModalInvoice}
         setGatewayModalInvoice={setGatewayModalInvoice}
         selectedGatewayProvider={selectedGatewayProvider}

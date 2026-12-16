@@ -3,6 +3,7 @@ import path from 'path';
 import { initialInstitutions, initialNotices, initialNewsEvents, initialGallery, initialVideoGallery, initialDownloads } from '../../mock/initialData.ts';
 import { resolveInstitutionStringId } from '../tenant.ts';
 import { loadCollectionSync, persistCollectionAsync } from '../persistentStore.ts';
+import { readSqlKvJson, writeSqlKvJson } from '../kvSqlBridge.ts';
 
 const CMS_MEDIA_FILE_PATH = path.resolve(process.cwd(), 'data', 'cms_media_db.json');
 
@@ -54,16 +55,28 @@ export function savePersistedCMSPagesAsync(): Promise<void> {
 
 let mediaWriteQueue: Promise<void> = Promise.resolve();
 
+void (async () => {
+  const fromSql = await readSqlKvJson<{ gallery?: any[]; videos?: any[]; downloads?: any[] }>('store:cms_media');
+  if (fromSql && typeof fromSql === 'object') {
+    if (Array.isArray(fromSql.gallery) && fromSql.gallery.length > 0) {
+      cmsMemory.gallery = fromSql.gallery;
+    }
+    if (Array.isArray(fromSql.videos) && fromSql.videos.length > 0) {
+      cmsMemory.videos = fromSql.videos;
+    }
+    if (Array.isArray(fromSql.downloads) && fromSql.downloads.length > 0) {
+      cmsMemory.downloads = fromSql.downloads;
+    }
+  }
+})();
+
 export function savePersistedCMSMediaAsync(): Promise<void> {
-  const snapshot = JSON.stringify(
-    {
-      gallery: cmsMemory.gallery,
-      videos: cmsMemory.videos,
-      downloads: cmsMemory.downloads,
-    },
-    null,
-    2
-  );
+  const mediaPayload = {
+    gallery: cmsMemory.gallery,
+    videos: cmsMemory.videos,
+    downloads: cmsMemory.downloads,
+  };
+  const snapshot = JSON.stringify(mediaPayload, null, 2);
   mediaWriteQueue = mediaWriteQueue.catch(() => {}).then(async () => {
     try {
       const dir = path.dirname(CMS_MEDIA_FILE_PATH);
@@ -74,6 +87,7 @@ export function savePersistedCMSMediaAsync(): Promise<void> {
     } catch (err) {
       console.error('Error writing cms_media_db.json to server disk:', err);
     }
+    await writeSqlKvJson('store:cms_media', mediaPayload);
   });
   return mediaWriteQueue;
 }

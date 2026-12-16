@@ -6,6 +6,7 @@ import {
   Download,
   DownloadCloud,
   HardDrive,
+  Lock,
   RotateCcw,
   ShieldCheck,
   UploadCloud,
@@ -13,12 +14,15 @@ import {
 } from 'lucide-react';
 import { DatabaseSnapshot, Institution } from '../../../types';
 import { validateBackupFile } from '../../../utils/fileCompression';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 
 interface AuditDisasterRecoveryTabProps {
   isMadrasa: boolean;
   institution: Institution;
   scopedSnapshots: DatabaseSnapshot[];
+  canManageRecovery?: boolean;
   createDatabaseSnapshot: (label?: string) => DatabaseSnapshot | Promise<any>;
+  downloadEncryptedBackup?: () => void;
   restoreFromSnapshotPackage: (pkg: any) => Promise<{ success: boolean; message?: string }>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
@@ -27,7 +31,9 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
   isMadrasa,
   institution,
   scopedSnapshots,
+  canManageRecovery = true,
   createDatabaseSnapshot,
+  downloadEncryptedBackup,
   restoreFromSnapshotPackage,
   showToast,
 }) => {
@@ -40,6 +46,18 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [downloadingSnapId, setDownloadingSnapId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const triggerJsonFileDownload = (payloadObj: any, fileName: string) => {
+    const blob = new Blob([JSON.stringify(payloadObj, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-6">
@@ -66,18 +84,32 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
           <div className="flex items-center gap-2.5">
             <button
               onClick={async () => {
+                if (!canManageRecovery) {
+                  showToast('ডাটাবেস ব্যাকআপ ডাউনলোডের অনুমতি শুধুমাত্র প্রধান অ্যাডমিনের রয়েছে।', 'error');
+                  return;
+                }
                 setIsCreatingSnapshot(true);
                 try {
-                  await createDatabaseSnapshot('ম্যানুয়াল ইনস্ট্যান্ট স্ন্যাপশট');
-                  showToast('তাৎক্ষণিক এনক্রিপ্টেড স্ন্যাপশট সফলভাবে তৈরি ও সংরক্ষিত হয়েছে!', 'success');
+                  if (downloadEncryptedBackup) {
+                    downloadEncryptedBackup();
+                  } else {
+                    const snap = await createDatabaseSnapshot('ম্যানুয়াল ইনস্ট্যান্ট স্ন্যাপশট');
+                    if (snap?.data_payload) {
+                      const codePrefix = (institution.code || 'ERP').split('-')[0];
+                      triggerJsonFileDownload(
+                        snap.data_payload,
+                        `${codePrefix}-BACKUP-${institution.code || 'INST'}-${getLocalIsoDate()}.cdhnms-backup`
+                      );
+                    }
+                  }
                 } catch (e: any) {
                   showToast('স্ন্যাপশট তৈরিতে সমস্যা হয়েছে: ' + (e?.message || 'অজানা ত্রুটি'), 'error');
                 } finally {
                   setIsCreatingSnapshot(false);
                 }
               }}
-              disabled={isCreatingSnapshot}
-              className="px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-600 text-slate-950 transition-all flex items-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer disabled:opacity-50"
+              disabled={isCreatingSnapshot || !canManageRecovery}
+              className="px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-600 text-slate-950 transition-all flex items-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <DownloadCloud className={`w-4 h-4 ${isCreatingSnapshot ? 'animate-bounce' : ''}`} />
               {isCreatingSnapshot ? 'স্ন্যাপশট তৈরি হচ্ছে...' : 'তাৎক্ষণিক ব্যাকআপ ডাউনলোড'}
@@ -85,6 +117,10 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
 
             <button
               onClick={async () => {
+                if (!canManageRecovery) {
+                  showToast('সার্ভার ভল্ট সিঙ্কের অনুমতি শুধুমাত্র প্রধান অ্যাডমিনের রয়েছে।', 'error');
+                  return;
+                }
                 setIsCloudSyncing(true);
                 setCloudSyncSuccess(null);
                 try {
@@ -94,21 +130,29 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
                   setCloudSyncSuccess(
                     `সার্ভার ভল্ট সিঙ্ক সম্পন্ন (${(institution?.code || institution?.id || 'inst').toUpperCase()} • ID: ${snapId} • ${snapTime})`
                   );
-                  showToast('সার্ভার ভল্টে HMAC-স্বাক্ষরিত স্ন্যাপশট সফলভাবে সিঙ্ক ও সংরক্ষিত হয়েছে।', 'success');
                 } catch (e: any) {
                   showToast('ক্লাউড সিঙ্ক ব্যর্থ হয়েছে: ' + (e?.message || 'অজানা ত্রুটি'), 'error');
                 } finally {
                   setIsCloudSyncing(false);
                 }
               }}
-              disabled={isCloudSyncing}
-              className="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              disabled={isCloudSyncing || !canManageRecovery}
+              className="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <UploadCloud className={`w-4 h-4 ${isCloudSyncing ? 'animate-spin' : 'text-blue-400'}`} />
               {isCloudSyncing ? 'সার্ভারে সিঙ্ক হচ্ছে...' : 'সার্ভার ভল্ট সিঙ্ক'}
             </button>
           </div>
         </div>
+
+        {!canManageRecovery && (
+          <div className="bg-amber-950/60 border border-amber-500/40 rounded-xl p-3 text-xs text-amber-200 flex items-center gap-2">
+            <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              ডাটাবেস স্ন্যাপশট ব্যাকআপ ও দুর্যোগ পুনরুদ্ধারের অনুমতি শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন এবং প্রধান শিক্ষকের জন্য সংরক্ষিত।
+            </span>
+          </div>
+        )}
 
         {/* Cloud Sync Status Note */}
         {cloudSyncSuccess && (
@@ -210,14 +254,24 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
 
         {!restorePackagePreview ? (
           <div
-            onClick={() => fileInputRef.current?.click()}
-            className="border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-2xl p-8 text-center cursor-pointer transition-colors bg-slate-50 dark:bg-slate-900/50"
+            onClick={() => {
+              if (!canManageRecovery) {
+                showToast('ডাটাবেস রিস্টোর করার অনুমতি শুধুমাত্র প্রধান অ্যাডমিনের রয়েছে।', 'error');
+                return;
+              }
+              fileInputRef.current?.click();
+            }}
+            className={`border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center transition-colors bg-slate-50 dark:bg-slate-900/50 ${
+              canManageRecovery ? 'hover:border-emerald-500 cursor-pointer' : 'opacity-60 cursor-not-allowed'
+            }`}
           >
             <UploadCloud className="w-10 h-10 text-slate-400 mx-auto mb-2" />
             <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
-              স্ন্যাপশট ফাইল আপলোড করতে এখানে ক্লিক করুন অথবা ড্র্যাগ করুন
+              {canManageRecovery
+                ? 'স্ন্যাপশট ফাইল আপলোড করতে এখানে ক্লিক করুন অথবা ড্র্যাগ করুন'
+                : 'রিস্টোর সুবিধা শুধুমাত্র প্রধান অ্যাডমিনের জন্য উন্মুক্ত'}
             </p>
-            <p className="text-[10px] text-slate-400 mt-1">সমর্থিত ফরম্যাট: .cdhbk বা .json (ক্রিপ্টোগ্রাফিক্যালি স্বাক্ষরিত)</p>
+            <p className="text-[10px] text-slate-400 mt-1">সমর্থিত ফরম্যাট: .cdhnms-backup, .cdhbk বা .json (ক্রিপ্টোগ্রাফিক্যালি স্বাক্ষরিত)</p>
           </div>
         ) : (
           <div className="bg-slate-50 dark:bg-slate-900 p-5 rounded-2xl border border-emerald-300 dark:border-emerald-800 space-y-4">
@@ -226,10 +280,10 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
                 <CheckCircle2 className="w-5 h-5 text-emerald-600" />
                 <div>
                   <h5 className="text-xs font-bold text-slate-900 dark:text-white">
-                    স্ন্যাপশট প্যাকেজ প্রস্তুত: {restorePackagePreview.header?.institution_name || institution.name_bn || 'শিক্ষা প্রতিষ্ঠান'}
+                    স্ন্যাপশট প্যাকেজ প্রস্তুত: {restorePackagePreview.institution_name || restorePackagePreview.payload?.institution?.name_bn || institution.name_bn || 'শিক্ষা প্রতিষ্ঠান'}
                   </h5>
                   <span className="text-[10px] font-mono text-slate-400">
-                    তৈরির সময়: {restorePackagePreview.header?.created_at} | সংস্করণ: {restorePackagePreview.header?.version}
+                    তৈরির সময়: {restorePackagePreview.created_at || 'অজানা'} | সংস্করণ: {restorePackagePreview.version || 'v2.0'}
                   </span>
                 </div>
               </div>
@@ -350,10 +404,22 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
-              {scopedSnapshots.map((snap) => (
+              {scopedSnapshots.map((snap) => {
+                const resolvedLabel = snap.label || snap.institution_name || 'ডাটাবেস স্ন্যাপশট';
+                const resolvedRecordsCount =
+                  snap.records_count ??
+                  (snap.record_counts
+                    ? Object.values(snap.record_counts).reduce((sum, n) => sum + (Number(n) || 0), 0)
+                    : 0);
+                const resolvedSizeKb =
+                  snap.size_kb ??
+                  (snap.data_payload
+                    ? Math.max(1, Math.round(JSON.stringify(snap.data_payload).length / 1024))
+                    : 0);
+                return (
                 <tr key={snap.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/40 transition-colors">
                   <td className="p-3.5">
-                    <div className="font-bold text-slate-900 dark:text-white text-xs">{snap.label}</div>
+                    <div className="font-bold text-slate-900 dark:text-white text-xs">{resolvedLabel}</div>
                     <span className="text-[10px] font-mono text-slate-400">ID: {snap.id}</span>
                   </td>
                   <td className="p-3.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
@@ -370,9 +436,11 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
                       {snap.trigger === 'daily_cron' ? 'স্বয়ংক্রিয় ক্রোন' : 'ম্যানুয়াল'}
                     </span>
                   </td>
-                  <td className="p-3.5 font-mono text-[11px] text-slate-500">{snap.size_kb} KB</td>
+                  <td className="p-3.5 font-mono text-[11px] text-slate-500">
+                    {resolvedSizeKb > 0 ? `${resolvedSizeKb} KB` : '—'}
+                  </td>
                   <td className="p-3.5 font-mono text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    {snap.records_count}
+                    {resolvedRecordsCount}
                   </td>
                   <td className="p-3.5">
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600">
@@ -382,26 +450,42 @@ export const AuditDisasterRecoveryTab: React.FC<AuditDisasterRecoveryTabProps> =
                   </td>
                   <td className="p-3.5 text-center">
                     <button
-                      disabled={downloadingSnapId === snap.id}
+                      disabled={downloadingSnapId === snap.id || !canManageRecovery}
                       onClick={async () => {
+                        if (!canManageRecovery) {
+                          showToast('ব্যাকআপ ডাউনলোডের অনুমতি শুধুমাত্র প্রধান অ্যাডমিনের রয়েছে।', 'error');
+                          return;
+                        }
                         setDownloadingSnapId(snap.id);
                         try {
-                          await createDatabaseSnapshot(snap.label);
-                          showToast(`"${snap.label}" স্ন্যাপশট ব্যাকআপ ডাউনলোড সম্পন্ন হয়েছে।`, 'success');
+                          const codePrefix = (institution.code || 'ERP').split('-')[0];
+                          const datePart = String(snap.created_at || getLocalIsoDate()).slice(0, 10);
+                          if (snap.data_payload) {
+                            triggerJsonFileDownload(
+                              snap.data_payload,
+                              `${codePrefix}-SNAPSHOT-${snap.id}-${datePart}.cdhnms-backup`
+                            );
+                            showToast(`"${resolvedLabel}" স্ন্যাপশট ব্যাকআপ ডাউনলোড সম্পন্ন হয়েছে।`, 'success');
+                          } else if (downloadEncryptedBackup) {
+                            downloadEncryptedBackup();
+                          } else {
+                            showToast('এই স্ন্যাপশটের পূর্ণাঙ্গ পেলোড সংরক্ষিত নেই।', 'warning');
+                          }
                         } catch (e: any) {
                           showToast('ব্যাকআপ ডাউনলোডে ত্রুটি: ' + (e?.message || 'অজানা ত্রুটি'), 'error');
                         } finally {
                           setDownloadingSnapId(null);
                         }
                       }}
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-100 dark:bg-slate-700 dark:hover:bg-emerald-950/80 text-slate-600 hover:text-emerald-700 transition-colors cursor-pointer disabled:opacity-50"
+                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-100 dark:bg-slate-700 dark:hover:bg-emerald-950/80 text-slate-600 hover:text-emerald-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       title="এই ব্যাকআপটি ডাউনলোড করুন"
                     >
                       <Download className={`w-4 h-4 ${downloadingSnapId === snap.id ? 'animate-bounce' : ''}`} />
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

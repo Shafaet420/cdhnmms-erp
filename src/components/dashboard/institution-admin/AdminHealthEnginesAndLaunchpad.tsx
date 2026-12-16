@@ -43,7 +43,7 @@ export const AdminHealthEnginesAndLaunchpad: React.FC<AdminHealthEnginesAndLaunc
   quickActions,
   onNavigate,
 }) => {
-  const { tenantMessagingSummary } = useERP();
+  const { tenantMessagingSummary, isOnline = true, paymentGateways = [] } = useERP();
   const smsQuota = tenantMessagingSummary?.quota;
   const smsActive = Boolean(
     (tenantMessagingSummary?.global_sms_enabled ?? true) && (smsQuota?.sms_enabled ?? true)
@@ -51,6 +51,12 @@ export const AdminHealthEnginesAndLaunchpad: React.FC<AdminHealthEnginesAndLaunc
   const smsStatusText = !smsActive
     ? 'এসএমএস: বন্ধ'
     : `এসএমএস বাকি: ${Number(smsQuota?.sms_remaining ?? 0).toLocaleString('en-US')} টি`;
+  const qrGateway = paymentGateways.find(
+    (g: any) => String(g?.provider || '').toLowerCase() === 'banglaqr'
+  );
+  const anyPaymentActive = paymentGateways.some((g: any) => Boolean(g?.is_enabled || g?.is_active));
+  const qrEnabled = qrGateway ? Boolean(qrGateway.is_enabled || qrGateway.is_active) : anyPaymentActive;
+  const qrStatusText = qrEnabled ? 'কিউআর পেমেন্ট: সক্রিয়' : 'কিউআর পেমেন্ট: নিষ্ক্রিয়';
 
   return (
     <>
@@ -58,16 +64,20 @@ export const AdminHealthEnginesAndLaunchpad: React.FC<AdminHealthEnginesAndLaunc
       <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-800 shadow-md">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              isOnline ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
+            }`}>
               <Activity className="w-5 h-5" />
             </div>
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <span>প্রাতিষ্ঠানিক সার্বিক স্ট্যাটাস ও কানেক্টিভিটি</span>
-                <span className="text-emerald-400 text-xs font-semibold">সকল সার্ভিস সচল</span>
+                <span className={`text-xs font-semibold ${isOnline ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {isOnline ? 'অনলাইন ও সচল' : 'অফলাইন মোড সক্রিয়'}
+                </span>
               </h3>
               <p className="text-xs text-slate-400 tabular-nums">
-                শিক্ষক উপস্থিতি: {teachersPresent}/{totalTeachers} জন · {smsStatusText} · কিউআর পেমেন্ট: এনাবল্ড
+                শিক্ষক উপস্থিতি: {teachersPresent}/{totalTeachers} জন · {smsStatusText} · {qrStatusText}
               </p>
             </div>
           </div>

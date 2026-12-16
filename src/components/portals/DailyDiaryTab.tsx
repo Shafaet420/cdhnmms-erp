@@ -10,6 +10,7 @@ import {
   resolveDiarySignatureForStudent,
 } from './daily-diary/dailyDiaryHelpers';
 import { isMadrasaCategory } from '../../utils/institutionCategory';
+import { getLocalIsoDate } from '../../utils/deletePermissions';
 import { DiaryHeaderAndProgress } from './daily-diary/DiaryHeaderAndProgress';
 import { DiaryLessonCardsAndFeedback } from './daily-diary/DiaryLessonCardsAndFeedback';
 import { AddDiaryEntryModal } from './daily-diary/AddDiaryEntryModal';
@@ -83,9 +84,9 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
     student?.class_id || classes[0]?.id || 'cls-01'
   );
 
-  const realTodayIso = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const realTodayIso = useMemo(() => getLocalIsoDate(), []);
   const realYesterdayIso = useMemo(
-    () => new Date(Date.now() - 86400000).toISOString().split('T')[0],
+    () => getLocalIsoDate(new Date(Date.now() - 86400000)),
     []
   );
 
@@ -125,7 +126,7 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
     )
       .sort()
       .reverse();
-    return initialDates[0] || new Date().toISOString().split('T')[0];
+    return initialDates[0] || getLocalIsoDate();
   });
 
   useEffect(() => {
@@ -207,6 +208,8 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
     classes[0];
   const isStudentEnrolledClass = student ? selectedClassId === student.class_id : false;
   const canStudentOrGuardianInteract = !student || isStudentEnrolledClass;
+  const isGuardianActor = effectiveDiaryRoles.includes('guardian');
+  const canSignAsGuardian = canStudentOrGuardianInteract && (isGuardianActor || hasDiaryWriteRole);
 
   const dateDiaries = useMemo(() => {
     return classDiaries.filter((d) => d.date === selectedDate);
@@ -240,8 +243,8 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
   const handleSetYesterday = () => setSelectedDate(secondaryDate);
 
   const handleBatchSign = () => {
-    if (!canStudentOrGuardianInteract) {
-      showToast('শুধুমাত্র শিক্ষার্থীর নিজস্ব শ্রেণির ডাইরীতে স্বাক্ষর করা যাবে।', 'warning');
+    if (!canSignAsGuardian) {
+      showToast('অভিভাবক অ্যাকাউন্ট দিয়ে লগইন করেই ডাইরীতে স্বাক্ষর করা যাবে।', 'warning');
       return;
     }
     if (dateDiaries.length === 0) {
@@ -330,6 +333,7 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
         secondaryDate={secondaryDate}
         allGuardianSigned={allGuardianSigned}
         canStudentOrGuardianInteract={canStudentOrGuardianInteract}
+        canSignAsGuardian={canSignAsGuardian}
         canAddOrEditDiary={canAddOrEditDiary}
         isStudentMode={isStudentMode}
         activeStudentKey={activeStudentKey}

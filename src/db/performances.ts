@@ -3,6 +3,7 @@ import path from 'path';
 import { initialStudentPerformances } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
 import { withKeyLock } from '../server/concurrencyLock.ts';
+import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
 
 const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'student_performances_db.json');
 
@@ -37,8 +38,39 @@ for (const perf of memoryPerformances) {
 
 let writeQueue: Promise<void> = Promise.resolve();
 
+void (async () => {
+  const fromSql = await readSqlKvJson<any[]>('store:student_performances');
+  if (Array.isArray(fromSql) && fromSql.length > 0) {
+    const existingIds = new Set(memoryPerformances.map((p) => p?.id).filter(Boolean));
+    let merged = false;
+    for (const item of fromSql) {
+      if (item && item.id && !existingIds.has(item.id)) {
+        memoryPerformances.push(item);
+        existingIds.add(item.id);
+        merged = true;
+      }
+    }
+    if (fromSql.length > memoryPerformances.length) {
+      memoryPerformances = fromSql;
+      merged = true;
+    }
+    if (merged) {
+      for (const perf of memoryPerformances) {
+        if (perf && perf.id && Array.isArray(perf.liked_actors)) {
+          for (const actor of perf.liked_actors) {
+            if (typeof actor === 'string' && actor) {
+              likedActorTracker.add(`${perf.id}::${actor}`);
+            }
+          }
+        }
+      }
+    }
+  }
+})();
+
 function savePersistedPerformancesAsync(data: any[]): Promise<void> {
   const snapshot = JSON.stringify(data, null, 2);
+  const sqlCopy = data.slice(0, 1000);
   writeQueue = writeQueue.catch(() => {}).then(async () => {
     try {
       const dir = path.dirname(DB_FILE_PATH);
@@ -49,6 +81,7 @@ function savePersistedPerformancesAsync(data: any[]): Promise<void> {
     } catch (err) {
       console.error('Error writing student_performances_db.json to server disk:', err);
     }
+    await writeSqlKvJson('store:student_performances', sqlCopy);
   });
   return writeQueue;
 }

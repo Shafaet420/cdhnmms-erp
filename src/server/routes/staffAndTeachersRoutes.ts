@@ -7,6 +7,7 @@ import {
   STAFF_MANAGEMENT_ROLES,
   blockAccountLoginIdentifiers,
   sanitizeRestrictedProfileUpdateBody,
+  hasDeleteAuthoritySession,
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import {
@@ -28,6 +29,10 @@ import {
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { validateAndNormalizeEmployeeInput } from '../studentAdmissionValidators.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import {
+  syncPrincipalAfterTeacherMutation,
+  syncPrincipalAfterTeacherDeletion,
+} from '../principalSyncServer.ts';
 
 const HR_SENSITIVE_ROLES = new Set<string>([...INSTITUTION_ADMIN_ROLES, 'accountant']);
 
@@ -131,6 +136,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
         allowRoleChanges: canEditEmployeeRoles(req),
         allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+        allowTopAdminRoles: hasDeleteAuthoritySession(req.user),
       });
       if ('error' in validation) {
         return res.status(400).json({ success: false, error: validation.error });
@@ -140,6 +146,10 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         ...validation.data,
         institution_id: tenantId,
       });
+
+      await syncPrincipalAfterTeacherMutation(tenantId, t, {
+        allowRoleSync: canEditEmployeeRoles(req),
+      }).catch(() => {});
 
       await appendServerAuditLog(req, {
         institution_id: tenantId,
@@ -200,6 +210,10 @@ export function registerStaffAndTeachersRoutes(app: Express) {
           });
         }
         const t = await updateTeacher(targetId, { photo_url: nextPhotoUrl }, tenantId);
+        await syncPrincipalAfterTeacherMutation(tenantId, t, {
+          photoExplicitlyUpdated: true,
+          allowRoleSync: false,
+        }).catch(() => {});
         await appendServerAuditLog(req, {
           institution_id: tenantId,
           action_type: 'UPDATE',
@@ -212,17 +226,42 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         return res.json({ success: true, data: t });
       }
 
+      const existingTeacherRoles = [
+        existing.role,
+        existing.metaPayload?.role,
+        ...(Array.isArray(existing.roles) ? existing.roles : []),
+        ...(Array.isArray(existing.metaPayload?.roles) ? existing.metaPayload.roles : []),
+      ].map((r) => String(r || ''));
+      const targetIsTopAdmin = existingTeacherRoles.some(
+        (r) => r === 'super_admin' || r === 'institution_admin' || r === 'principal'
+      );
+      if (
+        targetIsTopAdmin &&
+        !hasDeleteAuthoritySession(req.user) &&
+        (req.body?.role !== undefined || req.body?.roles !== undefined || req.body?.status !== undefined)
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষকের রোল বা স্ট্যাটাস পরিবর্তনের অনুমতি আপনার নেই।',
+        });
+      }
+
       const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);
       const validation = validateAndNormalizeEmployeeInput(restrictedBody, 'teacher', 'update', {
         allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
         allowRoleChanges: canEditEmployeeRoles(req),
         allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+        allowTopAdminRoles: hasDeleteAuthoritySession(req.user),
       });
       if ('error' in validation) {
         return res.status(400).json({ success: false, error: validation.error });
       }
 
       const t = await updateTeacher(targetId, validation.data, tenantId);
+      await syncPrincipalAfterTeacherMutation(tenantId, t, {
+        photoExplicitlyUpdated: Object.prototype.hasOwnProperty.call(validation.data, 'photo_url'),
+        allowRoleSync: canEditEmployeeRoles(req) && hasDeleteAuthoritySession(req.user),
+      }).catch(() => {});
 
       await appendServerAuditLog(req, {
         institution_id: tenantId,
@@ -283,6 +322,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
 
       await deleteTeacher(targetId, tenantId);
       blockAccountLoginIdentifiers(targetIds, tenantId);
+      await syncPrincipalAfterTeacherDeletion(tenantId, targetIds).catch(() => {});
 
       await appendServerAuditLog(req, {
         institution_id: tenantId,
@@ -340,6 +380,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
         allowRoleChanges: canEditEmployeeRoles(req),
         allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+        allowTopAdminRoles: hasDeleteAuthoritySession(req.user),
       });
       if ('error' in validation) {
         return res.status(400).json({ success: false, error: validation.error });
@@ -421,11 +462,32 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         return res.json({ success: true, data: s });
       }
 
+      const existingStaffRoles = [
+        existing.role,
+        existing.metaPayload?.role,
+        ...(Array.isArray(existing.roles) ? existing.roles : []),
+        ...(Array.isArray(existing.metaPayload?.roles) ? existing.metaPayload.roles : []),
+      ].map((r) => String(r || ''));
+      const targetStaffIsTopAdmin = existingStaffRoles.some(
+        (r) => r === 'super_admin' || r === 'institution_admin' || r === 'principal'
+      );
+      if (
+        targetStaffIsTopAdmin &&
+        !hasDeleteAuthoritySession(req.user) &&
+        (req.body?.role !== undefined || req.body?.roles !== undefined || req.body?.status !== undefined)
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষকের রোল বা স্ট্যাটাস পরিবর্তনের অনুমতি আপনার নেই।',
+        });
+      }
+
       const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);
       const validation = validateAndNormalizeEmployeeInput(restrictedBody, 'staff', 'update', {
         allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
         allowRoleChanges: canEditEmployeeRoles(req),
         allowSuperAdminRole: Boolean(req.user?.is_super_admin),
+        allowTopAdminRoles: hasDeleteAuthoritySession(req.user),
       });
       if ('error' in validation) {
         return res.status(400).json({ success: false, error: validation.error });

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
-import { Teacher, Staff } from '../../types';
+import { IssuedDocument, Teacher, Staff } from '../../types';
 import { PayrollManagementTab } from './PayrollManagementTab';
 import { TeacherProxyEnginePortal } from './TeacherProxyEnginePortal';
 import { TeacherDirectoryTab } from './teacher-management/TeacherDirectoryTab';
@@ -13,6 +13,7 @@ import { TeacherDocumentsModals } from './teacher-management/TeacherDocumentsMod
 import { DeleteConfirmModal } from '../common/DeleteConfirmModal';
 import {
   canDeleteTarget,
+  getLocalIsoDate,
   hasStaffManagementAuthority,
   hasSensitiveHrAuthority,
   hasPayrollViewAuthority,
@@ -46,6 +47,7 @@ export const TeacherManagement: React.FC = () => {
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
   const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
   const [selectedTeacherForCert, setSelectedTeacherForCert] = useState<Teacher | null>(null);
+  const [selectedTeacherCertDoc, setSelectedTeacherCertDoc] = useState<IssuedDocument | null>(null);
   const [selectedTeacherForIdCard, setSelectedTeacherForIdCard] = useState<Teacher | null>(null);
   const [selectedStaffForIdCard, setSelectedStaffForIdCard] = useState<Staff | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<
@@ -131,14 +133,19 @@ export const TeacherManagement: React.FC = () => {
       (s.department || '').toLowerCase().includes(normalizedQuery)
   );
 
-  const handleGenerateExperienceCert = (teacher: Teacher) => {
-    issueDocument({
+  const handleGenerateExperienceCert = async (teacher: Teacher) => {
+    const todayIso = getLocalIsoDate();
+    const certSerial = `${institution.code || 'INST'}-EXP-${institution.current_session || todayIso.slice(0, 4)}-${teacher.teacher_id}`;
+    setSelectedTeacherCertDoc(null);
+    setSelectedTeacherForCert(teacher);
+    const docRes = await issueDocument({
       institution_id: teacher.institution_id,
       document_type: 'Experience Certificate',
       recipient_id: teacher.teacher_id,
       recipient_name: teacher.name_bn,
       class_or_designation: teacher.designation,
-      issue_date: new Date().toISOString().split('T')[0],
+      serial_no: certSerial,
+      issue_date: todayIso,
       status: 'Valid',
       meta_payload: {
         department: teacher.department,
@@ -148,7 +155,9 @@ export const TeacherManagement: React.FC = () => {
       },
       digital_signature_present: true,
     });
-    setSelectedTeacherForCert(teacher);
+    if (docRes?.document) {
+      setSelectedTeacherCertDoc(docRes.document);
+    }
   };
 
   return (
@@ -303,9 +312,13 @@ export const TeacherManagement: React.FC = () => {
       <TeacherDocumentsModals
         institution={institution}
         selectedTeacherForCert={selectedTeacherForCert}
+        selectedTeacherCertDoc={selectedTeacherCertDoc}
         selectedTeacherForIdCard={selectedTeacherForIdCard}
         selectedStaffForIdCard={selectedStaffForIdCard}
-        onCloseCert={() => setSelectedTeacherForCert(null)}
+        onCloseCert={() => {
+          setSelectedTeacherForCert(null);
+          setSelectedTeacherCertDoc(null);
+        }}
         onCloseIdCard={() => setSelectedTeacherForIdCard(null)}
         onCloseStaffIdCard={() => setSelectedStaffForIdCard(null)}
       />

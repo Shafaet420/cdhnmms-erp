@@ -3,7 +3,7 @@ import { FeeStructure, FeeInvoice, AccountingTransaction, PayrollRecord } from '
 import { initialFeeStructures, initialInvoices, initialTransactions, initialPayrollRecords } from '../mock/initialData';
 import { useERP } from './ERPContext';
 import { safeStorage, fetchSettingsBundle, fetchWithAuthRetry } from '../utils/safeStorage';
-import { hasFinanceWriteAuthority, hasSensitiveHrAuthority } from '../utils/deletePermissions';
+import { getLocalIsoDate, hasFinanceWriteAuthority, hasSensitiveHrAuthority } from '../utils/deletePermissions';
 
 interface FinanceContextType {
   feeStructures: FeeStructure[];
@@ -591,7 +591,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       recipient_id: inv.student_id,
       recipient_name: inv.student_name,
       class_or_designation: inv.class_id,
-      issue_date: inv.payment_date || new Date().toISOString().split('T')[0],
+      issue_date: inv.payment_date || getLocalIsoDate(),
       qr_token: inv.qr_token || `QR-REC-${inv.invoice_no}-VERIFIED`,
       status: 'Valid',
       meta_payload: {

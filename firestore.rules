@@ -695,10 +695,18 @@ service cloud.firestore {
         'id',
         'institution_id',
         'tracking_id',
+        'application_no',
         'applicant_name_bn',
         'applicant_name_en',
+        'applicant_name_ar',
         'father_name',
+        'father_name_en',
+        'father_nid',
+        'father_occupation',
         'mother_name',
+        'mother_name_en',
+        'mother_nid',
+        'mother_occupation',
         'guardian_name',
         'guardian_mobile',
         'guardian_email',
@@ -707,14 +715,26 @@ service cloud.firestore {
         'blood_group',
         'birth_reg_no',
         'religion',
+        'class_id',
+        'applied_class_id',
         'applying_class',
         'department',
+        'department_id',
+        'department_name',
+        'section',
+        'section_id',
         'shift',
         'session',
+        'session_id',
         'previous_school',
         'present_address',
         'permanent_address',
         'photo_url',
+        'birth_cert_url',
+        'previous_marksheet_url',
+        'uploaded_documents',
+        'application_fee',
+        'payment_status',
         'notes',
         'status',
         'workflow_status',
@@ -730,9 +750,17 @@ service cloud.firestore {
       data.guardian_mobile.size() <= 20 &&
       isOptionalString(data, 'id', 128) &&
       isOptionalString(data, 'tracking_id', 64) &&
+      isOptionalString(data, 'application_no', 64) &&
       isOptionalString(data, 'applicant_name_en', 200) &&
+      isOptionalString(data, 'applicant_name_ar', 200) &&
       isOptionalString(data, 'father_name', 200) &&
+      isOptionalString(data, 'father_name_en', 200) &&
+      isOptionalString(data, 'father_nid', 32) &&
+      isOptionalString(data, 'father_occupation', 120) &&
       isOptionalString(data, 'mother_name', 200) &&
+      isOptionalString(data, 'mother_name_en', 200) &&
+      isOptionalString(data, 'mother_nid', 32) &&
+      isOptionalString(data, 'mother_occupation', 120) &&
       isOptionalString(data, 'guardian_name', 200) &&
       isOptionalString(data, 'guardian_email', 200) &&
       isOptionalString(data, 'dob', 40) &&
@@ -740,14 +768,30 @@ service cloud.firestore {
       isOptionalString(data, 'blood_group', 16) &&
       isOptionalString(data, 'birth_reg_no', 64) &&
       isOptionalString(data, 'religion', 40) &&
+      isOptionalString(data, 'class_id', 100) &&
+      isOptionalString(data, 'applied_class_id', 100) &&
       isOptionalString(data, 'applying_class', 100) &&
       isOptionalString(data, 'department', 100) &&
+      isOptionalString(data, 'department_id', 100) &&
+      isOptionalString(data, 'department_name', 120) &&
+      isOptionalString(data, 'section', 64) &&
+      isOptionalString(data, 'section_id', 64) &&
       isOptionalString(data, 'shift', 60) &&
       isOptionalString(data, 'session', 40) &&
+      isOptionalString(data, 'session_id', 40) &&
       isOptionalString(data, 'previous_school', 200) &&
       isOptionalString(data, 'present_address', 400) &&
       isOptionalString(data, 'permanent_address', 400) &&
-      isOptionalString(data, 'photo_url', 500) &&
+      isOptionalString(data, 'photo_url', 2048) &&
+      isOptionalString(data, 'birth_cert_url', 2048) &&
+      isOptionalString(data, 'previous_marksheet_url', 2048) &&
+      (!('uploaded_documents' in data) || (
+        data.uploaded_documents is list &&
+        data.uploaded_documents.size() <= 10 &&
+        (data.uploaded_documents.size() == 0 || data.uploaded_documents[0] is string || data.uploaded_documents[0] is map)
+      )) &&
+      (!('application_fee' in data) || (data.application_fee is number && data.application_fee >= 0 && data.application_fee <= 500000)) &&
+      (!('payment_status' in data) || data.payment_status == 'Unpaid') &&
       isOptionalString(data, 'notes', 1000) &&
       isOptionalString(data, 'submitted_at', 64) &&
       isOptionalString(data, 'created_at', 64) &&
@@ -765,8 +809,15 @@ service cloud.firestore {
         data.diff(existing).affectedKeys().hasOnly([
           'applicant_name_bn',
           'applicant_name_en',
+          'applicant_name_ar',
           'father_name',
+          'father_name_en',
+          'father_nid',
+          'father_occupation',
           'mother_name',
+          'mother_name_en',
+          'mother_nid',
+          'mother_occupation',
           'guardian_name',
           'guardian_mobile',
           'guardian_email',
@@ -775,25 +826,56 @@ service cloud.firestore {
           'blood_group',
           'birth_reg_no',
           'religion',
+          'class_id',
+          'applied_class_id',
           'applying_class',
           'department',
+          'department_id',
+          'department_name',
+          'section',
+          'section_id',
           'shift',
           'session',
+          'session_id',
           'previous_school',
           'present_address',
           'permanent_address',
           'photo_url',
+          'birth_cert_url',
+          'previous_marksheet_url',
+          'uploaded_documents',
           'notes',
+          'review_notes',
+          'rejection_reason',
           'status',
           'workflow_status',
+          'verified_by',
           'reviewed_by',
           'reviewed_at',
+          'approved_by',
+          'approved_at',
+          'interview_date',
+          'interview_time',
+          'interview_venue',
+          'admitted_student_id',
+          'admitted_roll_no',
+          'admission_invoice_no',
+          'official_admission_fee',
+          'application_fee',
+          'payment_status',
           'updated_at'
         ]) &&
         (!('application_no' in existing) || !('application_no' in data) || data.application_no == existing.application_no) &&
         isOptionalString(data, 'applicant_name_en', 200) &&
+        isOptionalString(data, 'applicant_name_ar', 200) &&
         isOptionalString(data, 'father_name', 200) &&
+        isOptionalString(data, 'father_name_en', 200) &&
+        isOptionalString(data, 'father_nid', 32) &&
+        isOptionalString(data, 'father_occupation', 120) &&
         isOptionalString(data, 'mother_name', 200) &&
+        isOptionalString(data, 'mother_name_en', 200) &&
+        isOptionalString(data, 'mother_nid', 32) &&
+        isOptionalString(data, 'mother_occupation', 120) &&
         isOptionalString(data, 'guardian_name', 200) &&
         isOptionalString(data, 'guardian_mobile', 30) &&
         isOptionalString(data, 'guardian_email', 200) &&
@@ -802,24 +884,57 @@ service cloud.firestore {
         isOptionalString(data, 'blood_group', 16) &&
         isOptionalString(data, 'birth_reg_no', 32) &&
         isOptionalString(data, 'religion', 40) &&
+        isOptionalString(data, 'class_id', 100) &&
+        isOptionalString(data, 'applied_class_id', 100) &&
         isOptionalString(data, 'applying_class', 80) &&
         isOptionalString(data, 'department', 120) &&
+        isOptionalString(data, 'department_id', 100) &&
+        isOptionalString(data, 'department_name', 120) &&
+        isOptionalString(data, 'section', 64) &&
+        isOptionalString(data, 'section_id', 64) &&
         isOptionalString(data, 'shift', 40) &&
         isOptionalString(data, 'session', 40) &&
+        isOptionalString(data, 'session_id', 40) &&
         isOptionalString(data, 'previous_school', 200) &&
         isOptionalString(data, 'present_address', 400) &&
         isOptionalString(data, 'permanent_address', 400) &&
-        isOptionalString(data, 'photo_url', 500) &&
+        isOptionalString(data, 'photo_url', 4096) &&
+        isOptionalString(data, 'birth_cert_url', 4096) &&
+        isOptionalString(data, 'previous_marksheet_url', 4096) &&
+        (!('uploaded_documents' in data) || (
+          data.uploaded_documents is list &&
+          data.uploaded_documents.size() <= 10 &&
+          (data.uploaded_documents.size() == 0 || data.uploaded_documents[0] is string || data.uploaded_documents[0] is map)
+        )) &&
         isOptionalString(data, 'notes', 1000) &&
+        isOptionalString(data, 'review_notes', 1000) &&
+        isOptionalString(data, 'rejection_reason', 500) &&
+        isOptionalString(data, 'verified_by', 128) &&
         isOptionalString(data, 'reviewed_by', 128) &&
         isOptionalString(data, 'reviewed_at', 64) &&
+        isOptionalString(data, 'approved_by', 128) &&
+        isOptionalString(data, 'approved_at', 64) &&
+        isOptionalString(data, 'interview_date', 40) &&
+        isOptionalString(data, 'interview_time', 40) &&
+        isOptionalString(data, 'interview_venue', 200) &&
+        isOptionalString(data, 'admitted_student_id', 64) &&
+        isOptionalString(data, 'admitted_roll_no', 32) &&
+        isOptionalString(data, 'admission_invoice_no', 64) &&
+        (!('official_admission_fee' in data) || (data.official_admission_fee is number && data.official_admission_fee >= 0 && data.official_admission_fee <= 500000)) &&
+        (!('application_fee' in data) || (data.application_fee is number && data.application_fee >= 0 && data.application_fee <= 500000)) &&
+        (!('payment_status' in data) || (data.payment_status is string && data.payment_status in ['Unpaid', 'Partial', 'Paid'])) &&
+        // Finance fields mutation guard: changing payment_status or official_admission_fee requires Finance role
+        (!data.diff(existing).affectedKeys().hasAny(['official_admission_fee', 'payment_status']) || isFinanceRole()) &&
         isOptionalString(data, 'updated_at', 64) &&
         (!('status' in data) || (data.status is string && isValidAdmissionStatusValue(data.status))) &&
         (!('workflow_status' in data) || (data.workflow_status is string && isValidAdmissionStatusValue(data.workflow_status))) &&
-        // Terminal state lock: Approved cannot be reverted or re-transitioned
-        (!('workflow_status' in existing) || existing.workflow_status != 'Approved' || !('workflow_status' in data) || data.workflow_status == 'Approved') &&
+        // Terminal state lock: already-Approved admissions are immutable audit records
+        existing.get('workflow_status', '') != 'Approved' &&
+        existing.get('status', '') != 'Approved' &&
+        // Direct Firestore approval restricted to admin roles (standard flow uses atomic Express /approve)
+        ((data.get('workflow_status', '') != 'Approved' && data.get('status', '') != 'Approved') || isSuperAdmin() || isInstitutionAdminRole()) &&
         // Rejected cannot jump directly to Approved
-        (!('workflow_status' in existing) || existing.workflow_status != 'Rejected' || !('workflow_status' in data) || data.workflow_status != 'Approved');
+        ((existing.get('workflow_status', '') != 'Rejected' && existing.get('status', '') != 'Rejected') || (data.get('workflow_status', '') != 'Approved' && data.get('status', '') != 'Approved'));
     }
 
     function isValidAttendanceDoc(data) {
@@ -921,7 +1036,11 @@ service cloud.firestore {
       isOptionalString(data, 'end_date', 40) &&
       (!('status' in data) || data.status in ['Upcoming', 'Ongoing', 'Marks Locked', 'Published']) &&
       isOptionalBool(data, 'approved_by_principal') &&
-      (!('unlock_history' in data) || (data.unlock_history is list && data.unlock_history.size() <= 50)) &&
+      (!('unlock_history' in data) || (
+        data.unlock_history is list &&
+        data.unlock_history.size() <= 50 &&
+        (data.unlock_history.size() == 0 || data.unlock_history[0] is map)
+      )) &&
       isOptionalString(data, 'last_unlocked_at', 64) &&
       isOptionalString(data, 'last_unlocked_by', 120) &&
       isOptionalString(data, 'last_unlock_reason', 400) &&
@@ -930,6 +1049,7 @@ service cloud.firestore {
       isOptionalString(data, 'locked_at', 64) &&
       isOptionalString(data, 'locked_by', 120) &&
       isOptionalString(data, 'created_by_uid', 128) &&
+      (!('metaPayload' in data) || (data.metaPayload is map && data.metaPayload.size() <= 40)) &&
       isOptionalString(data, 'created_at', 64) &&
       isOptionalString(data, 'updated_at', 64);
     }
@@ -1000,6 +1120,7 @@ service cloud.firestore {
       isOptionalBool(data, 'is_locked') &&
       isOptionalString(data, 'updated_by_uid', 128) &&
       isOptionalString(data, 'updated_by_role', 64) &&
+      (!('metaPayload' in data) || (data.metaPayload is map && data.metaPayload.size() <= 40)) &&
       isOptionalString(data, 'created_at', 64) &&
       isOptionalString(data, 'updated_at', 64);
     }
@@ -1565,12 +1686,15 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isSignedIn() && isValidId(admissionId) && (
-        isSuperAdmin() || (
-          isAdmissionManagerRole() &&
-          isResourceInSameTenant()
-        )
-      );
+      allow delete: if isSignedIn() &&
+        isValidId(admissionId) &&
+        resource.data.get('workflow_status', '') != 'Approved' &&
+        resource.data.get('status', '') != 'Approved' && (
+          isSuperAdmin() || (
+            isDeleteAuthorityRole() &&
+            isResourceInSameTenant()
+          )
+        );
     }
 
     // ==========================================

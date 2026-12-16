@@ -22,6 +22,7 @@ import { registerMessagingControlRoutes } from './src/server/routes/messagingCon
 import { registerSettingsBundleRoutes } from './src/server/routes/settingsBundleRoutes.ts';
 import { registerSettingsDiaryRoutes } from './src/server/routes/settingsDiaryRoutes.ts';
 import { registerSettingsCollectionsAndAssetRoutes } from './src/server/routes/settingsCollectionsAndAssetRoutes.ts';
+import { registerDocumentEngineRoutes } from './src/server/routes/documentEngineRoutes.ts';
 import { registerSystemSnapshotRoutes } from './src/server/routes/systemSnapshotRoutes.ts';
 import { registerDomainsRoutes } from './src/server/routes/domainsRoutes.ts';
 import { registerPublicWebsiteRoutes } from './src/server/routes/publicWebsiteRoutes.ts';
@@ -35,6 +36,7 @@ import {
   getTrustedRequestHost,
   getTrustedRequestProto,
 } from './src/server/domainService.ts';
+import { seedDatabaseIfEmpty } from './src/db/seed.ts';
 
 async function startServer() {
   const app = express();
@@ -97,10 +99,13 @@ async function startServer() {
       .map((s) => s.trim().toLowerCase().replace(/\/+$/, ''))
       .filter(Boolean)
   );
+  const isProdRuntime = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+  const allowLocalhostCors = !isProdRuntime || String(process.env.ALLOW_LOCALHOST_CORS || '').toLowerCase() === 'true';
+
   app.use((req, res, next) => {
     const requestOrigin = String(req.headers.origin || '').trim();
+    let isAllowedOrigin = false;
     if (requestOrigin) {
-      let isAllowedOrigin = false;
       try {
         const parsedOrigin = new URL(requestOrigin);
         const normalizedOrigin = `${parsedOrigin.protocol}//${parsedOrigin.host}`.toLowerCase();
@@ -112,8 +117,7 @@ async function startServer() {
         if (
           (reqHost && originHost === reqHost) ||
           (reqHostname && originHostname === reqHostname) ||
-          originHostname === 'localhost' ||
-          originHostname === '127.0.0.1' ||
+          (allowLocalhostCors && (originHostname === 'localhost' || originHostname === '127.0.0.1')) ||
           isApprovedTenantHost(originHostname) ||
           configuredOrigins.has(normalizedOrigin)
         ) {
@@ -127,12 +131,12 @@ async function startServer() {
         res.header('Access-Control-Allow-Origin', requestOrigin);
         res.header('Access-Control-Allow-Credentials', 'true');
         res.header('Vary', 'Origin');
+        res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-institution-id, x-session-token');
       }
     }
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-institution-id, x-session-token');
     if (req.method === 'OPTIONS') {
-      return res.sendStatus(204);
+      return res.sendStatus(isAllowedOrigin || !requestOrigin ? 204 : 403);
     }
     next();
   });
@@ -151,6 +155,7 @@ async function startServer() {
   registerMessagingControlRoutes(app);
   registerSettingsBundleRoutes(app);
   registerSettingsCollectionsAndAssetRoutes(app);
+  registerDocumentEngineRoutes(app);
   registerSettingsDiaryRoutes(app);
   registerSystemSnapshotRoutes(app);
   registerDomainsRoutes(app);
@@ -307,11 +312,9 @@ async function startServer() {
   const onServerListening = () => {
     console.log(`Server running on ${typeof listenTarget === 'string' ? listenTarget : `http://localhost:${listenTarget}`}`);
     setTimeout(() => {
-      import('./src/db/seed.ts')
-        .then(({ seedDatabaseIfEmpty }) => seedDatabaseIfEmpty())
-        .catch(() => {
-          // Fallback in-memory data active
-        });
+      seedDatabaseIfEmpty().catch((err: any) => {
+        console.warn('[seed] SQL seed skipped or failed (fallback active):', err?.message || err);
+      });
     }, 5000);
   };
 

@@ -1,4 +1,7 @@
 import React from 'react';
+import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
+import { toBengaliDigits } from '../../../services/documentEngine';
 import { DocumentTemplateSharedProps } from './documentRendererHelpers';
 
 interface UniversalDynamicTemplateProps extends DocumentTemplateSharedProps {
@@ -19,7 +22,15 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
   customBody,
   watermark,
   borderStyle,
-}) => (
+}) => {
+  const currentYearBn = toBengaliDigits(new Date().getFullYear());
+  const safeLogoUrl = institution.logo_url && isSafeClientUrl(institution.logo_url, true) ? institution.logo_url : '';
+  const safeSealUrl = institution.seal_url && isSafeClientUrl(institution.seal_url, true) ? institution.seal_url : '';
+  const safeControllerSig = resolvedControllerSig && isSafeClientUrl(resolvedControllerSig, true) ? resolvedControllerSig : '';
+  const rawPrincipalSig = data.user_signature || institution.signature_url || '';
+  const safePrincipalSig = rawPrincipalSig && isSafeClientUrl(rawPrincipalSig, true) ? rawPrincipalSig : '';
+
+  return (
   <div
     className="erp-a4-single-page w-[760px] min-w-[760px] min-h-[960px] p-8 bg-white relative flex flex-col justify-between overflow-hidden shadow-2xl print:border-[4px] print:shadow-none mx-auto border-[6px]"
     style={{
@@ -61,9 +72,9 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
         </div>
 
         <div className="flex-1 flex flex-col items-center">
-          {institution.logo_url && (
+          {safeLogoUrl && (
             <img
-              src={institution.logo_url}
+              src={safeLogoUrl}
               alt="Logo"
               className="w-16 h-16 object-contain mb-1 drop-shadow-md"
               onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -86,9 +97,9 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
 
         <div className="w-24 text-right flex flex-col items-end gap-1">
           <span className="text-[10px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-700 px-2 py-0.5 rounded shadow-xs">
-            EIIN: {institution.eiin || institution.eiin_or_reg_no || '১২৩৪৫৬'}
+            EIIN: {institution.eiin || institution.eiin_or_reg_no || institution.code || 'N/A'}
           </span>
-          <span className="text-[9px] text-slate-500 font-mono">সেশন: {institution.current_session || '২০২৬'}</span>
+          <span className="text-[9px] text-slate-500 font-mono">সেশন: {institution.current_session || currentYearBn}</span>
         </div>
       </div>
 
@@ -112,7 +123,7 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
       </div>
       <div className="flex items-center gap-2">
         <span className="font-bold text-emerald-900">ইস্যুর তারিখ:</span>
-        <span>{data.issue_date || data.current_date || new Date().toISOString().split('T')[0]}</span>
+        <span>{data.issue_date || data.current_date || getLocalIsoDate()}</span>
       </div>
     </div>
 
@@ -143,9 +154,9 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
     {/* Bottom Section: Official Seal & Signatures */}
     <div className="relative z-10 pt-6 mt-6 border-t-2 border-emerald-800/40 flex items-end justify-between">
       <div className="flex flex-col items-center">
-        {institution.seal_url ? (
+        {safeSealUrl ? (
           <div className="w-24 h-24 rounded-full p-1 flex items-center justify-center relative">
-            <img src={institution.seal_url} alt="Official Seal" className="w-full h-full object-contain" />
+            <img src={safeSealUrl} alt="Official Seal" className="w-full h-full object-contain" />
           </div>
         ) : (
           <div className="w-24 h-24 rounded-full border-[3px] border-amber-600 bg-gradient-to-br from-amber-50 to-emerald-50 p-1 flex flex-col items-center justify-center text-center shadow-md relative">
@@ -162,8 +173,8 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
 
       <div className="text-center">
         <div className="h-12 flex items-center justify-center">
-          {resolvedControllerSig ? (
-            <img src={resolvedControllerSig} alt="Controller Sig" className="h-10 w-auto object-contain mix-blend-multiply" />
+          {safeControllerSig ? (
+            <img src={safeControllerSig} alt="Controller Sig" className="h-10 w-auto object-contain mix-blend-multiply" />
           ) : (
             <span className="font-serif italic text-emerald-800 text-sm">Signed Digitally</span>
           )}
@@ -175,8 +186,8 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
 
       <div className="text-center">
         <div className="h-12 flex items-center justify-center">
-          {(data.user_signature || institution.signature_url) ? (
-            <img src={data.user_signature || institution.signature_url} alt="Signature" className="h-12 w-auto object-contain mix-blend-multiply" />
+          {safePrincipalSig ? (
+            <img src={safePrincipalSig} alt="Signature" className="h-12 w-auto object-contain mix-blend-multiply" />
           ) : (
             <span className="font-serif italic text-emerald-950 font-bold text-base">{isMadrasa ? 'Al-Muhtamim' : 'Principal'}</span>
           )}
@@ -196,4 +207,5 @@ export const UniversalDynamicTemplate: React.FC<UniversalDynamicTemplateProps> =
       <span className="font-bold text-emerald-800">SCAN FOR VERIFY</span>
     </div>
   </div>
-);
+  );
+};

@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { auth, signInWithEmailAndPassword, syncUserProfileToFirestore } from '../../lib/firebase-client';
-import { safeStorage, getApiHeaders, invalidateSettingsBundleCache, fetchWithAuthRetry } from '../../utils/safeStorage';
+import {
+  safeStorage,
+  getApiHeaders,
+  invalidateSettingsBundleCache,
+  fetchWithAuthRetry,
+  extractNonSecretSessionMarker,
+} from '../../utils/safeStorage';
 import {
   Institution,
   User,
@@ -14,7 +20,13 @@ import {
   verifyPasswordHash,
   validatePasswordStrength,
 } from '../../utils/securityCrypto';
-import { canDeleteTarget, isAutoLogoutExemptActor } from '../../utils/deletePermissions';
+import {
+  canDeleteTarget,
+  canManageUserTarget,
+  hasDeleteAuthority,
+  isAutoLogoutExemptActor,
+  TOP_ADMIN_ROLES,
+} from '../../utils/deletePermissions';
 import { AddAuditLogFn } from './types';
 import { DEFAULT_SYSTEM_USERS, createDefaultUserPasswordsMap } from './defaultSystemUsers';
 
@@ -465,7 +477,13 @@ export const useAuthSecurityModule = ({
   const lastActivityRef = useRef<number>(Date.now());
   const [isConcurrentSessionModalOpen, setIsConcurrentSessionModalOpen] = useState<boolean>(false);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(() => {
-    return safeStorage.getItem('cdhnms_current_session_token') || null;
+    const savedDetails = safeStorage.getJSON<any>('cdhnms_user_details', null);
+    if (savedDetails?.id) {
+      const marker = safeStorage.getItem(`cdhnms_active_session_${savedDetails.id}`);
+      if (marker) return extractNonSecretSessionMarker(marker);
+    }
+    const memToken = safeStorage.getItem('cdhnms_current_session_token');
+    return memToken ? extractNonSecretSessionMarker(memToken) : null;
   });
 
   const resetInactivityTimer = useCallback(() => {
@@ -592,16 +610,16 @@ export const useAuthSecurityModule = ({
 
   const logout = useCallback(() => {
     const existingToken = safeStorage.getItem('cdhnms_current_session_token');
-    if (existingToken) {
-      fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-session-token': existingToken,
-        },
-        body: JSON.stringify({ sessionToken: existingToken }),
-      }).catch(() => {});
-    }
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(existingToken ? { 'x-session-token': existingToken } : {}),
+      },
+      body: JSON.stringify(existingToken ? { sessionToken: existingToken } : {}),
+    }).catch(() => {});
     setCurrentUserDetails(null);
     setCurrentUserRoleState('guest' as any);
     setCurrentUserRoles([]);
@@ -964,11 +982,12 @@ export const useAuthSecurityModule = ({
       }
 
       registerSuccess();
+      const sessionMarker = extractNonSecretSessionMarker(sessionToken);
       safeStorage.removeItem('cdhnms_session_auth_proof');
       safeStorage.setItem('cdhnms_current_session_token', sessionToken);
-      safeStorage.setItem(`cdhnms_active_session_${uid}`, sessionToken);
+      safeStorage.setItem(`cdhnms_active_session_${uid}`, sessionMarker);
       invalidateSettingsBundleCache(instId);
-      setCurrentSessionId(sessionToken);
+      setCurrentSessionId(sessionMarker);
       lastActivityRef.current = Date.now();
       setIsIdleWarningOpen(false);
       setIsConcurrentSessionModalOpen(false);
@@ -988,8 +1007,10 @@ export const useAuthSecurityModule = ({
         const token = await userCredential.user.getIdToken();
         const res = await fetch('/api/users/login', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
             Authorization: `Bearer ${token}`,
+            'X-Requested-With': 'XMLHttpRequest',
             'x-institution-id': currentInstId,
             'Content-Type': 'application/json',
           },
@@ -1353,12 +1374,15 @@ export const useAuthSecurityModule = ({
       });
       const targetInst = currentUserDetails.institution_id || activeInstitutionId || institution.id || 'inst-001';
       safeStorage.removeItem('cdhnms_session_auth_proof');
-      fetch('/api/auth/password-sync', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: getApiHeaders(targetInst, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ userId, passwordHash: hashed }),
-      }).catch(() => {});
+      fetchWithAuthRetry(
+        '/api/auth/password-sync',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId, passwordHash: hashed }),
+        },
+        targetInst
+      ).catch(() => {});
       addAuditLog(
         'UPDATE',
         'SECURITY',
@@ -1371,7 +1395,7 @@ export const useAuthSecurityModule = ({
     return false;
   };
 
-  const resetUserPassword = (userId: string, newPass: string) => {
+  const resetUserPassword = (userId: string, newPass: string, opts?: { silent?: boolean }) => {
     const cleanPass = (newPass || '').trim();
     if (!cleanPass) {
       showToast('বৈধ পাসওয়ার্ড প্রদান করুন।', 'error');
@@ -1384,16 +1408,22 @@ export const useAuthSecurityModule = ({
       return updated;
     });
     const targetInst = activeInstitutionId || institution.id || 'inst-001';
-    fetch('/api/auth/password-sync', {
-      method: 'POST',
-      headers: getApiHeaders(targetInst, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ userId, passwordHash: hashed }),
-    }).catch(() => {});
+    fetchWithAuthRetry(
+      '/api/auth/password-sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, passwordHash: hashed }),
+      },
+      targetInst
+    ).catch(() => {});
     addAuditLog('UPDATE', 'SECURITY', userId, `ব্যবহারকারী ${userId}-এর পাসওয়ার্ড ক্রিপ্টোগ্রাফিক সল্টেড হ্যাশসহ রিসেট করা হয়েছে।`, {
       severity: 'high',
       compliance_tag: 'PASSWORD_RESET',
     });
-    showToast(`পাসওয়ার্ড সফলভাবে রিসেট করা হয়েছে।`, 'success');
+    if (!opts?.silent) {
+      showToast(`পাসওয়ার্ড সফলভাবে রিসেট করা হয়েছে।`, 'success');
+    }
   };
 
   const batchResetPasswords = (records: Record<string, string>) => {
@@ -1403,11 +1433,15 @@ export const useAuthSecurityModule = ({
       const clean = String(rawPass || '').trim();
       const hashed = /^[a-f0-9]{64}$/i.test(clean.replace(/^sha256\$/, '')) ? clean : hashPassword(clean || '123456');
       hashedRecords[uid] = hashed;
-      fetch('/api/auth/password-sync', {
-        method: 'POST',
-        headers: getApiHeaders(targetInst, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ userId: uid, passwordHash: hashed }),
-      }).catch(() => {});
+      fetchWithAuthRetry(
+        '/api/auth/password-sync',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: uid, passwordHash: hashed }),
+        },
+        targetInst
+      ).catch(() => {});
     }
     setUserPasswords((prev) => {
       const updated = { ...prev, ...hashedRecords };
@@ -1418,9 +1452,23 @@ export const useAuthSecurityModule = ({
   };
 
   const addCustomUser = (data: Omit<User, 'id' | 'created_at'>): User => {
+    const actorCtx = {
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
+    };
     const isSuper = currentUserRole === 'super_admin' || currentUserRoles.includes('super_admin');
-    if (!isSuper && (data.role === 'super_admin' || data.roles?.includes('super_admin'))) {
+    const hasTopAuthority = hasDeleteAuthority(actorCtx);
+    const requestedRoles = Array.from(
+      new Set([data.role, ...(Array.isArray(data.roles) ? data.roles : [])].filter(Boolean))
+    ) as string[];
+    if (!isSuper && requestedRoles.includes('super_admin')) {
       showToast('সুপার অ্যাডমিন ইউজার তৈরি করার অনুমতি আপনার নেই।', 'error');
+      throw new Error('Unauthorized');
+    }
+    if (!hasTopAuthority && requestedRoles.some((r) => TOP_ADMIN_ROLES.includes(r))) {
+      showToast('প্রতিষ্ঠান অ্যাডমিন বা মুহতামিম/অধ্যক্ষ রোল প্রদান করার অনুমতি আপনার নেই।', 'error');
       throw new Error('Unauthorized');
     }
     const currentInstId = isSuper ? data.institution_id || activeInstitutionId || institution.id || 'inst-001' : institution.id;
@@ -1440,20 +1488,24 @@ export const useAuthSecurityModule = ({
       safeStorage.setItem('cdhnms_user_passwords', JSON.stringify(next));
       return next;
     });
-    fetch('/api/auth/password-sync', {
-      method: 'POST',
-      headers: getApiHeaders(currentInstId, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        userId: newUser.id,
-        username: newUser.username,
-        email: newUser.email,
-        mobile: newUser.mobile,
-        role: newUser.role,
-        roles: newUser.roles && newUser.roles.length > 0 ? newUser.roles : [newUser.role],
-        institution_id: currentInstId,
-        passwordHash: defaultPassHash,
-      }),
-    }).catch(() => {});
+    fetchWithAuthRetry(
+      '/api/auth/password-sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: newUser.id,
+          username: newUser.username,
+          email: newUser.email,
+          mobile: newUser.mobile,
+          role: newUser.role,
+          roles: newUser.roles && newUser.roles.length > 0 ? newUser.roles : [newUser.role],
+          institution_id: currentInstId,
+          passwordHash: defaultPassHash,
+        }),
+      },
+      currentInstId
+    ).catch(() => {});
     setCustomUsers((prev) => {
       const updated = [newUser, ...prev];
       safeStorage.setItem('cdhnms_custom_users', JSON.stringify(updated));
@@ -1465,38 +1517,67 @@ export const useAuthSecurityModule = ({
   };
 
   const updateCustomUser = (id: string, updated: Partial<User>) => {
+    const actorCtx = {
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
+    };
     const isSuper = currentUserRole === 'super_admin' || currentUserRoles.includes('super_admin');
+    const hasTopAuthority = hasDeleteAuthority(actorCtx);
     const targetUser = customUsers.find((u) => u.id === id);
+    const isDeactivating =
+      typeof updated.status === 'string' && updated.status.toLowerCase() !== 'active';
     if (targetUser) {
-      if (targetUser.role === 'super_admin' && !isSuper) {
-        showToast('সুপার অ্যাডমিন একাউন্ট শুধুমাত্র সুপার অ্যাডমিন পরিবর্তন করতে পারেন।', 'error');
-        return;
-      }
-      if (!isSuper && targetUser.institution_id && targetUser.institution_id !== (institution.id || 'inst-001')) {
-        showToast('অন্য প্রতিষ্ঠানের ইউজার পরিবর্তন করার অনুমতি নেই।', 'error');
+      const managePerm = canManageUserTarget(
+        actorCtx,
+        {
+          id: targetUser.id,
+          username: targetUser.username,
+          email: targetUser.email,
+          role: targetUser.role,
+          roles: targetUser.roles,
+          institution_id: targetUser.institution_id || institution.id || 'inst-001',
+          type: 'custom',
+        },
+        { forDeactivate: isDeactivating }
+      );
+      if (!managePerm.allowed) {
+        showToast(managePerm.reason || 'এই ইউজার পরিবর্তন করার অনুমতি আপনার নেই।', 'error');
         return;
       }
     }
-    if (!isSuper && (updated.role === 'super_admin' || updated.roles?.includes('super_admin'))) {
+    const requestedRoles = Array.from(
+      new Set([updated.role, ...(Array.isArray(updated.roles) ? updated.roles : [])].filter(Boolean))
+    ) as string[];
+    if (!isSuper && requestedRoles.includes('super_admin')) {
       showToast('সুপার অ্যাডমিন রোল প্রদান করার অনুমতি নেই।', 'error');
+      return;
+    }
+    if (!hasTopAuthority && requestedRoles.some((r) => TOP_ADMIN_ROLES.includes(r))) {
+      showToast('প্রতিষ্ঠান অ্যাডমিন বা মুহতামিম/অধ্যক্ষ রোল প্রদান করার অনুমতি নেই।', 'error');
       return;
     }
     const mergedUser = targetUser ? { ...targetUser, ...updated } : null;
     if (mergedUser) {
       const targetInstId = mergedUser.institution_id || institution.id || 'inst-001';
-      fetch('/api/auth/password-sync', {
-        method: 'POST',
-        headers: getApiHeaders(targetInstId, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          userId: mergedUser.id,
-          username: mergedUser.username,
-          email: mergedUser.email,
-          mobile: mergedUser.mobile,
-          role: mergedUser.role,
-          roles: mergedUser.roles && mergedUser.roles.length > 0 ? mergedUser.roles : [mergedUser.role],
-          institution_id: targetInstId,
-        }),
-      }).catch(() => {});
+      fetchWithAuthRetry(
+        '/api/auth/password-sync',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: mergedUser.id,
+            username: mergedUser.username,
+            email: mergedUser.email,
+            mobile: mergedUser.mobile,
+            role: mergedUser.role,
+            roles: mergedUser.roles && mergedUser.roles.length > 0 ? mergedUser.roles : [mergedUser.role],
+            institution_id: targetInstId,
+          }),
+        },
+        targetInstId
+      ).catch(() => {});
     }
     setCustomUsers((prev) => {
       const next = prev.map((u) => (u.id === id ? { ...u, ...updated } : u));

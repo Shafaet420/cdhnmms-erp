@@ -8,9 +8,10 @@ import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts
 
 let memoryAdmissions: any[] = loadCollectionSync('admissions', initialAdmissions);
 
-export async function createAdmission(data: any) {
+export async function createAdmission(data: any, options?: { allowOverwrite?: boolean }) {
   const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId);
   const instStringId = resolveInstitutionStringId(instNumericId);
+  const allowOverwrite = Boolean(options?.allowOverwrite);
 
   return withKeyLock(`admissions:${instStringId}`, async () => {
     const defaultClassForTenant =
@@ -36,6 +37,13 @@ export async function createAdmission(data: any) {
     const existingSameIdIdx = memoryAdmissions.findIndex(
       a => a.id === rawId && (a.institution_id || 'inst-001') === instStringId
     );
+
+    if (existingSameIdIdx >= 0 && !allowOverwrite) {
+      const conflictErr: any = new Error('এই আইডি দিয়ে ইতোমধ্যেই একটি ভর্তি আবেদন সংরক্ষিত রয়েছে।');
+      conflictErr.code = 'DUPLICATE_ADMISSION_ID';
+      conflictErr.statusCode = 409;
+      throw conflictErr;
+    }
 
     if (existingSameIdIdx < 0) {
       const usedAppNos = new Set(
@@ -79,14 +87,13 @@ export async function createAdmission(data: any) {
       }
     };
 
-    if (existingSameIdIdx >= 0) {
-      memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
-    } else {
-      memoryAdmissions.unshift(newAdm);
-    }
-    await persistCollectionAsync('admissions', memoryAdmissions);
-
     if (!isSqlAvailable()) {
+      if (existingSameIdIdx >= 0) {
+        memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
+      } else {
+        memoryAdmissions.unshift(newAdm);
+      }
+      await persistCollectionAsync('admissions', memoryAdmissions);
       return newAdm;
     }
 
@@ -103,6 +110,12 @@ export async function createAdmission(data: any) {
           );
 
         if (existingSql.length > 0) {
+          if (!allowOverwrite) {
+            const conflictErr: any = new Error('এই আইডি দিয়ে ইতোমধ্যেই একটি ভর্তি আবেদন সংরক্ষিত রয়েছে।');
+            conflictErr.code = 'DUPLICATE_ADMISSION_ID';
+            conflictErr.statusCode = 409;
+            throw conflictErr;
+          }
           return await db
             .update(admissions)
             .set({
@@ -149,8 +162,23 @@ export async function createAdmission(data: any) {
           })
           .returning();
       });
+      if (existingSameIdIdx >= 0) {
+        memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
+      } else {
+        memoryAdmissions.unshift(newAdm);
+      }
+      await persistCollectionAsync('admissions', memoryAdmissions);
       return { ...newAdm, db_id: result[0]?.id };
-    } catch {
+    } catch (err: any) {
+      if (err?.code === 'DUPLICATE_ADMISSION_ID') {
+        throw err;
+      }
+      if (existingSameIdIdx >= 0) {
+        memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
+      } else {
+        memoryAdmissions.unshift(newAdm);
+      }
+      await persistCollectionAsync('admissions', memoryAdmissions);
       return newAdm;
     }
   });
@@ -294,6 +322,20 @@ export async function updateAdmission(id: string, data: any, tenantId?: string |
         }
         if (safePatch.guardian_mobile) {
           updatePayload.guardianMobile = safePatch.guardian_mobile;
+        }
+        if (safePatch.applicant_name_bn || safePatch.applicantNameBn) {
+          updatePayload.applicantNameBn = safePatch.applicant_name_bn || safePatch.applicantNameBn;
+        }
+        if (safePatch.applicant_name_en || safePatch.applicantNameEn) {
+          updatePayload.applicantNameEn = safePatch.applicant_name_en || safePatch.applicantNameEn;
+        }
+        if (safePatch.father_name || safePatch.father_name_bn || safePatch.guardianName) {
+          updatePayload.guardianName =
+            safePatch.father_name || safePatch.father_name_bn || safePatch.guardianName;
+        }
+        if (safePatch.class_id || safePatch.classApplied || safePatch.applied_class_id) {
+          updatePayload.classApplied =
+            safePatch.class_id || safePatch.classApplied || safePatch.applied_class_id;
         }
 
         const rows = await db

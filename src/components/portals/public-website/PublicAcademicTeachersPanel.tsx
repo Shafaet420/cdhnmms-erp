@@ -5,6 +5,7 @@ import {
   ChevronRight,
   GraduationCap,
   Users,
+  Award,
 } from 'lucide-react';
 import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 
@@ -140,7 +141,11 @@ export const PublicAcademicTeachersPanel: React.FC<PublicAcademicTeachersPanelPr
             <div
               key={t.id}
               onClick={() => setSelectedTeacherModal(t)}
-              className="bg-white dark:bg-slate-800/90 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-xs hover:shadow-md hover:border-emerald-500/50 transition-all cursor-pointer group flex flex-col justify-between"
+              className={`bg-white dark:bg-slate-800/90 rounded-2xl border overflow-hidden shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between ${
+                t.is_principal
+                  ? 'border-amber-400/80 dark:border-amber-500/60 ring-1 ring-amber-400/30 hover:border-amber-500'
+                  : 'border-slate-200 dark:border-slate-700 hover:border-emerald-500/50'
+              }`}
             >
               <div>
                 <div className="relative aspect-[4/4.2] sm:aspect-auto sm:h-52 bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -152,9 +157,16 @@ export const PublicAcademicTeachersPanel: React.FC<PublicAcademicTeachersPanelPr
                     className="w-full h-full border-0"
                     imgClassName="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
                   />
-                  <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
-                    সক্রিয় অনুষদ
-                  </div>
+                  {t.is_principal ? (
+                    <div className="absolute top-2 right-2 px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-[9px] sm:text-[10px] font-bold shadow-xs flex items-center gap-1">
+                      <Award className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                      <span>প্রতিষ্ঠান প্রধান</span>
+                    </div>
+                  ) : (
+                    <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
+                      সক্রিয় অনুষদ
+                    </div>
+                  )}
                   <div className="absolute bottom-2 left-2 px-1.5 sm:px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-white text-[9px] sm:text-[10px] font-mono">
                     ID: {t.teacher_id}
                   </div>
@@ -165,9 +177,13 @@ export const PublicAcademicTeachersPanel: React.FC<PublicAcademicTeachersPanelPr
                     <span className="text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 truncate max-w-full">
                       {t.department}
                     </span>
-                    <span className="text-[9px] sm:text-[10px] text-slate-400 font-medium">
-                      {t.experience_years} বছর অভিজ্ঞতা
-                    </span>
+                    {t.experience_years !== undefined &&
+                      t.experience_years !== null &&
+                      Number.isFinite(Number(t.experience_years)) && (
+                        <span className="text-[9px] sm:text-[10px] text-slate-400 font-medium">
+                          {t.experience_years} বছর অভিজ্ঞতা
+                        </span>
+                      )}
                   </div>
 
                   <div>

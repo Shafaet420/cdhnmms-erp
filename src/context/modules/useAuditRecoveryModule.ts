@@ -47,7 +47,8 @@ import {
   DEFAULT_INSTITUTION_HMAC_SALT,
 } from '../../utils/securityCrypto';
 import { AddAuditLogFn } from './types';
-import { hasDeleteAuthority } from '../../utils/deletePermissions';
+import { getLocalIsoDate, hasDeleteAuthority } from '../../utils/deletePermissions';
+import { CLIENT_INSTITUTION_ADMIN_ROLES, hasAnyRole } from '../../utils/examRoleGuards';
 
 interface UseAuditRecoveryModuleParams {
   activeInstitutionId: string;
@@ -103,6 +104,8 @@ export const useAuditRecoveryModule = ({
   const [allIssuedDocuments, setAllIssuedDocuments] = useState<IssuedDocument[]>(() => {
     return safeStorage.getJSON('cdhnms_docs', initialIssuedDocuments);
   });
+  const allIssuedDocumentsRef = useRef<IssuedDocument[]>(allIssuedDocuments);
+  allIssuedDocumentsRef.current = allIssuedDocuments;
 
   const issuedDocuments: IssuedDocument[] = useMemo(() => {
     const currentId = activeInstitutionId || institution.id || 'inst-001';
@@ -403,6 +406,7 @@ export const useAuditRecoveryModule = ({
             const itemInstId = String(
               payload?.institution_id ||
                 (Array.isArray(payload) ? payload[0]?.institution_id : undefined) ||
+                (Array.isArray(payload?.records) ? payload.records[0]?.institution_id : undefined) ||
                 (item as any).institution_id ||
                 currentInstId
             );
@@ -457,7 +461,20 @@ export const useAuditRecoveryModule = ({
                 res = await postJson('/api/staff', payload);
               }
             } else if (actionType.includes('ADMISSION')) {
-              if (verb === 'UPDATE' && entityId) {
+              if (payload?._approve_atomic && entityId) {
+                const { _approve_atomic: _flag, ...approveBody } = payload;
+                res = await postJson(
+                  `/api/admissions/${encodeURIComponent(entityId)}/approve`,
+                  approveBody,
+                  'POST'
+                );
+              } else if (verb === 'DELETE' && entityId) {
+                res = await fetchWithAuthRetry(
+                  `/api/admissions/${encodeURIComponent(entityId)}`,
+                  { method: 'DELETE' },
+                  itemInstId
+                );
+              } else if (verb === 'UPDATE' && entityId) {
                 res = await postJson(`/api/admissions/${encodeURIComponent(entityId)}`, payload, 'PUT');
               } else {
                 res = await postJson('/api/admissions', payload);
@@ -635,6 +652,7 @@ export const useAuditRecoveryModule = ({
       item_data: any;
       institution_id?: string;
       reason?: string;
+      silent?: boolean;
     }) => {
       const currentInstId = item.institution_id || activeInstitutionId || institution.id || 'inst-001';
       const now = new Date();
@@ -657,16 +675,18 @@ export const useAuditRecoveryModule = ({
       };
 
       setRecycleBin((prev) => [binItem, ...prev]);
-      addAuditLog(
-        'DELETE',
-        'RECYCLE_BIN',
-        item.item_id,
-        `রেকর্ড "${item.item_name}" (${item.item_type}) সফট-ডিলিট করে রিসাইকেল বিনে সংরক্ষণ করা হয়েছে। ৩০ দিনের মধ্যে পুনরুদ্ধার করা যাবে।`,
-        { severity: 'medium', compliance_tag: 'SOFT_DELETE_PROTECTION' }
-      );
-      showToast(`"${item.item_name}" রিসাইকেল বিনে সরানো হয়েছে (৩০ দিন সংরক্ষিত থাকবে)।`, 'warning');
+      if (!item.silent) {
+        addAuditLog(
+          'DELETE',
+          'RECYCLE_BIN',
+          item.item_id,
+          `রেকর্ড "${item.item_name}" (${item.item_type}) সফট-ডিলিট করে রিসাইকেল বিনে সংরক্ষণ করা হয়েছে। ৩০ দিনের মধ্যে পুনরুদ্ধার করা যাবে।`,
+          { severity: 'medium', compliance_tag: 'SOFT_DELETE_PROTECTION' }
+        );
+        showToast(`"${item.item_name}" রিসাইকেল বিনে সরানো হয়েছে (৩০ দিন সংরক্ষিত থাকবে)।`, 'warning');
+      }
     },
-    [activeInstitutionId, institution.id, currentUserDetails?.name, currentUserRole, addAuditLog]
+    [activeInstitutionId, institution.id, currentUserDetails?.name, currentUserRole, addAuditLog, showToast]
   );
 
   const restoreFromRecycleBin = useCallback(
@@ -691,7 +711,63 @@ export const useAuditRecoveryModule = ({
         return false;
       }
 
+      const prevBinSnapshot = recycleBin;
       setRecycleBin((prev) => prev.filter((b) => b.id !== binId));
+
+      if (target.item_type === 'document' && target.item_data) {
+        const prevDocsSnapshot = allIssuedDocumentsRef.current;
+        const preservedStatus =
+          target.item_data.status === 'Pending' ? 'Pending' : 'Revoked';
+        const restoredDoc: IssuedDocument = {
+          ...target.item_data,
+          status: preservedStatus,
+          institution_id: target.institution_id || currentInstId,
+        };
+        setAllIssuedDocuments((prev) => {
+          const next = [restoredDoc, ...prev.filter((d) => d.id !== restoredDoc.id)];
+          safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
+          return next;
+        });
+
+        void fetchWithAuthRetry(
+          '/api/documents/restore',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ document: restoredDoc }),
+          },
+          restoredDoc.institution_id
+        )
+          .then(async (res) => {
+            const json = await res.json().catch(() => null);
+            if (res.ok && json?.success) {
+              if (Array.isArray(json?.data?.issuedDocuments)) {
+                applyServerTenantDocs(json.data.issuedDocuments, restoredDoc.institution_id);
+              }
+              addAuditLog(
+                'RESTORE',
+                'RECYCLE_BIN',
+                target.item_id,
+                `রেকর্ড "${target.item_name}" (${target.item_type}) রিসাইকেল বিন থেকে মূল স্ট্যাটাসে (${preservedStatus}) সফলভাবে পুনরুদ্ধার করা হয়েছে।`,
+                { severity: 'low', compliance_tag: 'RECYCLE_BIN_RESTORATION' }
+              );
+              window.dispatchEvent(new CustomEvent('cdhnms_recycle_bin_restore', { detail: target }));
+              showToast(`"${target.item_name}" মূল স্ট্যাটাসে (${preservedStatus}) সফলভাবে পুনরুদ্ধার করা হয়েছে।`, 'success');
+            } else {
+              setAllIssuedDocuments(prevDocsSnapshot);
+              safeStorage.setItem('cdhnms_docs', JSON.stringify(prevDocsSnapshot));
+              setRecycleBin(prevBinSnapshot);
+              showToast(String(json?.error || 'সার্ভারে ডকুমেন্ট পুনরুদ্ধার করা যায়নি।'), 'error');
+            }
+          })
+          .catch(() => {
+            setAllIssuedDocuments(prevDocsSnapshot);
+            safeStorage.setItem('cdhnms_docs', JSON.stringify(prevDocsSnapshot));
+            setRecycleBin(prevBinSnapshot);
+            showToast('নেটওয়ার্ক ত্রুটির কারণে সার্ভারে ডকুমেন্ট পুনরুদ্ধার করা যায়নি।', 'error');
+          });
+        return true;
+      }
 
       addAuditLog(
         'RESTORE',
@@ -885,8 +961,19 @@ export const useAuditRecoveryModule = ({
         securitySettings.hmac_secret_salt || DEFAULT_INSTITUTION_HMAC_SALT
       );
 
+      const totalRecords = Object.values(snapshotPkg.record_counts || {}).reduce(
+        (sum, n) => sum + (Number(n) || 0),
+        0
+      );
+      const payloadSizeKb = Math.max(1, Math.round(JSON.stringify(snapshotPkg).length / 1024));
+      const cleanLabel = (notes || '').trim() || 'ম্যানুয়াল ডাটাবেস স্ন্যাপশট';
+
       const snapshotRecord: DatabaseSnapshot = {
         id: `snap-${Date.now()}`,
+        label: cleanLabel,
+        trigger: cleanLabel.includes('দৈনিক') || cleanLabel.includes('ক্রোন') ? 'daily_cron' : 'manual',
+        size_kb: payloadSizeKb,
+        records_count: totalRecords,
         created_at: snapshotPkg.created_at,
         institution_id: currentInstId,
         institution_name: institution.name_bn,
@@ -921,7 +1008,7 @@ export const useAuditRecoveryModule = ({
         'SNAPSHOT',
         'DISASTER_RECOVERY',
         snapshotRecord.id,
-        `স্বয়ংক্রিয় ক্লাউড স্ন্যাপশট ও এনক্রিপ্টেড ডাটাবেস ব্যাকআপ সম্পন্ন। মোট রেকর্ড: ${Object.values(snapshotPkg.record_counts).reduce((a, b) => a + b, 0)} টি। ${notes ? `(${notes})` : ''}`,
+        `স্বয়ংক্রিয় ক্লাউড স্ন্যাপশট ও এনক্রিপ্টেড ডাটাবেস ব্যাকআপ সম্পন্ন। মোট রেকর্ড: ${totalRecords} টি। ${notes ? `(${notes})` : ''}`,
         { severity: 'low', compliance_tag: 'AUTOMATED_DATABASE_SNAPSHOT' }
       );
 
@@ -941,12 +1028,22 @@ export const useAuditRecoveryModule = ({
   );
 
   const downloadEncryptedBackup = useCallback(() => {
+    const canBackup = hasDeleteAuthority({
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
+    });
+    if (!canBackup) {
+      showToast('এনক্রিপ্টেড ব্যাকআপ ডাউনলোডের অনুমতি শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন ও প্রধান শিক্ষকের রয়েছে।', 'error');
+      return;
+    }
     const snap = createDatabaseSnapshot('ব্যবহারকারী কর্তৃক অফসাইট ডাউনলোড');
     const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(snap.data_payload, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
     const codePrefix = (institution.code || 'ERP').split('-')[0];
-    downloadAnchor.setAttribute('download', `${codePrefix}-BACKUP-${institution.code || 'INST'}-${new Date().toISOString().split('T')[0]}.cdhnms-backup`);
+    downloadAnchor.setAttribute('download', `${codePrefix}-BACKUP-${institution.code || 'INST'}-${getLocalIsoDate()}.cdhnms-backup`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -959,10 +1056,33 @@ export const useAuditRecoveryModule = ({
       { severity: 'medium', compliance_tag: 'OFFSITE_BACKUP_DOWNLOAD' }
     );
     showToast('এনক্রিপ্টেড ব্যাকআপ ফাইল (.cdhnms-backup) ডাউনলোড সম্পন্ন!', 'success');
-  }, [createDatabaseSnapshot, institution.code, addAuditLog]);
+  }, [
+    createDatabaseSnapshot,
+    institution.code,
+    institution.id,
+    activeInstitutionId,
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles,
+    addAuditLog,
+    showToast,
+  ]);
 
   const restoreFromSnapshotPackage = useCallback(
     async (pkg: any): Promise<{ success: boolean; message: string }> => {
+      const canRestore = hasDeleteAuthority({
+        currentUserDetails,
+        currentUserRole,
+        currentUserRoles,
+        activeInstitutionId: activeInstitutionId || institution.id || 'inst-001',
+      });
+      if (!canRestore) {
+        return {
+          success: false,
+          message: 'ডাটাবেস রিস্টোর করার অনুমতি শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন ও প্রধান শিক্ষকের রয়েছে।',
+        };
+      }
+
       const verified = verifySnapshotPackage(pkg, securitySettings.hmac_secret_salt || DEFAULT_INSTITUTION_HMAC_SALT);
       if (!verified.isValid) {
         return { success: false, message: verified.message };
@@ -970,7 +1090,15 @@ export const useAuditRecoveryModule = ({
 
       try {
         const rawPayload = pkg.payload || {};
-        const targetInstId = rawPayload?.institution?.id || pkg.institution_id || activeInstitutionId || institution.id || 'inst-001';
+        const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+        const packageInstId = rawPayload?.institution?.id || pkg.institution_id || currentInstId;
+        if (!isSuperAdminUser && packageInstId !== currentInstId) {
+          return {
+            success: false,
+            message: 'অন্য প্রতিষ্ঠানের ব্যাকআপ ফাইল বর্তমান প্রতিষ্ঠানে রিস্টোর করার অনুমতি নেই।',
+          };
+        }
+        const targetInstId = isSuperAdminUser ? packageInstId : currentInstId;
         const filterTenantOnly = (arr: any[]) =>
           arr
             .filter((item) => item && (!item.institution_id || item.institution_id === targetInstId || item.institution_id === 'all'))
@@ -1174,40 +1302,61 @@ export const useAuditRecoveryModule = ({
         return { success: false, message: `পুনরুদ্ধার প্রক্রিয়া ব্যর্থ: ${err.message}` };
       }
     },
-    [securitySettings.hmac_secret_salt, activeInstitutionId, institution.id, addAuditLog, setInstitution, onRestoreWebsiteConfig]
+    [
+      securitySettings.hmac_secret_salt,
+      activeInstitutionId,
+      institution.id,
+      isSuperAdminUser,
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      addAuditLog,
+      setInstitution,
+      onRestoreWebsiteConfig,
+    ]
   );
 
-  // Issued Documents handlers
-  const syncIssuedDocsToServer = (docs: IssuedDocument[], targetInstId: string) => {
-    const tenantDocs = docs.filter((d) => (d.institution_id || 'inst-001') === targetInstId);
-    fetchWithAuthRetry(
-      '/api/settings/collections',
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ issuedDocuments: tenantDocs }),
-      },
-      targetInstId
-    ).catch((err) => console.warn('Issued documents sync fallback:', err));
+  // Issued Documents handlers — atomic dedicated routes with rollback & audit logging
+  const applyServerTenantDocs = (serverTenantDocs: IssuedDocument[], targetInstId: string) => {
+    setAllIssuedDocuments((prev) => {
+      const others = prev.filter((d) => (d.institution_id || 'inst-001') !== targetInstId);
+      const next = [...serverTenantDocs, ...others];
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
+      return next;
+    });
+    invalidateSettingsBundleCache(targetInstId);
   };
 
-  const issueDocument = (doc: Partial<IssuedDocument> & { recipient_id: string; recipient_name: string; document_type: any }) => {
-    const currentId = doc.institution_id || activeInstitutionId || institution.id || 'inst-001';
+  const buildOptimisticDoc = (
+    doc: Partial<IssuedDocument> & { recipient_id: string; recipient_name: string; document_type: any },
+    currentId: string,
+    idx = 0
+  ): IssuedDocument => {
     const isPendingRequest = doc.status === 'Pending';
-    const newDoc: IssuedDocument = {
-      id: doc.id || `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    return {
+      id: doc.id || `doc-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
       institution_id: currentId,
       document_type: doc.document_type,
       recipient_id: doc.recipient_id,
       recipient_name: doc.recipient_name,
       class_or_designation: doc.class_or_designation || '',
-      issue_date: doc.issue_date || new Date().toISOString().split('T')[0],
-      serial_no: doc.serial_no || `${isPendingRequest ? 'REQ' : 'DOC'}${Date.now().toString().substring(5)}`,
-      qr_token: doc.qr_token || `VERIFY-${doc.recipient_id}-${Date.now().toString(36).toUpperCase()}`,
+      issue_date: doc.issue_date || getLocalIsoDate(),
+      serial_no: doc.serial_no || `${isPendingRequest ? 'REQ' : 'DOC'}${Date.now().toString().substring(5)}${idx}`,
+      qr_token: doc.qr_token || `VERIFY-${doc.recipient_id}-${Date.now().toString(36).toUpperCase()}-${idx}`,
       status: doc.status || 'Valid',
       digital_signature_present: isPendingRequest ? false : (doc.digital_signature_present ?? true),
       meta_payload: doc.meta_payload || {},
     };
+  };
+
+  const issueDocument = async (
+    doc: Partial<IssuedDocument> & { recipient_id: string; recipient_name: string; document_type: any }
+  ): Promise<{ success: boolean; document?: IssuedDocument; error?: string }> => {
+    const currentId = doc.institution_id || activeInstitutionId || institution.id || 'inst-001';
+    const isPendingRequest = doc.status === 'Pending';
+    const newDoc = buildOptimisticDoc(doc, currentId, 0);
+    const prevSnapshot = allIssuedDocumentsRef.current;
+
     setAllIssuedDocuments((prev) => {
       const next = [
         newDoc,
@@ -1226,39 +1375,216 @@ export const useAuditRecoveryModule = ({
         }),
       ];
       safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
-      if (isPendingRequest) {
-        fetchWithAuthRetry(
-          '/api/settings/document-request',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newDoc),
-          },
-          currentId
-        ).catch((err) => console.warn('Document request sync fallback:', err));
-      } else {
-        syncIssuedDocsToServer(next, currentId);
-      }
       return next;
     });
-    return newDoc;
+
+    const isAuthenticatedSession = Boolean(currentUserDetails?.id || isSuperAdminUser);
+    if (!isAuthenticatedSession) {
+      return { success: true, document: newDoc };
+    }
+
+    const endpoint = isPendingRequest ? '/api/settings/document-request' : '/api/documents/issue';
+    const bodyPayload = isPendingRequest ? newDoc : { document: newDoc };
+    try {
+      const res = await fetchWithAuthRetry(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bodyPayload),
+        },
+        currentId
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        if (Array.isArray(json?.data?.issuedDocuments)) {
+          applyServerTenantDocs(json.data.issuedDocuments, currentId);
+        }
+        const confirmedDoc: IssuedDocument = json?.data?.document || newDoc;
+        addAuditLog(
+          'CREATE',
+          'DocumentEngine',
+          confirmedDoc.serial_no,
+          `${isPendingRequest ? 'ডকুমেন্ট আবেদন' : 'ডকুমেন্ট ইস্যু/অনুমোদন'}: ${confirmedDoc.document_type} (#${confirmedDoc.serial_no}) — ${confirmedDoc.recipient_name}`,
+          { severity: 'low', compliance_tag: isPendingRequest ? 'DOCUMENT_REQUEST' : 'DOCUMENT_ISSUED' }
+        );
+        return { success: true, document: confirmedDoc };
+      }
+      // Rollback optimistic update on server rejection (e.g. 403 / 409)
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = String(json?.error || 'সার্ভারে ডকুমেন্ট সংরক্ষণ করা যায়নি।');
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    } catch {
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = 'নেটওয়ার্ক ত্রুটির কারণে সার্ভারে ডকুমেন্ট সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।';
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    }
   };
 
-  const deleteDocument = (id: string) => {
-    const currentId = activeInstitutionId || institution.id || 'inst-001';
+  const issueDocumentsBatch = async (
+    docs: Array<Partial<IssuedDocument> & { recipient_id: string; recipient_name: string; document_type: any }>
+  ): Promise<{ success: boolean; count: number; error?: string }> => {
+    if (!Array.isArray(docs) || docs.length === 0) {
+      return { success: false, count: 0, error: 'ইস্যু করার জন্য কোনো ডকুমেন্ট নির্বাচন করা হয়নি।' };
+    }
+    const currentId = docs[0]?.institution_id || activeInstitutionId || institution.id || 'inst-001';
+    const prevSnapshot = allIssuedDocumentsRef.current;
+    const optimisticBatch = docs.map((d, idx) => buildOptimisticDoc(d, d.institution_id || currentId, idx));
+    const batchIds = new Set(optimisticBatch.map((d) => d.id));
+
     setAllIssuedDocuments((prev) => {
-      const target = prev.find((d) => d.id === id);
+      const next = [...optimisticBatch, ...prev.filter((d) => !batchIds.has(d.id))];
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
+      return next;
+    });
+
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/documents/issue',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ documents: optimisticBatch }),
+        },
+        currentId
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        if (Array.isArray(json?.data?.issuedDocuments)) {
+          applyServerTenantDocs(json.data.issuedDocuments, currentId);
+        }
+        addAuditLog(
+          'CREATE',
+          'DocumentEngine',
+          `batch-${optimisticBatch.length}`,
+          `বাল্ক ডকুমেন্ট আর্কাইভ: ${optimisticBatch.length}টি ${optimisticBatch[0]?.document_type || 'ডকুমেন্ট'} ইস্যু ও সংরক্ষিত।`,
+          { severity: 'low', compliance_tag: 'BULK_DOCUMENTS_ISSUED' }
+        );
+        return { success: true, count: optimisticBatch.length };
+      }
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = String(json?.error || 'সার্ভারে বাল্ক ডকুমেন্ট সংরক্ষণ করা যায়নি।');
+      showToast(errMsg, 'error');
+      return { success: false, count: 0, error: errMsg };
+    } catch {
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = 'নেটওয়ার্ক ত্রুটির কারণে সার্ভারে বাল্ক ডকুমেন্ট সংরক্ষণ করা যায়নি।';
+      showToast(errMsg, 'error');
+      return { success: false, count: 0, error: errMsg };
+    }
+  };
+
+  const deleteDocument = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    const currentId = activeInstitutionId || institution.id || 'inst-001';
+    const prevSnapshot = allIssuedDocumentsRef.current;
+    const target = prevSnapshot.find((d) => d.id === id);
+    if (!target) return { success: false, error: 'ডকুমেন্টটি খুঁজে পাওয়া যায়নি।' };
+
+    const canDelete =
+      isSuperAdminUser ||
+      hasDeleteAuthority({
+        currentUserRole,
+        currentUserRoles,
+        currentUserDetails,
+        activeInstitutionId: currentId,
+      });
+    if (!canDelete) {
+      const errMsg = 'অননুমোদিত: আর্কাইভ থেকে ডকুমেন্ট মুছে ফেলার অনুমতি কেবল অধ্যক্ষ বা প্রতিষ্ঠান অ্যাডমিনের।';
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    }
+
+    if (target.status === 'Valid') {
+      const errMsg = 'বৈধ (Valid) সনদ সরাসরি মুছা যাবে না। প্রথমে সনদটি বাতিল (Revoke) করুন।';
+      showToast(errMsg, 'warning');
+      return { success: false, error: errMsg };
+    }
+
+    const targetInstId = target.institution_id || currentId;
+    setAllIssuedDocuments((prev) => {
       const next = prev.filter((d) => d.id !== id);
       safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
-      syncIssuedDocsToServer(next, target?.institution_id || currentId);
       return next;
     });
+
+    try {
+      const res = await fetchWithAuthRetry(
+        `/api/documents/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+        targetInstId
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        if (Array.isArray(json?.data?.issuedDocuments)) {
+          applyServerTenantDocs(json.data.issuedDocuments, targetInstId);
+        }
+        moveToRecycleBin({
+          item_type: 'document',
+          item_id: target.id,
+          item_name: `${target.document_type} (#${target.serial_no}) — ${target.recipient_name}`,
+          item_subtext: target.class_or_designation || target.recipient_id,
+          item_data: target,
+          institution_id: targetInstId,
+          reason: 'আর্কাইভ থেকে ডকুমেন্ট অপসারণ',
+          silent: true,
+        });
+        addAuditLog(
+          'DELETE',
+          'DocumentEngine',
+          target.serial_no || target.id,
+          `আর্কাইভ থেকে ডকুমেন্ট অপসারণ (রিসাইকেল বিনে সংরক্ষিত): ${target.document_type} (#${target.serial_no}) — ${target.recipient_name}`,
+          { severity: 'high', compliance_tag: 'DOCUMENT_DELETED' }
+        );
+        showToast('ডকুমেন্টটি আর্কাইভ থেকে অপসারণ করে রিসাইকেল বিনে সংরক্ষণ করা হয়েছে।', 'info');
+        return { success: true };
+      }
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = String(json?.error || 'সার্ভার থেকে ডকুমেন্ট মুছা যায়নি।');
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    } catch {
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = 'নেটওয়ার্ক ত্রুটির কারণে সার্ভার থেকে ডকুমেন্ট মুছা যায়নি।';
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    }
   };
 
-  const revokeDocument = (id: string, reason?: string) => {
+  const revokeDocument = async (
+    id: string,
+    reason?: string
+  ): Promise<{ success: boolean; error?: string }> => {
     const currentId = activeInstitutionId || institution.id || 'inst-001';
+    const canRevoke =
+      isSuperAdminUser ||
+      hasAnyRole(currentUserRole, currentUserRoles, [
+        ...CLIENT_INSTITUTION_ADMIN_ROLES,
+        'office_staff',
+        'accountant',
+        'exam_controller',
+        'admission_officer',
+      ]);
+    if (!canRevoke) {
+      const errMsg = 'অননুমোদিত: ডকুমেন্ট বাতিল (Revoke) করার অনুমতি আপনার নেই।';
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    }
+    const prevSnapshot = allIssuedDocumentsRef.current;
+    const target = prevSnapshot.find((d) => d.id === id);
+    if (!target) return { success: false, error: 'ডকুমেন্টটি খুঁজে পাওয়া যায়নি।' };
+
+    const targetInstId = target.institution_id || currentId;
+    const cleanReason = reason || 'অফিসিয়াল প্রত্যাহার ও বাতিল';
+
     setAllIssuedDocuments((prev) => {
-      const target = prev.find((d) => d.id === id);
       const next = prev.map((d) => {
         if (d.id === id) {
           return {
@@ -1266,7 +1592,7 @@ export const useAuditRecoveryModule = ({
             status: 'Revoked' as const,
             meta_payload: {
               ...(d.meta_payload || {}),
-              revocation_reason: reason || 'অফিসিয়াল প্রত্যাহার ও বাতিল',
+              revocation_reason: cleanReason,
               revoked_at: new Date().toISOString(),
             },
           };
@@ -1274,9 +1600,45 @@ export const useAuditRecoveryModule = ({
         return d;
       });
       safeStorage.setItem('cdhnms_docs', JSON.stringify(next));
-      syncIssuedDocsToServer(next, target?.institution_id || currentId);
       return next;
     });
+
+    try {
+      const res = await fetchWithAuthRetry(
+        `/api/documents/${encodeURIComponent(id)}/revoke`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: cleanReason }),
+        },
+        targetInstId
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        if (Array.isArray(json?.data?.issuedDocuments)) {
+          applyServerTenantDocs(json.data.issuedDocuments, targetInstId);
+        }
+        addAuditLog(
+          'UPDATE',
+          'DocumentEngine',
+          target.serial_no || target.id,
+          `ডকুমেন্ট বাতিল (Revoked): ${target.document_type} (#${target.serial_no}) — ${target.recipient_name} | কারণ: ${cleanReason}`,
+          { severity: 'medium', compliance_tag: 'DOCUMENT_REVOKED' }
+        );
+        return { success: true };
+      }
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = String(json?.error || 'সার্ভারে ডকুমেন্ট বাতিল করা যায়নি।');
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    } catch {
+      setAllIssuedDocuments(prevSnapshot);
+      safeStorage.setItem('cdhnms_docs', JSON.stringify(prevSnapshot));
+      const errMsg = 'নেটওয়ার্ক ত্রুটির কারণে সার্ভারে ডকুমেন্ট বাতিল করা যায়নি।';
+      showToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    }
   };
 
   const myCurrentInstId = activeInstitutionId || institution.id || 'inst-001';
@@ -1317,6 +1679,7 @@ export const useAuditRecoveryModule = ({
     setAllIssuedDocuments,
     issuedDocuments,
     issueDocument,
+    issueDocumentsBatch,
     deleteDocument,
     revokeDocument,
     isOnline,

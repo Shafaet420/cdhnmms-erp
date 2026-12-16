@@ -14,6 +14,12 @@ import { LayoutTheme, PublicWebsiteTab } from '../types';
 
 interface PublicHomeStatsStripProps {
   institution: any;
+  publicStats?: {
+    totalStudents: number;
+    activeTeachers: number;
+    publishedExamPassRate: number | null;
+    evaluatedStudentsCount: number;
+  } | null;
   isMadrasa: boolean;
   activeLayoutTheme: LayoutTheme;
   notices: any[];
@@ -31,6 +37,7 @@ interface PublicHomeStatsStripProps {
 
 export const PublicHomeStatsStrip: React.FC<PublicHomeStatsStripProps> = ({
   institution,
+  publicStats,
   isMadrasa,
   activeLayoutTheme,
   notices,
@@ -81,10 +88,27 @@ export const PublicHomeStatsStrip: React.FC<PublicHomeStatsStripProps> = ({
       );
       if (allPassed) passedStudentsCount++;
     });
-    const passRateVal =
+    const localPassRateVal =
       evaluatedStudentsCount > 0
         ? `${Math.round((passedStudentsCount / evaluatedStudentsCount) * 100)}%`
         : 'প্রযোজ্য নয়';
+    const passRateVal =
+      publicStats &&
+      typeof publicStats.evaluatedStudentsCount === 'number' &&
+      publicStats.evaluatedStudentsCount > 0 &&
+      typeof publicStats.publishedExamPassRate === 'number'
+        ? `${publicStats.publishedExamPassRate}%`
+        : localPassRateVal;
+    const totalStudentsCount =
+      publicStats && typeof publicStats.totalStudents === 'number'
+        ? publicStats.totalStudents
+        : students.length;
+    const activeTeachersCount =
+      activeTeachers.length > 0
+        ? activeTeachers.length
+        : publicStats && typeof publicStats.activeTeachers === 'number'
+        ? publicStats.activeTeachers
+        : 0;
     const deptSummary =
       instDepartments.length > 0
         ? instDepartments
@@ -98,14 +122,14 @@ export const PublicHomeStatsStrip: React.FC<PublicHomeStatsStripProps> = ({
     return [
       {
         label: 'মোট শিক্ষার্থী',
-        value: `${students.length}`,
+        value: `${totalStudentsCount}`,
         sub: deptSummary,
         icon: Users,
         color: 'text-emerald-600',
       },
       {
         label: isMadrasa ? 'অভিজ্ঞ উস্তাদ ও শিক্ষক' : 'অভিজ্ঞ শিক্ষকমণ্ডলী',
-        value: `${activeTeachers.length}`,
+        value: `${activeTeachersCount}`,
         sub: isMadrasa ? 'প্রশিক্ষিত ও অভিজ্ঞ অনুষদ' : 'উচ্চশিক্ষিত ও প্রশিক্ষিত অনুষদ',
         icon: GraduationCap,
         color: 'text-amber-600',

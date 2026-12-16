@@ -1,4 +1,7 @@
 import React from 'react';
+import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
+import { toBengaliDigits } from '../../../services/documentEngine';
 import { DocumentTemplateSharedProps } from './documentRendererHelpers';
 
 export const AdmissionFormTemplate: React.FC<DocumentTemplateSharedProps> = ({
@@ -6,14 +9,19 @@ export const AdmissionFormTemplate: React.FC<DocumentTemplateSharedProps> = ({
   institution,
   isMadrasa,
   qrDataUrl,
-}) => (
+}) => {
+  const currentYearBn = toBengaliDigits(new Date().getFullYear());
+  const safeLogoUrl = institution.logo_url && isSafeClientUrl(institution.logo_url, true) ? institution.logo_url : '';
+  const safeApplicantPhoto = data.photo_url && isSafeClientUrl(data.photo_url, true) ? data.photo_url : '';
+
+  return (
   <div className="erp-a4-single-page w-[760px] min-w-[760px] min-h-[960px] p-7 bg-white relative flex flex-col justify-between overflow-hidden shadow-xl border-2 border-emerald-900 mx-auto print:shadow-none">
     <div>
       <div className="flex items-start justify-between border-b-2 border-emerald-800 pb-4 mb-4 gap-4">
         <div className="flex items-center gap-3">
-          {institution.logo_url && (
+          {safeLogoUrl && (
             <img
-              src={institution.logo_url}
+              src={safeLogoUrl}
               alt="Logo"
               className="w-16 h-16 object-contain"
               onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -33,8 +41,8 @@ export const AdmissionFormTemplate: React.FC<DocumentTemplateSharedProps> = ({
 
         {/* Photo box */}
         <div className="w-28 h-32 border-2 border-dashed border-emerald-800/80 rounded bg-slate-50 flex flex-col items-center justify-center p-1 shrink-0 text-center overflow-hidden relative">
-          {data.photo_url ? (
-            <img src={data.photo_url} alt="Applicant" className="w-full h-full object-cover rounded" />
+          {safeApplicantPhoto ? (
+            <img src={safeApplicantPhoto} alt="Applicant" className="w-full h-full object-cover rounded" />
           ) : (
             <div className="text-[10px] text-slate-500 flex flex-col items-center justify-center p-2">
               <span>পাসপোর্ট সাইজ ছবি</span>
@@ -57,17 +65,17 @@ export const AdmissionFormTemplate: React.FC<DocumentTemplateSharedProps> = ({
             </strong>
           </span>
           <span>
-            শিক্ষাবর্ষ: <strong className="font-bold">{data.session || data.session_id || institution.current_session || '২০২৬'}</strong>
+            শিক্ষাবর্ষ: <strong className="font-bold">{data.session || data.session_id || institution.current_session || currentYearBn}</strong>
           </span>
           <span>
             আবেদনের তারিখ:{' '}
             <strong className="font-mono font-bold">
               {(() => {
                 const rawDate = data.submitted_at || data.application_date;
-                if (!rawDate) return new Date().toISOString().split('T')[0];
+                if (!rawDate) return getLocalIsoDate();
                 const d = new Date(rawDate);
                 if (Number.isNaN(d.getTime())) return String(rawDate);
-                return d.toISOString().split('T')[0];
+                return getLocalIsoDate(d);
               })()}
             </strong>
           </span>
@@ -80,7 +88,7 @@ export const AdmissionFormTemplate: React.FC<DocumentTemplateSharedProps> = ({
           <div className="bg-emerald-800 text-white font-bold px-3 py-1 text-[11px] uppercase tracking-wider flex justify-between">
             <span>১. আবেদনকারী শিক্ষার্থীর তথ্য (Applicant Information)</span>
             <span className="text-emerald-200 text-[10px]">
-              ভর্তিচ্ছু শ্রেণি: {data.class_name || (isMadrasa ? 'নূরানী ১ম শ্রেণি' : '১ম শ্রেণি')}
+              ভর্তিচ্ছু শ্রেণি: {data.class_name || 'প্রযোজ্য শ্রেণি'}
               {data.section ? ` (শাখা: ${data.section})` : ''}
               {data.department_name ? ` • ${data.department_name}` : ''}
             </span>
@@ -182,4 +190,5 @@ export const AdmissionFormTemplate: React.FC<DocumentTemplateSharedProps> = ({
       </div>
     </div>
   </div>
-);
+  );
+};

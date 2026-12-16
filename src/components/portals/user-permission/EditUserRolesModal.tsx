@@ -11,16 +11,19 @@ import {
 } from 'lucide-react';
 import { UserRole } from '../../../types';
 import { PERMISSION_GROUPS, ROLE_METAS } from './rbacMetadata';
+import { TOP_ADMIN_ROLES } from '../../../utils/deletePermissions';
 
 interface EditUserRolesModalProps {
   selectedUser: any | null;
   onClose: () => void;
   isSuperAdmin: boolean;
+  hasTopAdminAuthority?: boolean;
+  isSelf?: boolean;
   institution: any;
   currentUserRole: UserRole;
-  updateTeacher: (id: string, payload: any) => void;
-  updateStaff: (id: string, payload: any) => void;
-  updateStudent: (id: string, payload: any) => void;
+  updateTeacher: (id: string, payload: any) => Promise<any> | any;
+  updateStaff: (id: string, payload: any) => Promise<any> | any;
+  updateStudent: (id: string, payload: any) => Promise<any> | any;
   updateCustomUser: (id: string, payload: any) => void;
   addAuditLog: (...args: any[]) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
@@ -30,6 +33,8 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
   selectedUser,
   onClose,
   isSuperAdmin,
+  hasTopAdminAuthority,
+  isSelf = false,
   institution,
   currentUserRole,
   updateTeacher,
@@ -39,6 +44,7 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
   addAuditLog,
   showToast,
 }) => {
+  const canAssignTopAdmin = hasTopAdminAuthority ?? isSuperAdmin;
   const [modalPrimaryRole, setModalPrimaryRole] = useState<UserRole>('teacher');
   const [modalRoles, setModalRoles] = useState<UserRole[]>([]);
   const [modalPermissions, setModalPermissions] = useState<string[]>([]);
@@ -62,6 +68,10 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
   const handleToggleRoleInModal = (roleKey: UserRole) => {
     if (roleKey === 'super_admin' && !isSuperAdmin) {
       showToast('সুপার অ্যাডমিন রোল শুধুমাত্র সুপার অ্যাডমিন কর্তৃক প্রদান করা যায়।', 'warning');
+      return;
+    }
+    if (TOP_ADMIN_ROLES.includes(roleKey) && !canAssignTopAdmin) {
+      showToast('প্রতিষ্ঠান অ্যাডমিন বা মুহতামিম/অধ্যক্ষ রোল শুধুমাত্র প্রধান অ্যাডমিন প্রদান করতে পারেন।', 'warning');
       return;
     }
     let nextRoles: UserRole[];
@@ -114,7 +124,11 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
     showToast('সব পারমিশন অপসারণ করা হয়েছে', 'info');
   };
 
-  const handleSaveModal = () => {
+  const handleSaveModal = async () => {
+    if (isSelf && modalStatus.toLowerCase() !== 'active') {
+      showToast('নিরাপত্তার কারণে নিজের একাউন্ট নিজেই স্থগিত করা যাবে না।', 'error');
+      return;
+    }
     const payload = {
       role: modalPrimaryRole,
       roles: modalRoles,
@@ -123,11 +137,11 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
     };
 
     if (selectedUser.type === 'teacher') {
-      updateTeacher(selectedUser.id, payload);
+      await updateTeacher(selectedUser.id, payload);
     } else if (selectedUser.type === 'staff') {
-      updateStaff(selectedUser.id, payload);
+      await updateStaff(selectedUser.id, payload);
     } else if (selectedUser.type === 'student') {
-      updateStudent(selectedUser.id, payload);
+      await updateStudent(selectedUser.id, payload);
     } else if (selectedUser.type === 'custom') {
       updateCustomUser(selectedUser.id, payload);
     }
@@ -198,7 +212,11 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
             {/* Role Toggle Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
               {Object.values(ROLE_METAS)
-                .filter((meta) => isSuperAdmin || meta.role !== 'super_admin')
+                .filter(
+                  (meta) =>
+                    (isSuperAdmin || meta.role !== 'super_admin') &&
+                    (canAssignTopAdmin || !TOP_ADMIN_ROLES.includes(meta.role) || modalRoles.includes(meta.role))
+                )
                 .map((meta) => {
                   const isSelected = modalRoles.includes(meta.role);
                   const isPrimary = modalPrimaryRole === meta.role;
@@ -380,11 +398,19 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
               </label>
 
               <label
-                onClick={() => setModalStatus('inactive')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl border cursor-pointer text-xs font-bold transition-all ${
-                  modalStatus === 'inactive' || modalStatus === 'Inactive'
-                    ? 'bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-700 shadow-xs'
-                    : 'bg-white dark:bg-slate-800 text-slate-600 border-slate-200 dark:border-slate-700'
+                onClick={() => {
+                  if (isSelf) {
+                    showToast('নিরাপত্তার কারণে নিজের একাউন্ট নিজেই স্থগিত করা যাবে না।', 'warning');
+                    return;
+                  }
+                  setModalStatus('inactive');
+                }}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-bold transition-all ${
+                  isSelf
+                    ? 'opacity-50 cursor-not-allowed bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'
+                    : modalStatus === 'inactive' || modalStatus === 'Inactive'
+                    ? 'cursor-pointer bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-700 shadow-xs'
+                    : 'cursor-pointer bg-white dark:bg-slate-800 text-slate-600 border-slate-200 dark:border-slate-700'
                 }`}
               >
                 <span className="w-2 h-2 rounded-full bg-rose-500" />

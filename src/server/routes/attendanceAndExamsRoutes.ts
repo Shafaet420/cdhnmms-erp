@@ -19,6 +19,7 @@ import { mutateTenantSettingsAtomic } from '../../db/settings.ts';
 import {
   resolveAuthorizedTenantId,
   resolveCallerStudentIds,
+  resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
 import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
@@ -68,7 +69,6 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
           : undefined;
 
       const list = await getAttendanceRecords(tenantId, { month, date, person_type });
-      const callerRole = String(req.user?.role || '');
       const callerUid = String(req.user?.uid || '');
 
       let allowedStudentIds: Set<string> | undefined;
@@ -81,7 +81,9 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         hasRoleMatch(req.user, ['student', 'guardian']);
 
       if (isLearnerOnly) {
-        allowedStudentIds = callerUid ? await resolveCallerStudentIds(tenantId, callerUid) : new Set<string>();
+        allowedStudentIds = callerUid
+          ? await resolveCallerStudentIds(tenantId, callerUid, resolveEffectiveLearnerRole(req.user))
+          : new Set<string>();
       } else if (!hasRoleMatch(req.user, STAFF_ATTENDANCE_VIEW_ROLES)) {
         const [rawTeachers, rawStaff] = await Promise.all([getTeachers(tenantId), getStaff(tenantId)]);
         allowedSelfEmployeeIds = collectCallerSelfEmployeeIds(callerUid, rawTeachers, rawStaff);
@@ -572,7 +574,11 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         const isLearnerMarksCaller = hasRoleMatch(req.user, ['student', 'guardian']);
         if (isLearnerMarksCaller) {
           if (!callerUid) return res.json({ success: true, data: [] });
-          const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+          const allowedIds = await resolveCallerStudentIds(
+            tenantId,
+            callerUid,
+            resolveEffectiveLearnerRole(req.user)
+          );
           const ownPublishedMarks = (list || []).filter((m: any) => {
             const exId = String(m.exam_id || m.examId || m.metaPayload?.exam_id || '');
             if (!exId || !publishedExamIds.has(exId)) return false;

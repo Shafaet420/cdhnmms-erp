@@ -38,14 +38,17 @@ export function buildTeacherDocumentPayload(params: {
     person?.id,
     (person as any)?.teacher_id,
     (person as any)?.employee_id,
-  ].filter(Boolean);
+    (person as any)?.staff_id,
+  ]
+    .filter(Boolean)
+    .map(String);
 
+  // Strict ID-based payroll matching only (never match by name to prevent same-name collisions)
   const matchingPayroll = (payrollRecords || [])
-    .filter(
-      (p) =>
-        personIds.includes(p.person_id) ||
-        (person?.name_bn && p.person_name === person.name_bn)
-    )
+    .filter((p) => {
+      const pids = [p?.person_id, p?.teacher_id, p?.staff_id, p?.employee_id].filter(Boolean).map(String);
+      return pids.some((idVal) => personIds.includes(idVal));
+    })
     .slice()
     .sort((a, b) => {
       const tA = new Date(a.payment_date || (a as any).created_at || a.month || 0).getTime() || 0;
@@ -55,22 +58,10 @@ export function buildTeacherDocumentPayload(params: {
 
   const rawBaseSalary = Number((person as any)?.salary_amount ?? (person as any)?.salary ?? 0) || 0;
   const basicSalary = matchingPayroll ? Number(matchingPayroll.basic_salary ?? 0) : rawBaseSalary;
-  const housingAllowance = matchingPayroll
-    ? Number(matchingPayroll.housing_allowance ?? 0)
-    : rawBaseSalary > 0
-    ? Math.round(rawBaseSalary * 0.1)
-    : 0;
-  const medicalAllowance = matchingPayroll
-    ? Number(matchingPayroll.medical_allowance ?? 0)
-    : rawBaseSalary > 0
-    ? 1000
-    : 0;
+  const housingAllowance = matchingPayroll ? Number(matchingPayroll.housing_allowance ?? 0) : 0;
+  const medicalAllowance = matchingPayroll ? Number(matchingPayroll.medical_allowance ?? 0) : 0;
   const specialBonus = matchingPayroll ? Number(matchingPayroll.special_bonus ?? 0) : 0;
-  const providentFund = matchingPayroll
-    ? Number(matchingPayroll.provident_fund ?? 0)
-    : rawBaseSalary > 0
-    ? Math.min(1000, Math.round(rawBaseSalary * 0.1))
-    : 0;
+  const providentFund = matchingPayroll ? Number(matchingPayroll.provident_fund ?? 0) : 0;
   const attendanceDeduction = matchingPayroll ? Number(matchingPayroll.attendance_deduction ?? 0) : 0;
   const advanceDeduction = matchingPayroll ? Number(matchingPayroll.advance_deduction ?? 0) : 0;
   const grossSalary = basicSalary + housingAllowance + medicalAllowance + specialBonus;
@@ -80,7 +71,7 @@ export function buildTeacherDocumentPayload(params: {
 
   const currentMonthBn = new Date().toLocaleDateString('bn-BD', { month: 'long', year: 'numeric' });
   const payrollMonth = matchingPayroll?.month || currentMonthBn;
-  const payrollPaymentMethod = matchingPayroll?.payment_method || 'ব্যাংক ট্রান্সফার / ক্যাশ';
+  const payrollPaymentMethod = matchingPayroll?.payment_method || (matchingPayroll ? 'ব্যাংক ট্রান্সফার / ক্যাশ' : 'নির্ধারিত নয়');
 
   const serial =
     customMemoNo ||
@@ -89,7 +80,7 @@ export function buildTeacherDocumentPayload(params: {
       selectedDocOption.name_en,
       (person as any)?.teacher_id || (person as any)?.employee_id || 'TCH'
     );
-  const qrToken = `VERIFY-TCH-${person?.id || '01'}-${institution.eiin || institution.code || 'INST'}`;
+  const qrToken = `VERIFY-TCH-${(person as any)?.teacher_id || (person as any)?.employee_id || person?.id || '01'}-${serial}`;
 
   const baseTeacherData = {
     institution_name: institution.name_bn,
@@ -155,6 +146,9 @@ export function buildTeacherDocumentPayload(params: {
     month: payrollMonth,
 
     meta_payload: {
+      document_code: selectedDocOption.id,
+      has_payroll_record: Boolean(matchingPayroll),
+      status: matchingPayroll?.status || (selectedDocOption.id === 'salary-payslip' && !matchingPayroll ? 'Pending' : undefined),
       basic_salary: basicSalary,
       housing_allowance: housingAllowance,
       medical_allowance: medicalAllowance,
@@ -175,6 +169,8 @@ export function buildTeacherDocumentPayload(params: {
       mother_name: (person as any)?.mother_name || '',
     },
 
+    document_code: selectedDocOption.id,
+    status: matchingPayroll?.status || (selectedDocOption.id === 'salary-payslip' && !matchingPayroll ? 'Pending' : undefined),
     serial_no: serial,
     qr_token: qrToken,
     issue_date: todayFormattedBn,

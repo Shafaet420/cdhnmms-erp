@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import jsQR from 'jsqr';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
@@ -9,6 +9,7 @@ import { validateImageFileWithMagicBytes } from '../../utils/fileCompression';
 import {
   QRVerificationResult,
   verifyQRToken,
+  verifyQRTokenWithServer,
   buildSampleQRTokens,
 } from './qr-scanner/qrScannerHelpers';
 import { QRCameraScannerTab } from './qr-scanner/QRCameraScannerTab';
@@ -66,16 +67,17 @@ export const QRScannerVerifyModal: React.FC<QRScannerVerifyModalProps> = ({ isOp
     setIsTorchOn(false);
   }, []);
 
+  const verifyReqSeqRef = useRef<number>(0);
+
   const handleVerify = useCallback(
     (token: string) => {
       const trimmed = token.trim();
       if (!trimmed) return;
 
-      setHasSearched(true);
-      setTamperError(null);
+      const reqId = ++verifyReqSeqRef.current;
       setCopiedLiveUrl(false);
 
-      const { result, tamperError: errMsg } = verifyQRToken(trimmed, {
+      const localCheck = verifyQRToken(trimmed, {
         currentHmacSalt,
         institution,
         students,
@@ -86,8 +88,39 @@ export const QRScannerVerifyModal: React.FC<QRScannerVerifyModalProps> = ({ isOp
         invoices,
       });
 
-      setTamperError(errMsg);
-      setVerificationResult(result);
+      // Skip server call for Bangla QR EMVCo strings (verified via CRC16 locally)
+      const isBanglaQr =
+        trimmed.startsWith('000101') || trimmed.startsWith('000201') || trimmed.includes('com.bb.banglaqr');
+      const isSignedPayload = trimmed.startsWith('CDH-SIG:v1:');
+      const deferLocalSignedTamper = isSignedPayload && Boolean(localCheck.tamperError) && !isBanglaQr;
+
+      // For HMAC-signed QR codes, wait for authoritative server verification before displaying
+      // a tamper error so non-admin/public scanners don't flash false tamper errors on rotated salts.
+      if (deferLocalSignedTamper) {
+        setHasSearched(false);
+        setTamperError(null);
+        setVerificationResult(null);
+      } else {
+        setHasSearched(true);
+        setTamperError(localCheck.tamperError);
+        setVerificationResult(localCheck.result);
+      }
+
+      if (!isBanglaQr) {
+        void verifyQRTokenWithServer(trimmed, institution?.id || 'inst-001').then((serverCheck) => {
+          if (verifyReqSeqRef.current !== reqId) return;
+          setHasSearched(true);
+          if (!serverCheck) {
+            if (deferLocalSignedTamper) {
+              setTamperError(localCheck.tamperError);
+              setVerificationResult(localCheck.result);
+            }
+            return;
+          }
+          setTamperError(serverCheck.tamperError);
+          setVerificationResult(serverCheck.result);
+        });
+      }
     },
     [currentHmacSalt, institution, classes, invoices, issuedDocuments, students, teachers, staffList]
   );
@@ -320,13 +353,17 @@ export const QRScannerVerifyModal: React.FC<QRScannerVerifyModalProps> = ({ isOp
     };
   }, [isOpen, activeTab, initialToken, startCamera, stopCamera, handleVerify]);
 
-  const sampleTokens = buildSampleQRTokens(
-    institution,
-    students,
-    teachers,
-    classes,
-    issuedDocuments,
-    currentHmacSalt
+  const sampleTokens = useMemo(
+    () =>
+      buildSampleQRTokens(
+        institution,
+        students,
+        teachers,
+        classes,
+        issuedDocuments,
+        currentHmacSalt
+      ),
+    [institution, students, teachers, classes, issuedDocuments, currentHmacSalt]
   );
 
   if (!isOpen) return null;

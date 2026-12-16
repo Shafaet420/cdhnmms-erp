@@ -50,7 +50,7 @@ export const AdminAdmissionsAndAuditSection: React.FC<AdminAdmissionsAndAuditSec
                         {app.applicant_name_bn}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        আবেদন নং: {app.application_no} · পিতা: {app.father_name} · শ্রেণি: {classes.find((c) => c.id === app.class_id)?.name_bn || app.class_id || classes[0]?.name_bn || 'প্রযোজ্য শ্রেণি'}
+                        আবেদন নং: {app.application_no} · পিতা: {app.father_name} · শ্রেণি: {classes.find((c) => c.id === app.class_id)?.name_bn || (app as any).applying_class || (app as any).class_name || app.class_id || classes[0]?.name_bn || 'প্রযোজ্য শ্রেণি'}
                       </p>
                     </div>
                   </div>

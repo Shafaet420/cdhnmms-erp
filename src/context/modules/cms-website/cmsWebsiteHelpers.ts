@@ -3,11 +3,13 @@ import { safeStorage } from '../../../utils/safeStorage';
 import { initialWebsiteConfig } from '../../../mock/initialData';
 
 export const getInitialWebsiteConfigForInstitution = (inst: Institution): WebsiteConfig => {
-  if (inst.id === 'inst-001') {
-    return initialWebsiteConfig;
-  }
+  const inst001Slides = Array.isArray(initialWebsiteConfig?.banner_slides)
+    ? initialWebsiteConfig.banner_slides
+    : [];
   const heroImg =
-    inst.id === 'inst-002'
+    inst.id === 'inst-001'
+      ? initialWebsiteConfig.hero_banner_image
+      : inst.id === 'inst-002'
       ? 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200&auto=format&fit=crop&q=80'
       : inst.id === 'inst-003'
       ? 'https://images.unsplash.com/photo-1523050854058-8df90110c9f1?w=1200&auto=format&fit=crop&q=80'
@@ -18,12 +20,16 @@ export const getInitialWebsiteConfigForInstitution = (inst: Institution): Websit
       : 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80';
 
   const isMadrasaInst = !inst.category || ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(inst.category);
-  const slide2Img = isMadrasaInst
-    ? 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=1200&auto=format&fit=crop&q=80'
-    : 'https://images.unsplash.com/photo-1509062522246-3755977927d7?w=1200&auto=format&fit=crop&q=80';
-  const slide3Img = isMadrasaInst
-    ? 'https://images.unsplash.com/photo-1519817650390-64a93db51149?w=1200&auto=format&fit=crop&q=80'
-    : 'https://images.unsplash.com/photo-1523240795612-9a054b0db644?w=1200&auto=format&fit=crop&q=80';
+  const slide2Img =
+    (inst.id === 'inst-001' && inst001Slides[1]?.image_url) ||
+    (isMadrasaInst
+      ? 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=1200&auto=format&fit=crop&q=80'
+      : 'https://images.unsplash.com/photo-1509062522246-3755977927d7?w=1200&auto=format&fit=crop&q=80');
+  const slide3Img =
+    (inst.id === 'inst-001' && inst001Slides[2]?.image_url) ||
+    (isMadrasaInst
+      ? 'https://images.unsplash.com/photo-1519817650390-64a93db51149?w=1200&auto=format&fit=crop&q=80'
+      : 'https://images.unsplash.com/photo-1523240795612-9a054b0db644?w=1200&auto=format&fit=crop&q=80');
 
   const addrText = inst.address_bn || inst.address || '';
 

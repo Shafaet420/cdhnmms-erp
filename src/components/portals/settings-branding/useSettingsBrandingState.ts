@@ -12,9 +12,12 @@ import { type BrandingAssetType } from '../../../utils/fileCompression';
 import { invalidateSettingsBundleCache } from '../../../utils/safeStorage';
 import { isSafeHexColor } from '../../../utils/urlSanitizer';
 import {
+  DEMOTED_PRINCIPAL_DESIGNATION,
   findExistingPrincipalInTenant,
   findLinkedPrincipalTeacher,
+  isHeadTeacherDesignation,
 } from '../../../utils/principalSyncHelpers';
+import { getLocalIsoDate, hasDeleteAuthority } from '../../../utils/deletePermissions';
 import { ColorPreset } from './colorPresets';
 import { VALID_ID_CARD_TEMPLATES } from '../../common/document-renderer/idCardTemplateCatalog';
 import {
@@ -51,6 +54,8 @@ export const useSettingsBrandingState = () => {
   const {
     institution,
     currentUserRole,
+    currentUserRoles = [],
+    currentUserDetails,
     isSuperAdminUser,
     updateInstitutionConfig,
     applyServerInstitutionUpdate,
@@ -64,6 +69,12 @@ export const useSettingsBrandingState = () => {
     setCurrentView,
   } = useERP();
   const isSuperAdmin = currentUserRole === 'super_admin' || Boolean(isSuperAdminUser);
+  const canManagePrincipalRole = hasDeleteAuthority({
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles,
+    activeInstitutionId: institution.id || 'inst-001',
+  });
   const {
     teachers,
     addTeacher,
@@ -382,28 +393,38 @@ export const useSettingsBrandingState = () => {
    */
   const reconcileSinglePrincipal = useCallback(
     (promotedTeacherId: string) => {
-      if (!promotedTeacherId) return;
+      if (!promotedTeacherId || !canManagePrincipalRole) return;
       teachers.forEach((t) => {
         if (
           t.institution_id === tenantIdForPrincipal &&
           t.id !== promotedTeacherId &&
-          (t.role === 'principal' || (Array.isArray(t.roles) && t.roles.includes('principal')))
+          (t.role === 'principal' ||
+            (Array.isArray(t.roles) && t.roles.includes('principal')) ||
+            isHeadTeacherDesignation(t.designation))
         ) {
           const cleanedRoles = (Array.isArray(t.roles) ? t.roles : ['teacher']).filter(
             (r) => r !== 'principal'
           );
           if (cleanedRoles.length === 0) cleanedRoles.push('teacher');
+          const nextDesignation = isHeadTeacherDesignation(t.designation)
+            ? DEMOTED_PRINCIPAL_DESIGNATION
+            : t.designation;
           updateTeacher(t.id, {
             role: cleanedRoles[0] as any,
             roles: cleanedRoles as any,
+            designation: nextDesignation,
           });
         }
       });
     },
-    [teachers, tenantIdForPrincipal, updateTeacher]
+    [teachers, tenantIdForPrincipal, updateTeacher, canManagePrincipalRole]
   );
 
   const handleSelectPrincipalTeacher = (teacherId: string) => {
+    if (!canManagePrincipalRole) {
+      showToast('প্রধান শিক্ষক রোল নির্ধারণের অনুমতি শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন ও অধ্যক্ষের রয়েছে।', 'error');
+      return;
+    }
     if (!teacherId) {
       setPrincipalTeacherId('');
       return;
@@ -461,6 +482,10 @@ export const useSettingsBrandingState = () => {
     mobile?: string;
     email?: string;
   }) => {
+    if (!canManagePrincipalRole) {
+      showToast('প্রধান শিক্ষক প্রোফাইল ও রোল তৈরির অনুমতি শুধুমাত্র প্রধান অ্যাডমিনের রয়েছে।', 'error');
+      return;
+    }
     const cleanName = principalName.trim();
     if (!cleanName) {
       showToast('প্রোফাইল তৈরি করার আগে প্রধান শিক্ষকের বাংলা নাম লিখুন।', 'error');
@@ -489,7 +514,7 @@ export const useSettingsBrandingState = () => {
         department: isMadrasa ? 'প্রশাসন ও কিতাব' : 'প্রশাসন',
         qualification: isMadrasa ? 'দাওরায়ে হাদিস / কামিল' : 'স্নাতকোত্তর ও বি.এড',
         experience_years: 10,
-        joining_date: new Date().toISOString().split('T')[0],
+        joining_date: getLocalIsoDate(),
         salary_amount: 35000,
         mobile: cleanMobile || phone.trim() || institution.phone || '01700000000',
         email: cleanEmail || email.trim() || institution.email || '',
@@ -527,6 +552,8 @@ export const useSettingsBrandingState = () => {
         `"${cleanName}"-এর সম্পূর্ণ প্রোফাইল (${created.teacher_id}) অ্যাপের শিক্ষক তালিকায় তৈরি ও ওয়েবসাইটের সাথে যুক্ত হয়েছে!`,
         'success'
       );
+    } catch (err: any) {
+      showToast(err?.message || 'প্রধান শিক্ষকের প্রোফাইল তৈরি করতে ত্রুটি হয়েছে।', 'error');
     } finally {
       setIsCreatingPrincipalProfile(false);
     }
@@ -720,8 +747,14 @@ export const useSettingsBrandingState = () => {
         dirtySet.has('principal_name') ||
         dirtySet.has('principal_designation') ||
         dirtySet.has('principal_photo');
-      if (principalDirty) {
-        const resolvedPrincipalTeacherId = (linkedPrincipalTeacher?.id || principalTeacherId || '').trim();
+      if (principalDirty && canManagePrincipalRole) {
+        const explicitlyClearedLink =
+          dirtySet.has('principal_teacher_id') && !principalTeacherId.trim();
+        const resolvedPrincipalTeacherId = (
+          linkedPrincipalTeacher?.id ||
+          principalTeacherId ||
+          (!explicitlyClearedLink ? appPrincipalTeacher?.id || '' : '')
+        ).trim();
         if (resolvedPrincipalTeacherId && teachers.some((t) => t.id === resolvedPrincipalTeacherId)) {
           const chosenTch = teachers.find((t) => t.id === resolvedPrincipalTeacherId);
           if (chosenTch) {
@@ -873,6 +906,7 @@ export const useSettingsBrandingState = () => {
     teachers,
     linkedPrincipalTeacher,
     appPrincipalTeacher,
+    canManagePrincipalRole,
     isCreatingPrincipalProfile,
     handleSelectPrincipalTeacher,
     handleUseExistingAppPrincipal,

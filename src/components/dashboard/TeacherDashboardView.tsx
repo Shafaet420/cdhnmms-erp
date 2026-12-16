@@ -286,7 +286,7 @@ export const TeacherDashboardView: React.FC = () => {
               ১-ক্লিকে শিক্ষার্থীদের হাজিরা নিন
             </div>
             <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
-              উপস্থিতি এসএমএস অটো-সেন্ড
+              তাৎক্ষণিক পোর্টাল ও ডিভাইস নোটিফিকেশন
             </div>
           </div>
         </div>

@@ -2,6 +2,7 @@ import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts
 import { resolveInstitutionStringId } from './tenant.ts';
 import type { PortalNotification } from '../types/securityAndComms.ts';
 import { dispatchWebPushForNotification } from '../server/webPushDispatcher.ts';
+import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
 
 interface StoredPortalNotification extends PortalNotification {
   institution_id: string;
@@ -18,8 +19,17 @@ let notificationsStore: StoredPortalNotification[] = loadCollectionSync<StoredPo
   []
 );
 
+void (async () => {
+  const fromSql = await readSqlKvJson<StoredPortalNotification[]>('store:portal_notifications');
+  if (Array.isArray(fromSql) && fromSql.length > notificationsStore.length) {
+    notificationsStore = fromSql.slice(0, MAX_TOTAL_NOTIFICATIONS);
+  }
+})();
+
 function saveStore(): void {
-  void persistCollectionAsync(COLLECTION_NAME, notificationsStore);
+  const snapshot = notificationsStore.slice(0, MAX_TOTAL_NOTIFICATIONS);
+  void persistCollectionAsync(COLLECTION_NAME, snapshot);
+  void writeSqlKvJson('store:portal_notifications', snapshot);
 }
 
 function pruneStore(): void {

@@ -178,8 +178,26 @@ export const useStudentGuardianState = () => {
   }, [issuedDocuments, student, activeInstId]);
 
   const studentPaymentGateways = getInstitutionPaymentGateways(activeInstId);
-  const studentBanglaQR = studentPaymentGateways.find((g) => g.provider === 'BanglaQR');
-  const currentGwConfig = studentPaymentGateways.find((g) => g.provider === selectedGatewayProvider);
+  const enabledGatewayProviders = useMemo(() => {
+    const supported = ['BanglaQR', 'bKash', 'Nagad', 'Rocket', 'SSLCommerz'];
+    if (!Array.isArray(studentPaymentGateways) || studentPaymentGateways.length === 0) {
+      return supported;
+    }
+    const configByProvider = new Map(
+      studentPaymentGateways.map((g) => [String(g.provider || ''), g])
+    );
+    return supported.filter((providerId) => {
+      const cfg = configByProvider.get(providerId);
+      if (!cfg) return false;
+      return cfg.is_enabled !== false;
+    });
+  }, [studentPaymentGateways]);
+  const studentBanglaQR = studentPaymentGateways.find(
+    (g) => g.provider === 'BanglaQR' && g.is_enabled !== false
+  );
+  const currentGwConfig = studentPaymentGateways.find(
+    (g) => g.provider === selectedGatewayProvider && g.is_enabled !== false
+  );
 
   // Tenant-scoped invoices excluding Cancelled/Refunded/Void from due calculations
   const studentInvoices = useMemo(() => {
@@ -274,6 +292,9 @@ export const useStudentGuardianState = () => {
       showToast('এই ইনভয়েসের অনলাইন পেমেন্ট ইতিমধ্যে হিসাব বিভাগের যাচাইয়ের অপেক্ষায় রয়েছে।', 'info');
       return;
     }
+    if (enabledGatewayProviders.length > 0 && !enabledGatewayProviders.includes(selectedGatewayProvider)) {
+      setSelectedGatewayProvider(enabledGatewayProviders[0]);
+    }
     setGatewayModalInvoice(inv);
     const rawMobile = (student?.guardian_mobile || student?.mobile || guardian?.mobile || '').trim();
     const cleanPhone = rawMobile !== '--' ? rawMobile : '';
@@ -283,6 +304,10 @@ export const useStudentGuardianState = () => {
 
   const handleConfirmGatewayPayment = async () => {
     if (!gatewayModalInvoice || isProcessingPayment) return;
+    if (enabledGatewayProviders.length === 0 || !enabledGatewayProviders.includes(selectedGatewayProvider)) {
+      showToast('নির্বাচিত পেমেন্ট মাধ্যমটি বর্তমানে প্রতিষ্ঠানে সক্রিয় নেই।', 'warning');
+      return;
+    }
     const inv = gatewayModalInvoice;
     const payableAmount = computeInvoiceRemainingDue(inv);
     if (payableAmount <= 0) {
@@ -416,6 +441,7 @@ export const useStudentGuardianState = () => {
     studentInstitution,
     studentBanglaQR,
     currentGwConfig,
+    enabledGatewayProviders,
     dueInvoices,
     paidInvoices,
     totalDueAmount,

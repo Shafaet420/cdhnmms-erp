@@ -8,8 +8,10 @@ import {
 import { getStudents } from '../../db/students.ts';
 import { mutateTenantSettingsAtomic } from '../../db/settings.ts';
 import {
+  getTodayBangladeshIsoDate,
   resolveAuthorizedTenantId,
   resolveCallerStudentIds,
+  resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
@@ -18,21 +20,37 @@ function sanitizeDiaryInput(raw: any, tenantId: string, existingId?: string) {
   const cleanStr = (v: unknown, maxLen: number) =>
     typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
   const id = existingId || cleanStr(raw?.id, 128) || `dry-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const classworkText = cleanStr(raw?.classwork ?? raw?.class_work, 2000);
+  const homeworkText = cleanStr(raw?.homework ?? raw?.home_work, 2000);
+  const teacherNoteText = cleanStr(raw?.teacher_note ?? raw?.notes, 1000);
+  const urgencyRaw = cleanStr(raw?.urgency, 24);
+  const urgency = ['normal', 'important', 'exam_prep'].includes(urgencyRaw) ? urgencyRaw : 'normal';
+  const periodNo = Number.isFinite(Number(raw?.period_no)) ? Math.max(1, Math.min(12, Math.floor(Number(raw.period_no)))) : undefined;
   return {
     id,
     institution_id: tenantId,
-    date: cleanStr(raw?.date, 32) || new Date().toISOString().split('T')[0],
+    date: cleanStr(raw?.date, 32) || getTodayBangladeshIsoDate(),
+    day_of_week: cleanStr(raw?.day_of_week, 40) || undefined,
+    period_no: periodNo,
+    time_range: cleanStr(raw?.time_range, 80) || undefined,
     class_id: cleanStr(raw?.class_id, 80),
     class_name: cleanStr(raw?.class_name, 120),
     section: cleanStr(raw?.section, 40),
     subject_id: cleanStr(raw?.subject_id, 80),
+    subject_code: cleanStr(raw?.subject_code, 40) || undefined,
     subject_name: cleanStr(raw?.subject_name, 140),
     teacher_id: cleanStr(raw?.teacher_id, 128),
     teacher_name: cleanStr(raw?.teacher_name, 140),
-    class_work: cleanStr(raw?.class_work, 2000),
-    home_work: cleanStr(raw?.home_work, 2000),
+    classwork: classworkText,
+    class_work: classworkText,
+    homework: homeworkText,
+    home_work: homeworkText,
+    reference_page: cleanStr(raw?.reference_page, 160) || undefined,
+    submission_date: cleanStr(raw?.submission_date, 32) || undefined,
+    teacher_note: teacherNoteText || undefined,
+    urgency,
     lesson_topic: cleanStr(raw?.lesson_topic, 500),
-    notes: cleanStr(raw?.notes, 1000),
+    notes: teacherNoteText,
     attachment_url: cleanStr(raw?.attachment_url, 500) || undefined,
     updated_at: new Date().toISOString(),
   };
@@ -43,7 +61,14 @@ export function registerSettingsDiaryRoutes(app: Express) {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      if (!body.subject_name && !body.class_work && !body.home_work && !body.lesson_topic) {
+      if (
+        !body.subject_name &&
+        !body.classwork &&
+        !body.class_work &&
+        !body.homework &&
+        !body.home_work &&
+        !body.lesson_topic
+      ) {
         return res.status(400).json({
           success: false,
           error: 'ডাইরীর বিষয় বা পাঠের বিবরণ প্রদান করুন।',
@@ -265,7 +290,11 @@ export function registerSettingsDiaryRoutes(app: Express) {
             error: 'Forbidden: Students can only update homework completion status',
           });
         }
-        callerAllowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+        callerAllowedIds = await resolveCallerStudentIds(
+          tenantId,
+          callerUid,
+          resolveEffectiveLearnerRole(req.user)
+        );
         if (!studentKey || !callerAllowedIds.has(studentKey)) {
           return res.status(403).json({
             success: false,
@@ -274,16 +303,27 @@ export function registerSettingsDiaryRoutes(app: Express) {
         }
         try {
           const tenantStudents = await getStudents(tenantId);
+          // Bind allowedClassIds strictly to the target student matching studentKey (never merge siblings' classes)
           for (const s of tenantStudents || []) {
             const sid = String(s.id || '');
+            const metaId = String(s.metaPayload?.id || '');
             const scode = String(s.student_id || s.studentId || s.metaPayload?.student_id || '');
-            if (sid === studentKey || scode === studentKey || callerAllowedIds.has(sid) || callerAllowedIds.has(scode)) {
+            if (sid === studentKey || (metaId && metaId === studentKey) || scode === studentKey) {
               const cid = String(s.class_id || s.classId || s.metaPayload?.class_id || '');
               if (cid) allowedClassIds.add(cid);
             }
           }
+          if (allowedClassIds.size === 0) {
+            return res.status(403).json({
+              success: false,
+              error: 'Forbidden: সংশ্লিষ্ট শিক্ষার্থীর শ্রেণি তথ্য যাচাই করা যায়নি।',
+            });
+          }
         } catch {
-          // ignore student class lookup error
+          return res.status(500).json({
+            success: false,
+            error: 'শিক্ষার্থীর শ্রেণি তথ্য যাচাই করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
+          });
         }
       }
 
@@ -404,9 +444,29 @@ export function registerSettingsDiaryRoutes(app: Express) {
           });
 
       if (!isStaffCaller) {
-        const matchedDiary = (updated.dailyDiaries || []).find((d: any) => d.id === diaryId);
-        const teacherIdTarget = matchedDiary?.teacher_id ? String(matchedDiary.teacher_id).trim() : undefined;
-        const subjectLabel = matchedDiary?.subject_name || matchedDiary?.lesson_topic || 'দৈনিক ডায়েরি';
+        const allDiaries = updated.dailyDiaries || [];
+        const matchedDiaries =
+          action === 'batch_sign'
+            ? allDiaries.filter(
+                (d: any) =>
+                  d.class_id === classId &&
+                  d.date === date &&
+                  (allowedClassIds.size === 0 || !d.class_id || allowedClassIds.has(String(d.class_id)))
+              )
+            : allDiaries.filter((d: any) => d.id === diaryId);
+        const matchedDiary = matchedDiaries[0];
+        const teacherIdsTarget = Array.from(
+          new Set(
+            matchedDiaries
+              .map((d: any) => (d?.teacher_id ? String(d.teacher_id).trim() : ''))
+              .filter(Boolean)
+          )
+        );
+        const teacherIdTarget = teacherIdsTarget.length === 1 ? teacherIdsTarget[0] : undefined;
+        const subjectLabel =
+          action === 'batch_sign'
+            ? `${matchedDiaries.length || 1}টি পাঠ (${date || ''})`
+            : matchedDiary?.subject_name || matchedDiary?.lesson_topic || 'দৈনিক ডায়েরি';
         const actorName = String(req.user?.name || studentKey || 'শিক্ষার্থী');
         if (action === 'homework' && Boolean(is_completed)) {
           createServerPortalNotification(tenantId, {
@@ -420,10 +480,16 @@ export function registerSettingsDiaryRoutes(app: Express) {
             meta: { method: 'Diary Completion', action_view: 'teacher_portal' },
           });
         } else if (action === 'sign' || action === 'batch_sign') {
+          const notifTarget =
+            teacherIdsTarget.length > 1
+              ? { recipient_ids: teacherIdsTarget }
+              : teacherIdTarget
+              ? { recipient_id: teacherIdTarget }
+              : {};
           createServerPortalNotification(tenantId, {
             institution_id: tenantId,
             target_portal: 'teacher',
-            ...(teacherIdTarget ? { recipient_id: teacherIdTarget } : {}),
+            ...notifTarget,
             title: `অভিভাবক ডায়েরি স্বাক্ষর (${subjectLabel})`,
             message: `${actorName}-এর অভিভাবক দৈনিক ডায়েরি যাচাই ও স্বাক্ষর করেছেন।`,
             category: 'diary',

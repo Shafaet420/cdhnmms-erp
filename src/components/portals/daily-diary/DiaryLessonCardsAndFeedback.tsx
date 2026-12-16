@@ -25,6 +25,7 @@ interface DiaryLessonCardsAndFeedbackProps {
   secondaryDate: string;
   allGuardianSigned: boolean;
   canStudentOrGuardianInteract: boolean;
+  canSignAsGuardian?: boolean;
   canAddOrEditDiary: boolean;
   isStudentMode: boolean;
   activeStudentKey?: string;
@@ -49,6 +50,7 @@ export const DiaryLessonCardsAndFeedback: React.FC<DiaryLessonCardsAndFeedbackPr
   secondaryDate,
   allGuardianSigned,
   canStudentOrGuardianInteract,
+  canSignAsGuardian = canStudentOrGuardianInteract,
   canAddOrEditDiary,
   isStudentMode,
   activeStudentKey,
@@ -74,7 +76,7 @@ export const DiaryLessonCardsAndFeedback: React.FC<DiaryLessonCardsAndFeedbackPr
 
           {/* Quick All-Complete or Batch Sign */}
           <div className="flex items-center gap-2">
-            {!allGuardianSigned && dateDiaries.length > 0 && canStudentOrGuardianInteract && (
+            {!allGuardianSigned && dateDiaries.length > 0 && canSignAsGuardian && (
               <button
                 onClick={handleBatchSign}
                 className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold rounded-xl border border-emerald-200 dark:border-emerald-800/60 transition-colors flex items-center gap-1.5"
@@ -321,7 +323,7 @@ export const DiaryLessonCardsAndFeedback: React.FC<DiaryLessonCardsAndFeedbackPr
                           )}
                         </div>
 
-                        {!sigInfo.guardian_signed && canStudentOrGuardianInteract && (
+                        {!sigInfo.guardian_signed && canSignAsGuardian && (
                           <button
                             onClick={() => signDiaryAsGuardian(diary.id, undefined, activeStudentKey)}
                             className="px-3 py-1 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 rounded-lg font-bold text-xs transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
@@ -340,7 +342,7 @@ export const DiaryLessonCardsAndFeedback: React.FC<DiaryLessonCardsAndFeedbackPr
       </div>
 
       {/* 5. GUARDIAN NOTE & FEEDBACK SECTION */}
-      {!canAddOrEditDiary && canStudentOrGuardianInteract && dateDiaries.length > 0 && (
+      {!canAddOrEditDiary && canSignAsGuardian && dateDiaries.length > 0 && (
         <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm space-y-3">
           <div className="flex items-center gap-2">
             <MessageSquare size={18} className="text-emerald-600" />

@@ -177,7 +177,7 @@ export const StudentAttendanceTab: React.FC<StudentAttendanceTabProps> = ({
                   </div>
                 </div>
                 <span className="self-end sm:self-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 shrink-0">
-                  🟢 পোর্টাল ও SMS এ পৌঁছানো হয়েছে
+                  🟢 পোর্টাল ও ডিভাইসে পৌঁছানো হয়েছে
                 </span>
               </div>
             ))}

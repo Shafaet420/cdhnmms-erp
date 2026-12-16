@@ -6,6 +6,7 @@ import {
   registerServerCustomUser,
   setServerUserPasswordHash,
   isProtectedRootAccountId,
+  hasDeleteAuthoritySession,
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { extractSessionCookie } from '../../middleware/authCrypto.ts';
@@ -24,6 +25,7 @@ import { getTrustedRequestHost, stripWwwPrefix, validateSubdomainSlug } from '..
 import { ADMIN_INSTITUTION_ROLES, isSafeMediaUrl } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { syncTeachersAfterInstitutionPrincipalUpdate } from '../principalSyncServer.ts';
 
 function sessionHasAdminDomainVisibility(session: any): boolean {
   if (!session) return false;
@@ -41,6 +43,7 @@ function sanitizeInstitutionForApi(inst: any, includePrivilegedFields = false) {
   const {
     _tenant_settings_sync,
     _website_config_sync,
+    _global_messaging_control_sync,
     _is_seed_only,
     _persisted_from_disk,
     domain_bindings,
@@ -48,8 +51,13 @@ function sanitizeInstitutionForApi(inst: any, includePrivilegedFields = false) {
     sms_balance,
     subscription_plan,
     subscription_status,
-    ...safeInst
+    ...rest
   } = inst;
+  const safeInst: Record<string, any> = {};
+  for (const [key, val] of Object.entries(rest)) {
+    if (key.startsWith('_')) continue;
+    safeInst[key] = val;
+  }
   if (includePrivilegedFields) {
     return {
       ...safeInst,
@@ -63,30 +71,15 @@ function sanitizeInstitutionForApi(inst: any, includePrivilegedFields = false) {
   return safeInst;
 }
 
+let lastHealthPingAt = 0;
+let cachedDbStatus = isSqlConfigured ? 'postgres-unreachable-fallback-active' : 'in-memory-failover';
+let cachedDbPingMs = 0;
+const HEALTH_PING_CACHE_MS = 10_000;
+
 export function registerHealthAndInstitutionsRoutes(app: Express) {
-  // API Routes with Fullstack Health Diagnostics
+  // API Routes with Fullstack Health Diagnostics (DB ping cached for 10s; detailed telemetry restricted to Super Admin)
   app.get('/api/health', async (req, res) => {
     const uptime = process.uptime();
-    let dbStatus = isSqlConfigured ? 'postgres-unreachable-fallback-active' : 'in-memory-failover';
-    let dbPingMs = 0;
-
-    if (isSqlAvailable()) {
-      const start = Date.now();
-      try {
-        const pool = createPool();
-        if (pool) {
-          const client = await pool.connect();
-          await client.query('SELECT 1');
-          client.release();
-          dbPingMs = Date.now() - start;
-          dbStatus = 'postgres-healthy';
-        }
-      } catch {
-        markSqlUnavailable(30000);
-        dbStatus = 'postgres-unreachable-fallback-active';
-      }
-    }
-
     const sessionToken = String(req.headers['x-session-token'] || extractSessionCookie(req) || '');
     const verifiedSession = verifyServerSessionToken(sessionToken);
     const isSuper = Boolean(verifiedSession && verifiedSession.is_super_admin);
@@ -94,16 +87,41 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
     const payload: Record<string, any> = {
       status: 'ok',
       timestamp: new Date().toISOString(),
-      uptimeSeconds: Math.floor(uptime),
-      database: {
-        mode: dbStatus,
-        isSqlConfigured,
-        pingMs: dbPingMs,
-      },
     };
 
     if (isSuper) {
+      const now = Date.now();
+      if (now - lastHealthPingAt >= HEALTH_PING_CACHE_MS) {
+        lastHealthPingAt = now;
+        if (isSqlAvailable()) {
+          const start = Date.now();
+          try {
+            const pool = createPool();
+            if (pool) {
+              const client = await pool.connect();
+              await client.query('SELECT 1');
+              client.release();
+              cachedDbPingMs = Date.now() - start;
+              cachedDbStatus = 'postgres-healthy';
+            }
+          } catch {
+            markSqlUnavailable(30000);
+            cachedDbStatus = 'postgres-unreachable-fallback-active';
+            cachedDbPingMs = 0;
+          }
+        } else {
+          cachedDbStatus = isSqlConfigured ? 'postgres-unreachable-fallback-active' : 'in-memory-failover';
+          cachedDbPingMs = 0;
+        }
+      }
+
       const memoryUsage = process.memoryUsage();
+      payload.uptimeSeconds = Math.floor(uptime);
+      payload.database = {
+        mode: cachedDbStatus,
+        isSqlConfigured,
+        pingMs: cachedDbPingMs,
+      };
       payload.system = {
         nodeVersion: process.version,
         rssMb: Math.round(memoryUsage.rss / 1024 / 1024),
@@ -489,6 +507,14 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       }
 
       const updated = await updateInstitutionDb(targetInstId, sanitizedPayload);
+
+      const canManagePrincipalRole = Boolean(isSuper || hasDeleteAuthoritySession(req.user));
+      await syncTeachersAfterInstitutionPrincipalUpdate(
+        targetInstId,
+        updated,
+        sanitizedPayload,
+        canManagePrincipalRole
+      ).catch(() => {});
 
       const changedFields = Object.keys(sanitizedPayload).filter((k) => k !== 'id');
       if (changedFields.length > 0) {

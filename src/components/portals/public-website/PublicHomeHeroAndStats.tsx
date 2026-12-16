@@ -6,6 +6,7 @@ import { PublicHomeStatsStrip } from './home-hero/PublicHomeStatsStrip';
 interface PublicHomeHeroAndStatsProps {
   institution: any;
   websiteConfig: any;
+  publicStats?: any;
   isMadrasa: boolean;
   activeLayoutTheme: LayoutTheme;
   activeSlides: HeroSlideItem[];
@@ -25,6 +26,7 @@ interface PublicHomeHeroAndStatsProps {
 export const PublicHomeHeroAndStats: React.FC<PublicHomeHeroAndStatsProps> = ({
   institution,
   websiteConfig,
+  publicStats,
   isMadrasa,
   activeLayoutTheme,
   activeSlides,
@@ -53,6 +55,7 @@ export const PublicHomeHeroAndStats: React.FC<PublicHomeHeroAndStatsProps> = ({
 
       <PublicHomeStatsStrip
         institution={institution}
+        publicStats={publicStats}
         isMadrasa={isMadrasa}
         activeLayoutTheme={activeLayoutTheme}
         notices={notices}

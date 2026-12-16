@@ -1,5 +1,7 @@
 import React from 'react';
 import { User } from 'lucide-react';
+import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { toBengaliDigits } from '../../../services/documentEngine';
 import { DocumentTemplateSharedProps } from './documentRendererHelpers';
 
 export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
@@ -11,6 +13,11 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
 }) => {
   const marksheetSubjects = Array.isArray(data.subjects) ? data.subjects : [];
   const isDraftExam = Boolean(data.is_draft_exam);
+  const currentYearBn = toBengaliDigits(new Date().getFullYear());
+  const safeLogoUrl = institution.logo_url && isSafeClientUrl(institution.logo_url, true) ? institution.logo_url : '';
+  const safeControllerSig = resolvedControllerSig && isSafeClientUrl(resolvedControllerSig, true) ? resolvedControllerSig : '';
+  const rawPrincipalSig = data.user_signature || institution.signature_url || '';
+  const safePrincipalSig = rawPrincipalSig && isSafeClientUrl(rawPrincipalSig, true) ? rawPrincipalSig : '';
 
   return (
     <div className="erp-a4-single-page border-4 border-emerald-800 rounded-none p-2 bg-white w-[760px] min-w-[760px] mx-auto">
@@ -33,9 +40,9 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
             )}
           </div>
           <div className="flex-1 text-center px-4">
-            {institution.logo_url && (
+            {safeLogoUrl && (
               <img
-                src={institution.logo_url}
+                src={safeLogoUrl}
                 alt="Logo"
                 className="w-16 h-16 object-contain mx-auto mb-2"
                 onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -47,7 +54,7 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
               Academic Transcript {isDraftExam ? '(DRAFT)' : ''}
             </h2>
             <p className="mt-1.5 text-sm font-bold text-emerald-800">
-              {data.exam_name || data.exam_title || `বার্ষিক পরীক্ষা ${institution.current_session || '২০২৬'}`}
+              {data.exam_name || data.exam_title || `বার্ষিক পরীক্ষা ${institution.current_session || currentYearBn}`}
             </p>
           </div>
           <div className="w-32 text-right shrink-0">
@@ -72,8 +79,8 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
             <div className="flex"><span className="w-32 text-slate-500 shrink-0">Mother's Name:</span> <span className="border-b border-slate-300 flex-1 border-dashed">{data.mother_name || data.meta_payload?.mother_name || 'তথ্য নেই'}</span></div>
           </div>
           <div className="space-y-2">
-            <div className="flex"><span className="w-32 text-slate-500 shrink-0">Class:</span> <span className="border-b border-slate-300 flex-1 border-dashed">{data.class_name || '১ম শ্রেণি'}</span></div>
-            <div className="flex"><span className="w-32 text-slate-500 shrink-0">Roll No:</span> <span className="border-b border-slate-300 flex-1 border-dashed">{data.roll_no || '০১'}</span></div>
+            <div className="flex"><span className="w-32 text-slate-500 shrink-0">Class:</span> <span className="border-b border-slate-300 flex-1 border-dashed">{data.class_name || 'প্রযোজ্য শ্রেণি'}</span></div>
+            <div className="flex"><span className="w-32 text-slate-500 shrink-0">Roll No:</span> <span className="border-b border-slate-300 flex-1 border-dashed">{data.roll_no || '—'}</span></div>
             <div className="flex"><span className="w-32 text-slate-500 shrink-0">Student ID:</span> <span className="border-b border-slate-300 flex-1 border-dashed">{data.student_id || data.recipient_id || `${institution.code || 'INST'}-STD-001`}</span></div>
           </div>
         </div>
@@ -183,9 +190,9 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
           </div>
           <div>
             <div className="w-32 mx-auto border-b-2 border-slate-800 h-8 flex items-end justify-center pb-1">
-              {resolvedControllerSig && (
+              {safeControllerSig && (
                 <img
-                  src={resolvedControllerSig}
+                  src={safeControllerSig}
                   className="h-6 object-contain"
                   alt="controller sig"
                   onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -196,9 +203,9 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
           </div>
           <div>
             <div className="w-40 mx-auto border-b-2 border-slate-800 h-8 flex items-end justify-center pb-1">
-              {(data.user_signature || institution.signature_url) ? (
+              {safePrincipalSig ? (
                 <img
-                  src={data.user_signature || institution.signature_url}
+                  src={safePrincipalSig}
                   className="h-6 object-contain"
                   alt="sig"
                   onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -222,15 +229,23 @@ export const AdmitCardTemplate: React.FC<DocumentTemplateSharedProps> = ({
   validPhotoUrl,
   resolvedControllerSig,
   onPhotoError,
-}) => (
+}) => {
+  const currentYearBn = toBengaliDigits(new Date().getFullYear());
+  const safeLogoUrl = institution.logo_url && isSafeClientUrl(institution.logo_url, true) ? institution.logo_url : '';
+  const safePhotoUrl = validPhotoUrl && isSafeClientUrl(validPhotoUrl, true) ? validPhotoUrl : '';
+  const safeControllerSig = resolvedControllerSig && isSafeClientUrl(resolvedControllerSig, true) ? resolvedControllerSig : '';
+  const rawPrincipalSig = data.user_signature || institution.signature_url || '';
+  const safePrincipalSig = rawPrincipalSig && isSafeClientUrl(rawPrincipalSig, true) ? rawPrincipalSig : '';
+
+  return (
   <div className="erp-a4-single-page border-2 border-emerald-800 rounded-xl p-5 bg-white w-[672px] min-w-[672px] mx-auto relative print:shadow-none shadow-lg">
     <div className="absolute top-0 right-0 w-24 h-24 bg-emerald-100 rounded-bl-full -z-10"></div>
 
     <div className="flex justify-between items-center border-b-2 border-emerald-800 pb-3 mb-4">
       <div className="flex items-center gap-3">
-        {institution.logo_url && (
+        {safeLogoUrl && (
           <img
-            src={institution.logo_url}
+            src={safeLogoUrl}
             alt="Logo"
             className="w-14 h-14 object-contain"
             onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -246,7 +261,7 @@ export const AdmitCardTemplate: React.FC<DocumentTemplateSharedProps> = ({
           Admit Card
         </div>
         <p className="text-xs font-bold text-emerald-900">
-          {data.exam_title || data.exam_name || `বার্ষিক পরীক্ষা ${institution.current_session || '২০২৬'}`}
+          {data.exam_title || data.exam_name || `বার্ষিক পরীক্ষা ${institution.current_session || currentYearBn}`}
         </p>
       </div>
     </div>
@@ -263,11 +278,11 @@ export const AdmitCardTemplate: React.FC<DocumentTemplateSharedProps> = ({
         </div>
         <div className="grid grid-cols-3 gap-2">
           <div className="col-span-1 text-slate-500">শ্রেণি:</div>
-          <div className="col-span-2 font-bold text-slate-900 border-b border-dashed border-slate-300">{data.class_name || '১ম শ্রেণি'}</div>
+          <div className="col-span-2 font-bold text-slate-900 border-b border-dashed border-slate-300">{data.class_name || 'প্রযোজ্য শ্রেণি'}</div>
         </div>
         <div className="grid grid-cols-3 gap-2">
           <div className="col-span-1 text-slate-500">রোল নং:</div>
-          <div className="col-span-2 font-bold text-slate-900 border-b border-dashed border-slate-300">{data.roll_no || '০১'}</div>
+          <div className="col-span-2 font-bold text-slate-900 border-b border-dashed border-slate-300">{data.roll_no || '—'}</div>
         </div>
         {(data.hall_room || data.seat_bench) && (
           <div className="grid grid-cols-3 gap-2">
@@ -280,8 +295,8 @@ export const AdmitCardTemplate: React.FC<DocumentTemplateSharedProps> = ({
       </div>
 
       <div className="w-24 h-28 border border-slate-300 rounded bg-slate-50 p-1 flex-shrink-0">
-        {validPhotoUrl ? (
-          <img src={validPhotoUrl} alt="Student" className="w-full h-full object-cover rounded-sm" onError={onPhotoError} />
+        {safePhotoUrl ? (
+          <img src={safePhotoUrl} alt="Student" className="w-full h-full object-cover rounded-sm" onError={onPhotoError} />
         ) : (
           <div className="w-full h-full rounded-sm bg-slate-100 flex flex-col items-center justify-center text-slate-400">
             <User className="w-9 h-9" />
@@ -313,9 +328,9 @@ export const AdmitCardTemplate: React.FC<DocumentTemplateSharedProps> = ({
         )}
       </div>
       <div className="text-center relative">
-        {resolvedControllerSig && (
+        {safeControllerSig && (
           <img
-            src={resolvedControllerSig}
+            src={safeControllerSig}
             alt="Controller Sig"
             className="h-8 absolute bottom-4 left-1/2 -translate-x-1/2 object-contain mix-blend-multiply"
           />
@@ -324,9 +339,9 @@ export const AdmitCardTemplate: React.FC<DocumentTemplateSharedProps> = ({
         <p className="text-xs font-bold text-slate-800">পরীক্ষা নিয়ন্ত্রক</p>
       </div>
       <div className="text-center relative">
-        {(data.user_signature || institution.signature_url) && (
+        {safePrincipalSig && (
           <img
-            src={data.user_signature || institution.signature_url}
+            src={safePrincipalSig}
             alt="Sig"
             className="h-8 absolute bottom-4 left-1/2 -translate-x-1/2 object-contain mix-blend-multiply"
           />
@@ -336,4 +351,5 @@ export const AdmitCardTemplate: React.FC<DocumentTemplateSharedProps> = ({
       </div>
     </div>
   </div>
-);
+  );
+};

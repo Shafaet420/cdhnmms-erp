@@ -1,11 +1,15 @@
+import crypto from 'node:crypto';
 import type { Express } from 'express';
 import {
   verifyTenantGuard,
   requireRoles,
   verifyServerSessionToken,
   STAFF_MANAGEMENT_ROLES,
+  FINANCE_WRITE_ROLES,
   DELETE_AUTHORITY_ROLES,
   setServerUserPasswordHash,
+  hasServerUserPasswordHash,
+  clearServerUserPasswordHash,
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { extractSessionCookie } from '../../middleware/authCrypto.ts';
@@ -16,8 +20,15 @@ import {
   updateAdmission,
   deleteAdmission,
 } from '../../db/admissions.ts';
-import { createStudent, getStudents } from '../../db/students.ts';
-import { createInvoice, getInvoices, deleteInvoice, createTransaction, getTransactions } from '../../db/finance.ts';
+import { createStudent, getStudents, deleteStudent } from '../../db/students.ts';
+import {
+  createInvoice,
+  getInvoices,
+  deleteInvoice,
+  createTransaction,
+  getTransactions,
+  deleteTransaction,
+} from '../../db/finance.ts';
 import { getTenantSettingsBundle } from '../../db/settings.ts';
 import { extractTenantId, resolveInstitutionStringId } from '../../db/tenant.ts';
 import { rateLimiter } from '../../middleware/security.ts';
@@ -37,11 +48,52 @@ import {
   validateAdmissionUpdatePayload,
   maskPublicAdmissionRecord,
   sanitizeAdmissionSubmitBody,
+  sanitizeUploadedDocumentsList,
 } from '../studentAdmissionValidators.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { sendServerSideTenantSms } from '../messagingProviders.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import { findInstitutionByIdExact } from '../../db/institutions.ts';
+import { getWebsiteConfig } from '../../db/websiteConfig.ts';
+
+// Anti-SMS-bombing throttle for unauthenticated public admission confirmation SMS
+const PUBLIC_ADMISSION_SMS_PHONE_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 1 SMS per phone per 24h
+const PUBLIC_ADMISSION_SMS_TENANT_WINDOW_MS = 60 * 60 * 1000; // 1 hour window
+const PUBLIC_ADMISSION_SMS_TENANT_MAX_PER_HOUR = 25;
+const publicSmsPhoneTimestamps = new Map<string, number>();
+const publicSmsTenantWindows = new Map<string, { count: number; resetAt: number }>();
+
+function shouldAllowPublicAdmissionSms(tenantId: string, normalizedMobile: string): boolean {
+  const now = Date.now();
+  // Prune stale entries to keep memory bounded
+  if (publicSmsPhoneTimestamps.size > 2000) {
+    for (const [k, ts] of publicSmsPhoneTimestamps.entries()) {
+      if (now - ts > PUBLIC_ADMISSION_SMS_PHONE_COOLDOWN_MS) {
+        publicSmsPhoneTimestamps.delete(k);
+      }
+    }
+  }
+  const phoneKey = `${tenantId}::${normalizedMobile}`;
+  const lastSent = publicSmsPhoneTimestamps.get(phoneKey) || 0;
+  if (lastSent && now - lastSent < PUBLIC_ADMISSION_SMS_PHONE_COOLDOWN_MS) {
+    return false;
+  }
+
+  const tenantWin = publicSmsTenantWindows.get(tenantId);
+  if (!tenantWin || now >= tenantWin.resetAt) {
+    publicSmsTenantWindows.set(tenantId, {
+      count: 1,
+      resetAt: now + PUBLIC_ADMISSION_SMS_TENANT_WINDOW_MS,
+    });
+  } else if (tenantWin.count >= PUBLIC_ADMISSION_SMS_TENANT_MAX_PER_HOUR) {
+    return false;
+  } else {
+    tenantWin.count += 1;
+  }
+
+  publicSmsPhoneTimestamps.set(phoneKey, now);
+  return true;
+}
 
 function normalizeAdmissionItem(raw: any): Record<string, any> {
   const meta = raw?.metaPayload && typeof raw.metaPayload === 'object' ? raw.metaPayload : {};
@@ -58,24 +110,47 @@ function normalizeAdmissionItem(raw: any): Record<string, any> {
   };
 }
 
-function generateNextStudentId(existingStudents: any[], tenantId: string, year: string): string {
-  const prefix =
+function generateNextStudentId(
+  existingStudents: any[],
+  tenantId: string,
+  year: string,
+  instCode?: string
+): string {
+  const cleanCode = String(instCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+  const codePrefix =
     tenantId === 'inst-002'
-      ? `QWM-${year}-`
+      ? 'QWM'
       : tenantId === 'inst-003'
-      ? `CDT-${year}-`
+      ? 'CDT'
       : tenantId === 'inst-004'
-      ? `KGS-${year}-`
+      ? 'KGS'
       : tenantId === 'inst-005'
-      ? `TEC-${year}-`
-      : `STD-${year}-`;
+      ? 'TEC'
+      : tenantId === 'inst-001'
+      ? 'STD'
+      : cleanCode || 'STD';
+  const prefix = `${codePrefix}-${year}-`;
 
-  const usedIds = new Set(
-    (existingStudents || []).map((s: any) =>
-      String(s.student_id || s.studentId || s.metaPayload?.student_id || '').trim()
-    )
-  );
-  let seq = (existingStudents || []).length + 1;
+  const usedIds = new Set<string>();
+  let maxSeq = 0;
+  for (const s of existingStudents || []) {
+    const sid = String(s.student_id || s.studentId || s.metaPayload?.student_id || '').trim();
+    if (!sid) continue;
+    usedIds.add(sid);
+    const numMatch = sid.match(/(\d+)$/);
+    if (numMatch) {
+      const parsed = parseInt(numMatch[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxSeq) {
+        maxSeq = parsed;
+      }
+    }
+  }
+
+  let seq = Math.max(maxSeq, (existingStudents || []).length) + 1;
   let candidate = `${prefix}${String(seq).padStart(4, '0')}`;
   while (usedIds.has(candidate)) {
     seq += 1;
@@ -224,18 +299,37 @@ export function registerAdmissionsRoutes(app: Express) {
         : [];
       const isAuthorizedStaff = Boolean(
         verifiedSession &&
-          (verifiedSession.is_super_admin || submitRoles.some((r) => STAFF_MANAGEMENT_ROLES.includes(r)))
+          (verifiedSession.is_super_admin ||
+            (submitRoles.some((r) => STAFF_MANAGEMENT_ROLES.includes(r)) &&
+              resolveInstitutionStringId(verifiedSession.institution_id) ===
+                resolveInstitutionStringId(tenantId)))
       );
 
-      const safeBody = sanitizeAdmissionSubmitBody(req.body);
+      const safeBody = sanitizeAdmissionSubmitBody(req.body, {
+        allowClientIdentifiers: isAuthorizedStaff,
+      });
       if (!isAuthorizedStaff) {
-        // Force public online admission submissions into 'Submitted' status to block status injection
+        // Force public online admission submissions into 'Submitted' + 'Unpaid' and strip privileged fields
         safeBody.workflow_status = 'Submitted';
         safeBody.status = 'Submitted';
+        safeBody.payment_status = 'Unpaid';
+        delete safeBody.id;
+        delete safeBody.application_no;
+        delete safeBody.applicationNo;
+        delete safeBody.admission_fee_paid;
+        delete safeBody.official_admission_fee;
+        delete safeBody.payment_method;
+        delete safeBody.transaction_id;
+        delete safeBody.verified_by;
         delete safeBody.approved_by;
         delete safeBody.admitted_student_id;
+        delete safeBody.admitted_roll_no;
         delete safeBody.admission_invoice_no;
+        delete safeBody.review_notes;
         delete safeBody.rejection_reason;
+        delete safeBody.interview_date;
+        delete safeBody.interview_time;
+        delete safeBody.interview_venue;
       } else if (safeBody.workflow_status === 'Approved' || safeBody.status === 'Approved') {
         safeBody.workflow_status = 'Submitted';
         safeBody.status = 'Submitted';
@@ -308,44 +402,76 @@ export function registerAdmissionsRoutes(app: Express) {
           ? resolveInstitutionStringId(verifiedSession.institution_id)
           : resolveInstitutionStringId(safeBody.institution_id || safeBody.institutionId || tenantId);
 
-      // Same-session + same Birth Registration Number duplicate guard
-      if (safeBody.birth_reg_no) {
-        const existingAdmissions = await getAdmissions(targetInst);
-        const incomingSession = String(
-          safeBody.session_id || safeBody.session || new Date().getFullYear()
-        ).trim();
-        const incomingId = String(safeBody.id || '').trim();
-        const duplicate = (existingAdmissions || []).find((a: any) => {
-          const payload =
-            a?.metaPayload && typeof a.metaPayload === 'object' ? { ...a.metaPayload, ...a } : a;
-          const existingId = String(payload?.metaPayload?.id || payload?.id || '').trim();
-          if (incomingId && existingId && incomingId === existingId) return false;
-          const status = String(payload?.workflow_status || payload?.status || '').trim();
-          if (status === 'Rejected') return false;
-          const existingBrn = normalizeDigitsOnly(
-            payload?.birth_reg_no || payload?.metaPayload?.birth_reg_no || ''
-          );
-          if (!existingBrn || existingBrn !== safeBody.birth_reg_no) return false;
-          const existingSession = String(
-            payload?.session_id || payload?.metaPayload?.session_id || payload?.session || incomingSession
-          ).trim();
-          return existingSession === incomingSession;
-        });
-
-        if (duplicate) {
-          const dupAppNo =
-            duplicate.application_no || duplicate.applicationNo || duplicate.metaPayload?.application_no || '';
-          return res.status(409).json({
+      // Verify target institution exists and public admissions are open for non-staff submissions
+      if (!isAuthorizedStaff) {
+        const targetInstRecord = await findInstitutionByIdExact(targetInst).catch(() => null);
+        if (!targetInstRecord) {
+          return res.status(404).json({
             success: false,
-            error: `এই শিক্ষাবর্ষে (${incomingSession}) এই জন্ম নিবন্ধন নম্বর দিয়ে ইতোমধ্যে একটি ভর্তি আবেদন${dupAppNo ? ` (${dupAppNo})` : ''} জমা দেওয়া হয়েছে।`,
+            error: 'সংশ্লিষ্ট শিক্ষা প্রতিষ্ঠানটি খুঁজে পাওয়া যায়নি।',
+          });
+        }
+        const webConfig = await getWebsiteConfig(targetInst).catch(() => null);
+        if (webConfig && webConfig.admission_open === false) {
+          return res.status(403).json({
+            success: false,
+            error: 'বর্তমানে এই প্রতিষ্ঠানে অনলাইন ভর্তি আবেদন সাময়িকভাবে বন্ধ রয়েছে। বিস্তারিত জানতে অফিসে যোগাযোগ করুন।',
           });
         }
       }
 
-      const admission = await createAdmission({
-        ...safeBody,
-        institution_id: targetInst,
+      // Concurrency-locked duplicate BRN check + non-overwriting creation
+      const submitOutcome = await withKeyLock(`admissions-submit:${targetInst}`, async () => {
+        if (safeBody.birth_reg_no) {
+          const existingAdmissions = await getAdmissions(targetInst);
+          const incomingSession = String(
+            safeBody.session_id || safeBody.session || new Date().getFullYear()
+          ).trim();
+          const incomingId = String(safeBody.id || '').trim();
+          const duplicate = (existingAdmissions || []).find((a: any) => {
+            const payload =
+              a?.metaPayload && typeof a.metaPayload === 'object' ? { ...a.metaPayload, ...a } : a;
+            const existingId = String(payload?.metaPayload?.id || payload?.id || '').trim();
+            if (isAuthorizedStaff && incomingId && existingId && incomingId === existingId) return false;
+            const status = String(payload?.workflow_status || payload?.status || '').trim();
+            if (status === 'Rejected') return false;
+            const existingBrn = normalizeDigitsOnly(
+              payload?.birth_reg_no || payload?.metaPayload?.birth_reg_no || ''
+            );
+            if (!existingBrn || existingBrn !== safeBody.birth_reg_no) return false;
+            const existingSession = String(
+              payload?.session_id || payload?.metaPayload?.session_id || payload?.session || incomingSession
+            ).trim();
+            return existingSession === incomingSession;
+          });
+
+          if (duplicate) {
+            const dupAppNo =
+              duplicate.application_no || duplicate.applicationNo || duplicate.metaPayload?.application_no || '';
+            return {
+              conflict: `এই শিক্ষাবর্ষে (${incomingSession}) এই জন্ম নিবন্ধন নম্বর দিয়ে ইতোমধ্যে একটি ভর্তি আবেদন${dupAppNo ? ` (${dupAppNo})` : ''} জমা দেওয়া হয়েছে।`,
+            };
+          }
+        }
+
+        const created = await createAdmission(
+          {
+            ...safeBody,
+            institution_id: targetInst,
+          },
+          { allowOverwrite: false }
+        );
+        return { admission: created };
       });
+
+      if ('conflict' in submitOutcome) {
+        return res.status(409).json({
+          success: false,
+          error: submitOutcome.conflict,
+        });
+      }
+
+      const admission = submitOutcome.admission;
 
       await appendServerAuditLog(
         isAuthorizedStaff ? ({ user: verifiedSession, headers: req.headers, socket: req.socket } as any) : undefined,
@@ -372,24 +498,32 @@ export function registerAdmissionsRoutes(app: Express) {
         meta: { method: isAuthorizedStaff ? 'Staff Entry' : 'Online Admission' },
       });
 
-      void (async () => {
-        try {
-          const instInfo = await findInstitutionByIdExact(targetInst).catch(() => null);
-          const instName = instInfo?.name_bn || instInfo?.name_en || 'শিক্ষা প্রতিষ্ঠান';
-          await sendServerSideTenantSms({
-            tenantId: targetInst,
-            to: normalizedMobile,
-            recipientName: applicantName,
-            templateType: 'Admission',
-            message: `আসসালামু আলাইকুম, ${instName}-এ ${applicantName}-এর অনলাইন ভর্তি আবেদন গৃহীত হয়েছে। আবেদন নং: ${appNo}।`,
-          });
-        } catch {
-          // Non-blocking confirmation SMS
-        }
-      })();
+      if (isAuthorizedStaff || shouldAllowPublicAdmissionSms(targetInst, normalizedMobile)) {
+        void (async () => {
+          try {
+            const instInfo = await findInstitutionByIdExact(targetInst).catch(() => null);
+            const instName = instInfo?.name_bn || instInfo?.name_en || 'শিক্ষা প্রতিষ্ঠান';
+            await sendServerSideTenantSms({
+              tenantId: targetInst,
+              to: normalizedMobile,
+              recipientName: applicantName,
+              templateType: 'Admission',
+              message: `আসসালামু আলাইকুম, ${instName}-এ ${applicantName}-এর অনলাইন ভর্তি আবেদন গৃহীত হয়েছে। আবেদন নং: ${appNo}।`,
+            });
+          } catch {
+            // Non-blocking confirmation SMS
+          }
+        })();
+      }
 
       res.json({ success: true, data: admission });
     } catch (error: any) {
+      if (error?.code === 'DUPLICATE_ADMISSION_ID' || error?.statusCode === 409) {
+        return res.status(409).json({
+          success: false,
+          error: error.message || 'এই আইডি দিয়ে ইতোমধ্যেই একটি ভর্তি আবেদন সংরক্ষিত রয়েছে।',
+        });
+      }
       res.status(500).json({ success: false, error: toSafeClientError(error) });
     }
   });
@@ -411,14 +545,34 @@ export function registerAdmissionsRoutes(app: Express) {
         }
 
         const normExisting = normalizeAdmissionItem(existing);
-        const validation = validateAdmissionUpdatePayload(normExisting.workflow_status, req.body);
+        const callerRoles =
+          Array.isArray(req.user?.roles) && req.user.roles.length > 0
+            ? req.user.roles
+            : req.user?.role
+            ? [req.user.role]
+            : [];
+        const canManageFinance = Boolean(
+          req.user?.is_super_admin || callerRoles.some((r) => FINANCE_WRITE_ROLES.includes(r))
+        );
+        const validation = validateAdmissionUpdatePayload(normExisting.workflow_status, req.body, {
+          canManageFinance,
+          existingFee: normExisting.official_admission_fee,
+          existingPaymentStatus: normExisting.payment_status,
+        });
         if ('error' in validation) {
           return res
             .status(validation.statusCode || 400)
             .json({ success: false, error: validation.error });
         }
 
-        const updated = await updateAdmission(req.params.id, validation.data, tenantId);
+        const patchData = { ...validation.data };
+        if (patchData.workflow_status === 'Verified' && normExisting.workflow_status !== 'Verified') {
+          patchData.verified_by = req.user?.name || req.user?.uid || 'ভর্তি কর্মকর্তা';
+        } else {
+          delete patchData.verified_by;
+        }
+
+        const updated = await updateAdmission(req.params.id, patchData, tenantId);
         if (!updated) {
           return res.status(404).json({
             success: false,
@@ -504,7 +658,28 @@ export function registerAdmissionsRoutes(app: Express) {
           const targetClassId = String(
             req.body?.class_id || appItem.applied_class_id || appItem.class_id || 'cls-nurani-1'
           ).trim();
-          const targetSectionId = String(req.body?.section_id || appItem.section_id || 'ক').trim() || 'ক';
+          const targetSectionId =
+            String(req.body?.section_id || req.body?.section || appItem.section_id || appItem.section || 'ক').trim() || 'ক';
+
+          // Validate optional uploaded_documents BEFORE mutating any record
+          let nextUploadedDocs: Array<{ name: string; url: string }> | undefined;
+          if (req.body?.uploaded_documents !== undefined) {
+            if (!Array.isArray(req.body.uploaded_documents)) {
+              return {
+                status: 400,
+                body: { success: false, error: 'নথিপত্রের তালিকা সঠিক ফরম্যাটে নেই।' },
+              };
+            }
+            for (const docItem of req.body.uploaded_documents) {
+              if (docItem && typeof docItem === 'object' && !isSafeMediaUrl(docItem.url, true)) {
+                return {
+                  status: 400,
+                  body: { success: false, error: 'আপলোডকৃত ডকুমেন্টের লিংক নিরাপদ নয়।' },
+                };
+              }
+            }
+            nextUploadedDocs = sanitizeUploadedDocumentsList(req.body.uploaded_documents);
+          }
 
           // Duplicate active BRN check against already admitted students
           const appBrn = appItem.birth_reg_no ? normalizeDigitsOnly(String(appItem.birth_reg_no)) : '';
@@ -527,7 +702,102 @@ export function registerAdmissionsRoutes(app: Express) {
             }
           }
 
-          const generatedStudentId = generateNextStudentId(existingStudents, tenantId, sessionYear);
+          // Pre-validate admission fee & Finance RBAC BEFORE creating student record
+          const callerRoles =
+            Array.isArray(req.user?.roles) && req.user.roles.length > 0
+              ? req.user.roles
+              : req.user?.role
+              ? [req.user.role]
+              : [];
+          const canManageFinance = Boolean(
+            req.user?.is_super_admin || callerRoles.some((r) => FINANCE_WRITE_ROLES.includes(r))
+          );
+
+          const [bundle, instInfo] = await Promise.all([
+            getTenantSettingsBundle(tenantId),
+            findInstitutionByIdExact(tenantId).catch(() => null),
+          ]);
+          const feeStructures = Array.isArray(bundle?.feeStructures) ? bundle.feeStructures : [];
+          const isAdmissionFeeHead = (fs: any) => {
+            if (!fs || fs.is_active === false) return false;
+            const feeType = String(fs.fee_type || '').trim();
+            if (feeType === 'Admission' || feeType === 'Session') return true;
+            const label = String(
+              fs.fee_name_bn || fs.fee_name_en || fs.fee_head || fs.title || fs.category || ''
+            );
+            return /ভর্তি|admission|সেশন|session/i.test(label);
+          };
+          const matchingFee =
+            feeStructures.find((fs: any) => fs.class_id === targetClassId && isAdmissionFeeHead(fs)) ||
+            feeStructures.find((fs: any) => (fs.class_id === 'all' || !fs.class_id) && isAdmissionFeeHead(fs));
+
+          const configuredFeeAmount =
+            Number(matchingFee?.amount) > 0 ? Math.round(Number(matchingFee.amount)) : 0;
+          const admissionFeeHeadLabel = String(
+            matchingFee?.fee_name_bn || matchingFee?.fee_name_en || 'ভর্তি ও সেশন ফি'
+          );
+          const hasExplicitFee =
+            req.body?.admission_fee_amount !== undefined &&
+            req.body?.admission_fee_amount !== null &&
+            req.body?.admission_fee_amount !== '';
+          const requestedFee = hasExplicitFee ? Number(req.body.admission_fee_amount) : NaN;
+          const requestedPaidRaw = Number(req.body?.paid_amount ?? appItem.admission_fee_paid ?? 0);
+          const wantsCashCollection =
+            Number.isFinite(requestedPaidRaw) && requestedPaidRaw > 0;
+
+          if (!canManageFinance) {
+            if (wantsCashCollection) {
+              return {
+                status: 403,
+                body: {
+                  success: false,
+                  error:
+                    'ভর্তি ফি নগদ আদায় (Paid) ও ক্যাশবুক এন্ট্রির অনুমতি কেবল হিসাবরক্ষক বা অ্যাডমিনের রয়েছে। অনুগ্রহ করে বকেয়া (Due) হিসেবে ভর্তি অনুমোদন করুন।',
+                },
+              };
+            }
+            if (
+              hasExplicitFee &&
+              Number.isFinite(requestedFee) &&
+              configuredFeeAmount > 0 &&
+              Math.round(requestedFee) !== configuredFeeAmount
+            ) {
+              return {
+                status: 403,
+                body: {
+                  success: false,
+                  error:
+                    'নির্ধারিত অফিশিয়াল ভর্তি ফি পরিবর্তন বা মওকুফের অনুমতি কেবল হিসাবরক্ষক বা অ্যাডমিনের রয়েছে।',
+                },
+              };
+            }
+          }
+
+          const totalAdmissionFee = canManageFinance
+            ? Number.isFinite(requestedFee) && requestedFee >= 0
+              ? Math.min(500_000, Math.round(requestedFee))
+              : configuredFeeAmount
+            : configuredFeeAmount > 0
+            ? configuredFeeAmount
+            : Number.isFinite(requestedFee) && requestedFee >= 0
+            ? Math.min(500_000, Math.round(requestedFee))
+            : 0;
+          const paidAmount =
+            canManageFinance && wantsCashCollection
+              ? Math.min(totalAdmissionFee, Math.round(requestedPaidRaw))
+              : 0;
+          const rawPayMethod = String(req.body?.payment_method || appItem.payment_method || '').trim();
+          const normalizedPayMethod = normalizeFinancePaymentMethod(
+            rawPayMethod === 'ক্যাশ / অনলাইন' ? 'Cash' : rawPayMethod,
+            'Cash'
+          );
+
+          const generatedStudentId = generateNextStudentId(
+            existingStudents,
+            tenantId,
+            sessionYear,
+            instInfo?.code
+          );
           const todayIso = new Date().toISOString().split('T')[0];
           const guardianMobile = normalizeBdMobile(String(appItem.guardian_mobile || ''));
           const studentRecordId = `std-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -543,9 +813,9 @@ export function registerAdmissionsRoutes(app: Express) {
             section_id: targetSectionId,
             shift: appItem.shift || 'Morning',
             gender: appItem.gender || 'Male',
-            dob: appItem.dob || '2018-01-01',
-            blood_group: appItem.blood_group || 'A+',
-            religion: appItem.religion || 'Islam',
+            dob: appItem.dob || '',
+            blood_group: appItem.blood_group || '',
+            religion: appItem.religion || '',
             nationality: 'Bangladeshi',
             birth_reg_no: appBrn || undefined,
             present_address: appItem.present_address || '',
@@ -562,7 +832,7 @@ export function registerAdmissionsRoutes(app: Express) {
             guardian_id: `grd-${generatedStudentId}`,
             photo_url: appItem.photo_url || undefined,
             previous_school: appItem.previous_school || appItem.previous_institution || '',
-            qr_token: `QR-VERIFY-${generatedStudentId}`,
+            qr_token: `QR-${generatedStudentId}-${crypto.randomBytes(6).toString('hex').toUpperCase()}`,
             status: 'active',
             session_id: sessionYear,
             _auto_roll: true,
@@ -570,107 +840,91 @@ export function registerAdmissionsRoutes(app: Express) {
 
           const finalStudentId = String(createdStudent.student_id || generatedStudentId);
           const finalRollNo = String(createdStudent.roll_no || '01');
+          const createdStudentKey = String(createdStudent.id || studentRecordId);
 
-          // 2. Provision tenant-scoped server-side default credentials (hashed only; NEVER returned or logged in plaintext)
-          if (guardianMobile) {
-            setServerUserPasswordHash(finalStudentId, guardianMobile, tenantId, [
-              createdStudent.id,
-              appItem.application_no,
-              guardianMobile,
-              `grd-${finalStudentId}`,
-            ]);
-          }
+          // Track newly created artifacts for full compensating rollback on any downstream error
+          const provisionedAuthKeys: string[] = [];
+          let newlyCreatedInvKey: string | null = null;
+          let newlyCreatedTxKey: string | null = null;
 
-          // 3. Create idempotent admission fee invoice in fee ledger
-          const bundle = await getTenantSettingsBundle(tenantId);
-          const feeStructures = Array.isArray(bundle?.feeStructures) ? bundle.feeStructures : [];
-          const isAdmissionFeeHead = (fs: any) => {
-            if (!fs || fs.is_active === false) return false;
-            const feeType = String(fs.fee_type || '').trim();
-            if (feeType === 'Admission' || feeType === 'Session') return true;
-            const label = String(
-              fs.fee_name_bn || fs.fee_name_en || fs.fee_head || fs.title || fs.category || ''
-            );
-            return /ভর্তি|admission|সেশন|session/i.test(label);
-          };
-          const matchingFee =
-            feeStructures.find((fs: any) => fs.class_id === targetClassId && isAdmissionFeeHead(fs)) ||
-            feeStructures.find((fs: any) => (fs.class_id === 'all' || !fs.class_id) && isAdmissionFeeHead(fs));
+          try {
+            // 2. Provision tenant-scoped server-side default credentials WITHOUT overwriting existing sibling guardian password
+            if (guardianMobile) {
+              const hasExistingSiblingGuardian =
+                hasServerUserPasswordHash(guardianMobile, tenantId) ||
+                (existingStudents || []).some((s: any) => {
+                  const sMob = normalizeBdMobile(
+                    String(s.guardian_mobile || s.guardianMobile || s.metaPayload?.guardian_mobile || '')
+                  );
+                  return Boolean(sMob && sMob === guardianMobile);
+                });
 
-          const admissionFeeHeadLabel = String(
-            matchingFee?.fee_name_bn || matchingFee?.fee_name_en || 'ভর্তি ও সেশন ফি'
-          );
-          const hasExplicitFee =
-            req.body?.admission_fee_amount !== undefined &&
-            req.body?.admission_fee_amount !== null &&
-            req.body?.admission_fee_amount !== '';
-          const requestedFee = hasExplicitFee ? Number(req.body.admission_fee_amount) : NaN;
-          const totalAdmissionFee =
-            Number.isFinite(requestedFee) && requestedFee >= 0
-              ? Math.min(500_000, Math.round(requestedFee))
-              : Number(matchingFee?.amount) > 0
-              ? Math.round(Number(matchingFee.amount))
-              : 0;
-          const requestedPaid = Number(req.body?.paid_amount ?? appItem.admission_fee_paid ?? 0);
-          const paidAmount =
-            Number.isFinite(requestedPaid) && requestedPaid > 0
-              ? Math.min(totalAdmissionFee, Math.round(requestedPaid))
-              : 0;
-          const rawPayMethod = String(req.body?.payment_method || appItem.payment_method || '').trim();
-          const normalizedPayMethod = normalizeFinancePaymentMethod(
-            rawPayMethod === 'ক্যাশ / অনলাইন' ? 'Cash' : rawPayMethod,
-            'Cash'
-          );
+              const newStudentAliases: string[] = [
+                createdStudentKey,
+                appItem.application_no,
+                `grd-${finalStudentId}`,
+              ].filter(Boolean);
 
-          const invoiceNo = `ADM-INV-${finalStudentId}`;
-          const { createdInvoice, effectiveInvoiceNo, createdTransaction } = await withKeyLock(
-            `finance-invoices:${tenantId}`,
-            async () => {
-              const existingInvoices = await getInvoices(tenantId);
-              const alreadyHasInv = (existingInvoices || []).find(
-                (i: any) =>
-                  String(i.invoice_no || i.invoiceNo || i.metaPayload?.invoice_no || '') === invoiceNo
-              );
-              const inv =
-                alreadyHasInv ||
-                (totalAdmissionFee > 0
-                  ? await createInvoice({
-                      id: `inv-adm-${finalStudentId}`,
-                      institution_id: tenantId,
-                      invoice_no: invoiceNo,
-                      student_id: finalStudentId,
-                      student_name: createdStudent.name_bn,
-                      roll_no: finalRollNo,
-                      class_id: targetClassId,
-                      month: 'ভর্তি ফি',
-                      year: new Date().getFullYear(),
-                      fee_head: admissionFeeHeadLabel,
-                      items: [
-                        {
-                          head_id: String(matchingFee?.id || 'fee-admission'),
-                          head_name: admissionFeeHeadLabel,
-                          description: admissionFeeHeadLabel,
-                          amount: totalAdmissionFee,
-                        },
-                      ],
-                      total_amount: totalAdmissionFee,
-                      waiver_discount: 0,
-                      paid_amount: paidAmount,
-                      due_amount: Math.max(0, totalAdmissionFee - paidAmount),
-                      status: paidAmount >= totalAdmissionFee ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid',
-                      payment_method: paidAmount > 0 ? normalizedPayMethod : undefined,
-                      payment_date: paidAmount > 0 ? todayIso : '',
-                      issue_date: todayIso,
-                      due_date: todayIso,
-                    })
-                  : null);
-              const createdNewInv = !alreadyHasInv && Boolean(inv);
-              const effInvNo = inv ? invoiceNo : undefined;
+              if (!hasExistingSiblingGuardian) {
+                newStudentAliases.push(guardianMobile);
+              }
 
-              // 3b. Atomically record idempotent Income cashbook voucher when admission fee is paid on approval
-              let tx: any = null;
-              if (paidAmount > 0 && effInvNo) {
-                try {
+              setServerUserPasswordHash(finalStudentId, guardianMobile, tenantId, newStudentAliases);
+              provisionedAuthKeys.push(finalStudentId, ...newStudentAliases);
+            }
+
+            // 3. Create idempotent admission fee invoice & optional cashbook voucher
+            const invoiceNo = `ADM-INV-${finalStudentId}`;
+            const { createdInvoice, effectiveInvoiceNo, createdTransaction } = await withKeyLock(
+              `finance-invoices:${tenantId}`,
+              async () => {
+                const existingInvoices = await getInvoices(tenantId);
+                const alreadyHasInv = (existingInvoices || []).find(
+                  (i: any) =>
+                    String(i.invoice_no || i.invoiceNo || i.metaPayload?.invoice_no || '') === invoiceNo
+                );
+                const inv =
+                  alreadyHasInv ||
+                  (totalAdmissionFee > 0
+                    ? await createInvoice({
+                        id: `inv-adm-${finalStudentId}`,
+                        institution_id: tenantId,
+                        invoice_no: invoiceNo,
+                        student_id: finalStudentId,
+                        student_name: createdStudent.name_bn,
+                        roll_no: finalRollNo,
+                        class_id: targetClassId,
+                        month: 'ভর্তি ফি',
+                        year: new Date().getFullYear(),
+                        fee_head: admissionFeeHeadLabel,
+                        items: [
+                          {
+                            head_id: String(matchingFee?.id || 'fee-admission'),
+                            head_name: admissionFeeHeadLabel,
+                            description: admissionFeeHeadLabel,
+                            amount: totalAdmissionFee,
+                          },
+                        ],
+                        total_amount: totalAdmissionFee,
+                        waiver_discount: 0,
+                        paid_amount: paidAmount,
+                        due_amount: Math.max(0, totalAdmissionFee - paidAmount),
+                        status: paidAmount >= totalAdmissionFee ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid',
+                        payment_method: paidAmount > 0 ? normalizedPayMethod : undefined,
+                        payment_date: paidAmount > 0 ? todayIso : '',
+                        issue_date: todayIso,
+                        due_date: todayIso,
+                      })
+                    : null);
+                const createdNewInv = !alreadyHasInv && Boolean(inv);
+                if (createdNewInv && inv) {
+                  newlyCreatedInvKey = String(inv.id || inv.metaPayload?.id || invoiceNo);
+                }
+                const effInvNo = inv ? invoiceNo : undefined;
+
+                // 3b. Atomically record idempotent Income cashbook voucher when admission fee is paid on approval
+                let tx: any = null;
+                if (paidAmount > 0 && effInvNo) {
                   const admVoucherNo = `CR-ADM-${finalStudentId}`;
                   const existingTxs = await getTransactions(tenantId);
                   const alreadyHasTx = (existingTxs || []).find(
@@ -694,67 +948,95 @@ export function registerAdmissionsRoutes(app: Express) {
                       handled_by: req.user?.name || req.user?.uid || 'ভর্তি শাখা',
                       institution_id: tenantId,
                     }));
-                } catch (txErr) {
-                  if (createdNewInv && inv) {
-                    const invKey = String(inv.id || inv.metaPayload?.id || invoiceNo);
-                    await deleteInvoice(invKey, tenantId).catch(() => {});
+                  if (!alreadyHasTx && tx) {
+                    newlyCreatedTxKey = String(tx.id || tx.metaPayload?.id || admVoucherNo);
                   }
-                  throw txErr;
                 }
+
+                return {
+                  createdInvoice: inv,
+                  effectiveInvoiceNo: effInvNo,
+                  createdTransaction: tx,
+                };
               }
+            );
 
-              return {
-                createdInvoice: inv,
-                effectiveInvoiceNo: effInvNo,
-                createdTransaction: tx,
-              };
-            }
-          );
+            const resolvedPaymentStatus =
+              totalAdmissionFee === 0
+                ? 'Paid'
+                : paidAmount >= totalAdmissionFee
+                ? 'Paid'
+                : paidAmount > 0
+                ? 'Partial'
+                : 'Unpaid';
 
-          // 4. Mark admission as Approved atomically with linked student & invoice IDs
-          const updatedAdmission = await updateAdmission(
-            req.params.id,
-            {
-              workflow_status: 'Approved',
-              status: 'Approved',
-              admitted_student_id: finalStudentId,
-              admitted_roll_no: finalRollNo,
-              ...(effectiveInvoiceNo ? { admission_invoice_no: effectiveInvoiceNo } : {}),
-              approved_by: req.user?.name || req.user?.uid || 'Admin',
-              approved_at: new Date().toISOString(),
-              review_notes:
-                typeof req.body?.review_notes === 'string'
-                  ? req.body.review_notes.trim().slice(0, 500)
-                  : appItem.review_notes,
-            },
-            tenantId
-          );
-
-          // 5. Server-side tamper-evident audit entry (ZERO plaintext passwords)
-          await appendServerAuditLog(req, {
-            institution_id: tenantId,
-            action_type: 'APPROVE',
-            module: 'AdmissionManagement',
-            target_id: String(appItem.application_no || req.params.id),
-            details: `ভর্তি অনুমোদন সম্পন্ন: ${createdStudent.name_bn} (আবেদন নং: ${appItem.application_no}) → স্টুডেন্ট আইডি: ${finalStudentId}, রোল: ${finalRollNo}${effectiveInvoiceNo ? `, ইনভয়েস: ${effectiveInvoiceNo}` : ' (ভর্তি ফি প্রযোজ্য নয়)'}। স্টুডেন্ট ও অভিভাবক পোর্টাল অ্যাকাউন্ট নিরাপদভাবে সক্রিয় করা হয়েছে (পাসওয়ার্ড গোপন)।`,
-            severity: 'medium',
-            previous_state: currentStatus,
-            new_state: 'Approved',
-            compliance_tag: 'ADMISSION_ATOMIC_APPROVE',
-          });
-
-          return {
-            status: 200,
-            body: {
-              success: true,
-              data: {
-                admission: updatedAdmission,
-                student: createdStudent,
-                invoice: createdInvoice,
-                transaction: createdTransaction,
+            // 4. Mark admission as Approved atomically with linked student, invoice, fee & documents
+            const updatedAdmission = await updateAdmission(
+              req.params.id,
+              {
+                workflow_status: 'Approved',
+                status: 'Approved',
+                section: targetSectionId,
+                section_id: targetSectionId,
+                admitted_student_id: finalStudentId,
+                admitted_roll_no: finalRollNo,
+                official_admission_fee: totalAdmissionFee,
+                payment_status: resolvedPaymentStatus,
+                ...(effectiveInvoiceNo ? { admission_invoice_no: effectiveInvoiceNo } : {}),
+                ...(nextUploadedDocs !== undefined ? { uploaded_documents: nextUploadedDocs } : {}),
+                approved_by: req.user?.name || req.user?.uid || 'Admin',
+                approved_at: new Date().toISOString(),
+                review_notes:
+                  typeof req.body?.review_notes === 'string'
+                    ? req.body.review_notes.trim().slice(0, 500)
+                    : appItem.review_notes,
               },
-            },
-          };
+              tenantId
+            );
+
+            if (!updatedAdmission) {
+              throw new Error('ভর্তি আবেদনের চূড়ান্ত স্ট্যাটাস হালনাগাদ ব্যর্থ হয়েছে।');
+            }
+
+            // 5. Server-side tamper-evident audit entry (ZERO plaintext passwords)
+            await appendServerAuditLog(req, {
+              institution_id: tenantId,
+              action_type: 'APPROVE',
+              module: 'AdmissionManagement',
+              target_id: String(appItem.application_no || req.params.id),
+              details: `ভর্তি অনুমোদন সম্পন্ন: ${createdStudent.name_bn} (আবেদন নং: ${appItem.application_no}) → স্টুডেন্ট আইডি: ${finalStudentId}, রোল: ${finalRollNo}, শাখা: ${targetSectionId}${effectiveInvoiceNo ? `, ইনভয়েস: ${effectiveInvoiceNo}` : ' (ভর্তি ফি প্রযোজ্য নয়)'}। স্টুডেন্ট ও অভিভাবক পোর্টাল অ্যাকাউন্ট নিরাপদভাবে সক্রিয় করা হয়েছে (পাসওয়ার্ড গোপন)।`,
+              severity: 'medium',
+              previous_state: currentStatus,
+              new_state: 'Approved',
+              compliance_tag: 'ADMISSION_ATOMIC_APPROVE',
+            });
+
+            return {
+              status: 200,
+              body: {
+                success: true,
+                data: {
+                  admission: updatedAdmission,
+                  student: createdStudent,
+                  invoice: createdInvoice,
+                  transaction: createdTransaction,
+                },
+              },
+            };
+          } catch (approveStepErr) {
+            // Compensating rollback so partial failure never leaves orphan student/invoice/tx/passwords
+            if (newlyCreatedTxKey) {
+              await deleteTransaction(newlyCreatedTxKey, tenantId).catch(() => {});
+            }
+            if (newlyCreatedInvKey) {
+              await deleteInvoice(newlyCreatedInvKey, tenantId).catch(() => {});
+            }
+            for (const key of provisionedAuthKeys) {
+              clearServerUserPasswordHash(key, tenantId);
+            }
+            await deleteStudent(createdStudentKey, tenantId).catch(() => {});
+            throw approveStepErr;
+          }
         });
 
         return res.status(outcome.status).json(outcome.body);
@@ -779,6 +1061,13 @@ export function registerAdmissionsRoutes(app: Express) {
           });
         }
         const normExisting = normalizeAdmissionItem(existing);
+        if (normExisting.workflow_status === 'Approved' || normExisting.status === 'Approved') {
+          return res.status(409).json({
+            success: false,
+            error:
+              'চূড়ান্তভাবে অনুমোদিত (Approved) ভর্তি আবেদন মুছে ফেলা যাবে না; এটি শিক্ষার্থী ও ফি লেজারের স্থায়ী অডিট রেকর্ড।',
+          });
+        }
         await deleteAdmission(req.params.id, tenantId);
 
         await appendServerAuditLog(req, {

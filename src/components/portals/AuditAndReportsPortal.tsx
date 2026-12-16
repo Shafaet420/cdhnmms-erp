@@ -24,7 +24,9 @@ export const AuditAndReportsPortal: React.FC = () => {
     permanentDeleteFromRecycleBin,
     emptyRecycleBin,
     createDatabaseSnapshot,
+    downloadEncryptedBackup,
     restoreFromSnapshotPackage,
+    canManageRecovery,
     students,
     teachers,
     classes,
@@ -181,7 +183,9 @@ export const AuditAndReportsPortal: React.FC = () => {
           isMadrasa={isMadrasa}
           institution={institution}
           scopedSnapshots={scopedSnapshots}
+          canManageRecovery={canManageRecovery}
           createDatabaseSnapshot={createDatabaseSnapshot}
+          downloadEncryptedBackup={downloadEncryptedBackup}
           restoreFromSnapshotPackage={restoreFromSnapshotPackage}
           showToast={showToast}
         />

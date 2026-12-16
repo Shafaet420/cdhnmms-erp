@@ -8,14 +8,20 @@ import {
   Sparkles,
   Printer,
   CheckCircle2,
+  Eye,
+  Download,
+  Lock,
 } from 'lucide-react';
 import { AdmissionApplication, AcademicClass, WorkflowState } from '../../../types';
 import { sanitizeIntegerTextInput } from '../../../utils/numberValidation';
+import { isSafeClientUrl } from '../../../utils/urlSanitizer';
 
 interface AdmissionReviewModalProps {
   selectedApp: AdmissionApplication | null;
   onClose: () => void;
   classes: AcademicClass[];
+  selectedSection: string;
+  setSelectedSection: (sec: string) => void;
   isDragging: boolean;
   onDragOver: (e: React.DragEvent) => void;
   onDragLeave: (e: React.DragEvent) => void;
@@ -25,13 +31,18 @@ interface AdmissionReviewModalProps {
   onRemoveDoc: (index: number) => void;
   editableAdmissionFee: number;
   setEditableAdmissionFee: (fee: number) => void;
+  configuredAdmissionFee?: number;
   admissionPaymentStatus: 'Paid' | 'Unpaid';
   setAdmissionPaymentStatus: (status: 'Paid' | 'Unpaid') => void;
   reviewNotes: string;
   setReviewNotes: (notes: string) => void;
   isUpdatingWorkflow: boolean;
+  isDeleting?: boolean;
   canManageAdmissions?: boolean;
+  canManageFinance?: boolean;
+  canDeleteAdmission?: boolean;
   onUpdateStatus: (status: WorkflowState) => void;
+  onDeleteApplication?: (appId: string) => void;
   onPreviewForm: (app: AdmissionApplication) => void;
   onViewGeneratedDocs?: (app: AdmissionApplication) => void;
 }
@@ -40,6 +51,8 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
   selectedApp,
   onClose,
   classes,
+  selectedSection,
+  setSelectedSection,
   isDragging,
   onDragOver,
   onDragLeave,
@@ -49,27 +62,66 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
   onRemoveDoc,
   editableAdmissionFee,
   setEditableAdmissionFee,
+  configuredAdmissionFee = 0,
   admissionPaymentStatus,
   setAdmissionPaymentStatus,
   reviewNotes,
   setReviewNotes,
   isUpdatingWorkflow,
+  isDeleting = false,
   canManageAdmissions = true,
+  canManageFinance = true,
+  canDeleteAdmission = false,
   onUpdateStatus,
+  onDeleteApplication,
   onPreviewForm,
   onViewGeneratedDocs,
 }) => {
   const [feeInputText, setFeeInputText] = useState<string>(String(editableAdmissionFee ?? ''));
+  const [previewDoc, setPreviewDoc] = useState<{ name: string; url: string } | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   useEffect(() => {
     setFeeInputText(editableAdmissionFee === 0 ? '0' : String(editableAdmissionFee ?? ''));
   }, [selectedApp?.id, editableAdmissionFee]);
+
+  useEffect(() => {
+    setPreviewDoc(null);
+    setConfirmDeleteOpen(false);
+  }, [selectedApp?.id]);
 
   if (!selectedApp) return null;
 
   const isTerminalApproved = selectedApp.workflow_status === 'Approved';
   const isTerminalRejected = selectedApp.workflow_status === 'Rejected';
   const isLocked = isTerminalApproved || isTerminalRejected || !canManageAdmissions;
+  const isFeeInputLocked = isLocked || (!canManageFinance && configuredAdmissionFee > 0);
+  const isPaymentModeLocked = isLocked || !canManageFinance;
+
+  const matchedClass = classes.find((c) => c.id === selectedApp.class_id);
+  const sectionOptions = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(matchedClass?.sections) ? matchedClass!.sections : []),
+        selectedApp.section || '',
+        selectedSection || '',
+      ]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (sectionOptions.length === 0) sectionOptions.push('ক');
+
+  const isSafePreviewUrl = (url?: string) => Boolean(url && isSafeClientUrl(url, false));
+  const isImageDataOrUrl = (url?: string, name?: string) => {
+    const u = String(url || '').toLowerCase();
+    const n = String(name || '').toLowerCase();
+    return (
+      u.startsWith('data:image/') ||
+      /\.(png|jpe?g|webp|gif)(\?|$)/i.test(u) ||
+      /\.(png|jpe?g|webp|gif)$/i.test(n)
+    );
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs animate-in fade-in">
@@ -82,6 +134,7 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
             </h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 rounded-lg text-emerald-100 hover:bg-white/10 hover:text-white"
           >
@@ -102,7 +155,7 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
             <div>
               <span className="text-slate-400 block text-[10px]">ভর্তির শ্রেণি</span>
               <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                {classes.find((c) => c.id === selectedApp.class_id)?.name_bn}
+                {matchedClass?.name_bn || selectedApp.class_id}
               </span>
             </div>
             <div>
@@ -115,31 +168,33 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">জন্ম তারিখ</span>
-              <span className="font-semibold">{selectedApp.dob}</span>
+              <span className="font-semibold">{selectedApp.dob || 'উল্লেখ নেই'}</span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">জন্ম নিবন্ধন নম্বর</span>
-              <span className="font-semibold">{selectedApp.birth_reg_no}</span>
+              <span className="font-semibold font-mono">{selectedApp.birth_reg_no || 'উল্লেখ নেই'}</span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">রক্তের গ্রুপ ও ধর্ম</span>
-              <span className="font-semibold">{selectedApp.blood_group}, {selectedApp.religion}</span>
+              <span className="font-semibold">
+                {[selectedApp.blood_group, selectedApp.religion].filter(Boolean).join(', ') || 'উল্লেখ নেই'}
+              </span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">পিতার নাম ও পেশা</span>
-              <span className="font-semibold">{selectedApp.father_name} {selectedApp.father_name_en ? `(${selectedApp.father_name_en})` : ''} - {selectedApp.father_occupation || 'N/A'}</span>
+              <span className="font-semibold">{selectedApp.father_name} {selectedApp.father_name_en ? `(${selectedApp.father_name_en})` : ''} - {selectedApp.father_occupation || 'উল্লেখ নেই'}</span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">মাতার নাম ও পেশা</span>
-              <span className="font-semibold">{selectedApp.mother_name} {selectedApp.mother_name_en ? `(${selectedApp.mother_name_en})` : ''} - {selectedApp.mother_occupation || 'N/A'}</span>
+              <span className="font-semibold">{selectedApp.mother_name} {selectedApp.mother_name_en ? `(${selectedApp.mother_name_en})` : ''} - {selectedApp.mother_occupation || 'উল্লেখ নেই'}</span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">অভিভাবকের মোবাইল</span>
-              <span className="font-semibold">{selectedApp.guardian_mobile}</span>
+              <span className="font-semibold font-mono">{selectedApp.guardian_mobile}</span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">বর্তমান ঠিকানা</span>
-              <span className="font-semibold">{selectedApp.present_address}</span>
+              <span className="font-semibold">{selectedApp.present_address || 'উল্লেখ নেই'}</span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">বর্তমান স্ট্যাটাস</span>
@@ -147,48 +202,154 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">দাখিলের সময়</span>
-              <span className="font-semibold">{new Date(selectedApp.submitted_at).toLocaleString('bn-BD')}</span>
+              <span className="font-semibold">
+                {selectedApp.submitted_at ? new Date(selectedApp.submitted_at).toLocaleString('bn-BD') : 'উল্লেখ নেই'}
+              </span>
             </div>
-          </div>
-
-          {/* Drag and Drop Upload Section */}
-          <div className="space-y-2">
-            <label className="block font-semibold">শিক্ষার্থীর নথিপত্র (Upload Documents)</label>
-            <div
-              className={`border-2 border-dashed rounded-xl p-6 flex flex-col items-center justify-center transition-colors ${isDragging ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20' : 'border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'}`}
-              onDragOver={onDragOver}
-              onDragLeave={onDragLeave}
-              onDrop={onDrop}
-            >
-              <UploadCloud className={`w-8 h-8 mb-2 ${isDragging ? 'text-emerald-500' : 'text-slate-400'}`} />
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                Drag & drop files here, or <label className="text-emerald-600 cursor-pointer hover:underline">browse<input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp" className="hidden" onChange={onFileInput} /></label>
-              </p>
-              <p className="text-[10px] text-slate-500 mt-1">Supports PDF, JPG, PNG, WEBP (Max 1MB • ছবি অটো-কমপ্রেস হবে)</p>
-            </div>
-
-            {/* File List */}
-            {localDocs.length > 0 && (
-              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {localDocs.map((doc, idx) => (
-                  <div key={idx} className="flex items-center justify-between p-2 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
-                    <div className="flex items-center gap-2 overflow-hidden">
-                      <FileText className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="text-xs truncate">{doc.name}</span>
-                    </div>
-                    <button onClick={() => onRemoveDoc(idx)} className="p-1 text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-900/30 rounded shrink-0">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+            {selectedApp.admitted_student_id && (
+              <div>
+                <span className="text-slate-400 block text-[10px]">ভর্তিকৃত আইডি ও রোল</span>
+                <span className="font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                  {selectedApp.admitted_student_id}
+                  {selectedApp.admitted_roll_no ? ` (রোল: ${selectedApp.admitted_roll_no})` : ''}
+                </span>
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Drag and Drop Upload Section (Disabled/Read-only when Locked) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="block font-semibold">শিক্ষার্থীর নথিপত্র (Uploaded Documents)</label>
+              {isLocked && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500">
+                  <Lock className="w-3 h-3" /> নথি সংযোজন লকড
+                </span>
+              )}
+            </div>
+            {!isLocked && (
+              <div
+                className={`border-2 border-dashed rounded-xl p-5 flex flex-col items-center justify-center transition-colors ${isDragging ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20' : 'border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'}`}
+                onDragOver={onDragOver}
+                onDragLeave={onDragLeave}
+                onDrop={onDrop}
+              >
+                <UploadCloud className={`w-7 h-7 mb-1.5 ${isDragging ? 'text-emerald-500' : 'text-slate-400'}`} />
+                <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
+                  ফাইল এখানে টেনে আনুন, অথবা{' '}
+                  <label className="text-emerald-600 cursor-pointer hover:underline font-bold">
+                    ব্রাউজ করুন
+                    <input
+                      type="file"
+                      multiple
+                      disabled={isLocked}
+                      accept="application/pdf,image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={onFileInput}
+                    />
+                  </label>
+                </p>
+                <p className="text-[10px] text-slate-500 mt-1">PDF, JPG, PNG, WEBP (সর্বোচ্চ ১ এমবি • ছবি অটো-কমপ্রেস হবে)</p>
+              </div>
+            )}
+
+            {/* File List with Safe In-App Preview */}
+            {localDocs.length > 0 ? (
+              <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {localDocs.map((doc, idx) => (
+                  <div key={idx} className="flex items-center justify-between p-2 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 gap-2">
+                    <div className="flex items-center gap-2 overflow-hidden min-w-0">
+                      <FileText className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="text-xs truncate">{doc.name}</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isSafePreviewUrl(doc.url) && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(doc)}
+                          className="p-1 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 rounded"
+                          title="নথি দেখুন"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {!isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveDoc(idx)}
+                          className="p-1 text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-900/30 rounded"
+                          title="নথি সরান"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              isLocked && (
+                <p className="text-[11px] text-slate-400 italic">কোনো সংযুক্ত নথি নেই।</p>
+              )
+            )}
+
+            {/* Inline Document Preview Drawer */}
+            {previewDoc && isSafePreviewUrl(previewDoc.url) && (
+              <div className="mt-2 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-slate-50 dark:bg-slate-800/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{previewDoc.name}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a
+                      href={previewDoc.url}
+                      download={previewDoc.name}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                    >
+                      <Download className="w-3 h-3" /> ডাউনলোড
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDoc(null)}
+                      className="p-1 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                {isImageDataOrUrl(previewDoc.url, previewDoc.name) ? (
+                  <img
+                    src={previewDoc.url}
+                    alt={previewDoc.name}
+                    className="max-h-72 mx-auto rounded-lg border border-slate-200 dark:border-slate-700 object-contain bg-white"
+                  />
+                ) : (
+                  <div className="p-4 text-center text-[11px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700">
+                    এই ফাইলটি (PDF/নথি) দেখার জন্য উপরের <strong>ডাউনলোড</strong> বাটনে ক্লিক করুন।
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">বরাদ্দকৃত শাখা (Section)</label>
+              <select
+                value={selectedSection}
+                onChange={(e) => setSelectedSection(e.target.value)}
+                disabled={isLocked}
+                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold focus:outline-hidden focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
+              >
+                {sectionOptions.map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label className="block font-semibold mb-1">
-                অফিশিয়াল ভর্তি ফি (টাকা) — ফি লেজারে যুক্ত হবে
+                অফিশিয়াল ভর্তি ফি (টাকা)
               </label>
               <input
                 type="text"
@@ -206,14 +367,14 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
                   }
                 }}
                 placeholder="0"
-                disabled={isLocked}
+                disabled={isFeeInputLocked}
                 className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono tabular-nums font-bold focus:outline-hidden focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
               />
             </div>
 
             <div>
               <label className="block font-semibold mb-1">
-                ভর্তি ফি লেজার অবস্থা (Fee Ledger Mode)
+                ভর্তি ফি লেজার অবস্থা
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -226,13 +387,14 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
                       : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  বকেয়া যুক্ত (Due)
+                  বকেয়া (Due)
                 </button>
                 <button
                   type="button"
-                  disabled={isLocked}
+                  disabled={isPaymentModeLocked}
                   onClick={() => setAdmissionPaymentStatus('Paid')}
-                  className={`p-2.5 rounded-xl border text-[11px] font-bold transition-colors disabled:opacity-60 ${
+                  title={!canManageFinance ? 'নগদ আদায়ের অনুমতি কেবল হিসাবরক্ষক বা অ্যাডমিনের' : undefined}
+                  className={`p-2.5 rounded-xl border text-[11px] font-bold transition-colors disabled:opacity-50 ${
                     admissionPaymentStatus === 'Paid'
                       ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-800 dark:text-emerald-300'
                       : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -243,6 +405,12 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
               </div>
             </div>
           </div>
+
+          {!isLocked && !canManageFinance && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl px-3 py-2">
+              নির্ধারিত ভর্তি ফি পরিবর্তন বা সরাসরি নগদ আদায় (Paid) করার অনুমতি কেবল হিসাবরক্ষক বা অ্যাডমিনের রয়েছে। আপনি বকেয়া (Due) হিসেবে ভর্তি অনুমোদন করতে পারবেন।
+            </p>
+          )}
 
           <div>
             <label className="block font-semibold mb-1">যাচাইকারী / অধ্যক্ষের মন্তব্য (Review Remarks)</label>
@@ -262,7 +430,7 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
               <div className="space-y-0.5">
                 <p className="font-bold">আবেদনটি চূড়ান্তভাবে অনুমোদিত ও লকড</p>
                 <p className="text-[11px] opacity-90">
-                  শিক্ষার্থী তালিকা ও ফি লেজার অ্যাটমিকভাবে তৈরি হয়েছে। নিরাপত্তার স্বার্থে পুনঃ-অনুমোদন স্থায়ীভাবে বন্ধ রাখা হয়েছে।
+                  শিক্ষার্থী তালিকা ও ফি লেজার অ্যাটমিকভাবে তৈরি হয়েছে। নিরাপত্তার স্বার্থে পুনঃ-অনুমোদন ও অপসারণ স্থায়ীভাবে বন্ধ রাখা হয়েছে।
                 </p>
               </div>
             </div>
@@ -282,8 +450,35 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
               <div className="space-y-1">
                 <p className="font-bold">সার্ভার-অ্যাটমিক ভর্তি পলিসি (Atomic Approval Engine):</p>
                 <p className="text-[11px] opacity-90">
-                  <strong>'চূড়ান্ত ভর্তি (Approve & Admit)'</strong> চাপলে একক লকড ধাপে শিক্ষার্থী আইডি, শ্রেণি ও শাখার রোল, ফি লেজার ইনভয়েস এবং সুরক্ষিত লগইন অ্যাকাউন্ট তৈরি হবে।
+                  <strong>'চূড়ান্ত ভর্তি (Approve & Admit)'</strong> চাপলে একক লকড ধাপে শিক্ষার্থী আইডি, নির্বাচিত শাখার ({selectedSection}) রোল, ফি লেজার ইনভয়েস এবং সুরক্ষিত লগইন অ্যাকাউন্ট তৈরি হবে।
                 </p>
+              </div>
+            </div>
+          )}
+
+          {/* Inline Delete Confirmation Banner (Authorized Admins/Principals, Non-Approved Only) */}
+          {confirmDeleteOpen && canDeleteAdmission && !isTerminalApproved && onDeleteApplication && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-rose-800 dark:text-rose-200">
+                আপনি কি নিশ্চিতভাবে এই আবেদনটি ({selectedApp.application_no}) মুছে ফেলতে চান?
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setConfirmDeleteOpen(false)}
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-semibold"
+                >
+                  না, রাখুন
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => onDeleteApplication(selectedApp.id)}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold disabled:opacity-50"
+                >
+                  {isDeleting ? 'মুছে ফেলা হচ্ছে...' : 'হ্যাঁ, মুছে ফেলুন'}
+                </button>
               </div>
             </div>
           )}
@@ -312,6 +507,17 @@ export const AdmissionReviewModal: React.FC<AdmissionReviewModalProps> = ({
                     বাতিল (Reject)
                   </button>
                 </>
+              )}
+              {canDeleteAdmission && !isTerminalApproved && onDeleteApplication && !confirmDeleteOpen && (
+                <button
+                  type="button"
+                  disabled={isUpdatingWorkflow || isDeleting}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-rose-100/70 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 hover:bg-rose-100 border border-rose-200 dark:border-rose-800 flex items-center gap-1 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>মুছুন</span>
+                </button>
               )}
               <button
                 type="button"

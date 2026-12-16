@@ -368,6 +368,14 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
 export const generateRandomPassword = (length = 8): string => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#%';
   let result = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const randomBytes = new Uint32Array(length);
+    crypto.getRandomValues(randomBytes);
+    for (let i = 0; i < length; i++) {
+      result += chars.charAt(randomBytes[i] % chars.length);
+    }
+    return result;
+  }
   for (let i = 0; i < length; i++) {
     result += chars.charAt(Math.floor(Math.random() * chars.length));
   }
@@ -455,7 +463,7 @@ export const buildUnifiedUserList = (params: {
         login_disabled: Boolean(s.login_disabled),
         institution_id: s.institution_id || 'inst-001',
         type: 'staff',
-        photo: '',
+        photo: s.photo_url || '',
         ref: s,
       },
       'staff',

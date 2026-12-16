@@ -1,6 +1,7 @@
 import React from 'react';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
+import { getLocalIsoDate } from '../../utils/deletePermissions';
 import {
   BookOpen,
   CalendarCheck2,
@@ -28,7 +29,7 @@ export const VicePrincipalDashboardView: React.FC = () => {
 
   const isMadrasa = !institution?.category || ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(institution.category);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalIsoDate();
 
   const todayDiaries = dailyDiaries.filter((d) => d.date === todayStr);
   const totalClassesCount = classes.length;
@@ -37,12 +38,13 @@ export const VicePrincipalDashboardView: React.FC = () => {
     : 0;
 
   const absentTeachersToday = attendanceRecords.filter(
-    (r) => r.date === todayStr && r.person_type === 'teacher' && (r.status === 'absent' || r.status === 'Absent')
+    (r) => r.date === todayStr && r.person_type === 'teacher' && String(r.status || '').toLowerCase() === 'absent'
   ).length;
   const todayAllAtt = attendanceRecords.filter((r) => r.date === todayStr);
-  const todayPresentCount = todayAllAtt.filter(
-    (r) => r.status === 'present' || r.status === 'late' || r.status === 'Present' || r.status === 'Late'
-  ).length;
+  const todayPresentCount = todayAllAtt.filter((r) => {
+    const st = String(r.status || '').toLowerCase();
+    return st === 'present' || st === 'late';
+  }).length;
   const overallAttLabel =
     todayAllAtt.length > 0
       ? `${Math.round((todayPresentCount / todayAllAtt.length) * 100)}% উপস্থিত`
@@ -50,7 +52,7 @@ export const VicePrincipalDashboardView: React.FC = () => {
 
   const handleSendAbsentAlertSMS = async () => {
     const absentRecords = attendanceRecords.filter(
-      (r) => r.date === todayStr && r.person_type === 'student' && r.status === 'absent'
+      (r) => r.date === todayStr && r.person_type === 'student' && String(r.status || '').toLowerCase() === 'absent'
     );
     if (absentRecords.length === 0) {
       showToast('আজ কোনো অনুপস্থিত শিক্ষার্থীর রেকর্ড পাওয়া যায়নি।', 'info');
@@ -76,7 +78,7 @@ export const VicePrincipalDashboardView: React.FC = () => {
     const res = await dispatchServerSMSBatch({ items: batchItems });
     if (res.success) {
       showToast(
-        `📢 আজকের ${res.sent_count} জন অনুপস্থিত শিক্ষার্থীর অভিভাবকদের নিকট স্বয়ংক্রিয় এসএমএস প্রেরিত হয়েছে।`,
+        `📢 আজকের ${res.sent_count} জন অনুপস্থিত শিক্ষার্থীর অভিভাবকদের নিকট অনুপস্থিতি এসএমএস প্রেরিত হয়েছে।`,
         res.failed_count > 0 ? 'warning' : 'success'
       );
     }

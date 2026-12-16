@@ -6,6 +6,7 @@ import {
   ChevronRight,
   GraduationCap,
   Users,
+  Award,
 } from 'lucide-react';
 import { EmployeeAvatar } from '../../common/EmployeeAvatar';
 
@@ -149,7 +150,11 @@ export const PublicTeachersTab: React.FC<PublicTeachersTabProps> = ({
               <div
                 key={teacher.id}
                 onClick={() => setSelectedTeacherModal(teacher)}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md hover:border-emerald-500/50 transition-all cursor-pointer group flex flex-col"
+                className={`bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col ${
+                  teacher.is_principal
+                    ? 'border-amber-400/80 dark:border-amber-500/60 ring-1 ring-amber-400/30 hover:border-amber-500'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-emerald-500/50'
+                }`}
               >
                 <div className="relative aspect-[4/4.2] sm:aspect-auto sm:h-52 bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <EmployeeAvatar
@@ -160,9 +165,16 @@ export const PublicTeachersTab: React.FC<PublicTeachersTabProps> = ({
                     className="w-full h-full border-0"
                     imgClassName="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
                   />
-                  <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
-                    {teacher.status === 'active' ? 'সক্রিয় অনুষদ' : teacher.status}
-                  </div>
+                  {teacher.is_principal ? (
+                    <div className="absolute top-2 right-2 px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-[9px] sm:text-[10px] font-bold shadow-xs flex items-center gap-1">
+                      <Award className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                      <span>{isMadrasa ? 'মুহতামিম / প্রধান' : 'প্রতিষ্ঠান প্রধান'}</span>
+                    </div>
+                  ) : (
+                    <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
+                      {teacher.status === 'active' ? 'সক্রিয় অনুষদ' : teacher.status}
+                    </div>
+                  )}
                   <div className="absolute bottom-2 left-2 px-1.5 sm:px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-white text-[9px] sm:text-[10px] font-mono">
                     ID: {teacher.teacher_id}
                   </div>
@@ -174,9 +186,13 @@ export const PublicTeachersTab: React.FC<PublicTeachersTabProps> = ({
                       <span className="text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 truncate max-w-full">
                         {teacher.department}
                       </span>
-                      <span className="text-[9px] sm:text-[10px] text-slate-400 font-medium">
-                        {teacher.experience_years} বছর অভিজ্ঞতা
-                      </span>
+                      {teacher.experience_years !== undefined &&
+                        teacher.experience_years !== null &&
+                        Number.isFinite(Number(teacher.experience_years)) && (
+                          <span className="text-[9px] sm:text-[10px] text-slate-400 font-medium">
+                            {teacher.experience_years} বছর অভিজ্ঞতা
+                          </span>
+                        )}
                     </div>
 
                     <h3 className="font-bold text-xs sm:text-base text-slate-900 dark:text-white group-hover:text-emerald-600 transition-colors mt-1.5 sm:mt-2 line-clamp-1">
@@ -213,7 +229,7 @@ export const PublicTeachersTab: React.FC<PublicTeachersTabProps> = ({
                     <div className="pt-1.5 sm:pt-2 flex items-center justify-between gap-1">
                       <span className="text-[10px] sm:text-[11px] text-slate-400 flex items-center gap-1 font-mono truncate">
                         <Phone className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{teacher.mobile || '০১৭XXXXXXXX'}</span>
+                        <span className="truncate">{teacher.mobile || institution?.phone || 'অফিসে যোগাযোগ করুন'}</span>
                       </span>
                       <span className="text-[10px] sm:text-xs font-bold text-emerald-700 dark:text-emerald-400 group-hover:underline flex items-center gap-0.5 shrink-0">
                         <span>বিস্তারিত</span>

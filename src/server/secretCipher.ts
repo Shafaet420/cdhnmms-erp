@@ -1,9 +1,12 @@
 import crypto from 'crypto';
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import { DEFAULT_INSTITUTION_HMAC_SALT } from '../utils/securityCrypto.ts';
 
 const ENC_ENV_PREFIX = 'enc:env:v1:';
 const ENC_AUTO_PREFIX = 'enc:auto:v1:';
 const LEGACY_PREFIX = 'enc:v1:';
+const EPHEMERAL_SERVER_DOC_HMAC_KEY = crypto.randomBytes(32);
+let warnedMissingEncryptionEnv = false;
 
 function getConfiguredEnvKey(): Buffer | null {
   const configured = String(
@@ -16,6 +19,12 @@ function getConfiguredEnvKey(): Buffer | null {
 }
 
 function getFallbackProjectKey(): Buffer {
+  if (!warnedMissingEncryptionEnv && (process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE))) {
+    warnedMissingEncryptionEnv = true;
+    console.warn(
+      '[security] MESSAGING_SECRET_ENCRYPTION_KEY is not configured in production. Set a strong 32+ character MESSAGING_SECRET_ENCRYPTION_KEY environment variable immediately.'
+    );
+  }
   // Deterministic non-secret runtime binding so preview restarts don't wipe saved credentials
   // when MESSAGING_SECRET_ENCRYPTION_KEY is not yet configured in environment secrets.
   const projectSeed = [
@@ -28,6 +37,26 @@ function getFallbackProjectKey(): Buffer {
 
 export function isStrongEncryptionKeyConfigured(): boolean {
   return getConfiguredEnvKey() !== null;
+}
+
+/**
+ * Resolves a server-side per-tenant HMAC signing salt for official QR documents.
+ * Never falls back to the public client-bundled DEFAULT_INSTITUTION_HMAC_SALT constant.
+ */
+export function resolveServerTenantHmacSalt(tenantId: string, configuredSalt?: unknown): string {
+  const cleanConfigured = typeof configuredSalt === 'string' ? configuredSalt.trim() : '';
+  if (
+    cleanConfigured.length >= 16 &&
+    cleanConfigured !== DEFAULT_INSTITUTION_HMAC_SALT &&
+    !/\s/.test(cleanConfigured)
+  ) {
+    return cleanConfigured;
+  }
+  const baseKey = getConfiguredEnvKey() || EPHEMERAL_SERVER_DOC_HMAC_KEY;
+  return crypto
+    .createHmac('sha256', baseKey)
+    .update(`cdhnms-doc-hmac-v2:${String(tenantId || 'inst-001').trim()}`)
+    .digest('hex');
 }
 
 function aesGcmEncrypt(plain: string, key: Buffer): string {

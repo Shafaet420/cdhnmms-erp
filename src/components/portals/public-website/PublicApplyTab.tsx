@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search } from 'lucide-react';
+import { Lock, Phone, Search } from 'lucide-react';
 import { processDocumentUpload } from '../../../utils/fileCompression';
 import {
   normalizeBdMobile,
@@ -13,6 +13,9 @@ import { ApplyFormState, PublicWebsiteTab } from './types';
 import { PublicApplyStudentAndAcademicSection } from './apply/PublicApplyStudentAndAcademicSection';
 import { PublicApplyGuardianAddressDocsSection } from './apply/PublicApplyGuardianAddressDocsSection';
 import { PublicApplySuccessCard } from './apply/PublicApplySuccessCard';
+import { useERP } from '../../../context/ERPContext';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
+import { CLIENT_INSTITUTION_ADMIN_ROLES, hasAnyRole } from '../../../utils/examRoleGuards';
 
 interface PublicApplyTabProps {
   institution: any;
@@ -27,6 +30,7 @@ interface PublicApplyTabProps {
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
   setActiveTab: (tab: PublicWebsiteTab) => void;
   setTrackingQuery: (q: string) => void;
+  setTrackingMobile: (m: string) => void;
   onApplicationSubmitted: (app: any) => void;
   onOpenAdmissionDocModal: () => void;
   onResetSubmittedApp: () => void;
@@ -45,13 +49,16 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
   showToast,
   setActiveTab,
   setTrackingQuery,
+  setTrackingMobile,
   onApplicationSubmitted,
   onOpenAdmissionDocModal,
   onResetSubmittedApp,
 }) => {
+  const { currentUserDetails, currentUserRole, currentUserRoles, isSuperAdminUser } = useERP();
   const [isDragging, setIsDragging] = useState(false);
   const [isSubmittingAdmission, setIsSubmittingAdmission] = useState(false);
   const [appliedAppNo, setAppliedAppNo] = useState<string | null>(null);
+  const [appliedMobile, setAppliedMobile] = useState<string>('');
   const [sameAsPresentAddress, setSameAsPresentAddress] = useState(false);
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -215,26 +222,40 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
       if (!app) return;
 
       const targetClass = selectedClassObj?.name_bn || selectedClassObj?.name || instClasses[0]?.name_bn || 'নির্ধারিত শ্রেণি';
+      const isAuthenticatedSession = Boolean(currentUserDetails?.id || isSuperAdminUser);
+      const canIssueAdmissionDoc =
+        !isAuthenticatedSession ||
+        Boolean(isSuperAdminUser) ||
+        hasAnyRole(currentUserRole, currentUserRoles, [
+          ...CLIENT_INSTITUTION_ADMIN_ROLES,
+          'office_staff',
+          'accountant',
+          'exam_controller',
+          'admission_officer',
+        ]);
 
-      issueDocument({
-        institution_id: currentInstId,
-        document_type: 'Admission Form' as any,
-        recipient_id: app.application_no,
-        recipient_name: app.applicant_name_bn,
-        class_or_designation: targetClass,
-        issue_date: new Date().toISOString().split('T')[0],
-        status: 'Valid',
-        meta_payload: {
-          ...app,
-          session: app.session_id || selectedSession,
-          class_name: targetClass,
-          department_name: selectedDeptObj?.name_bn || selectedDeptObj?.name || '',
-          workflow_status: app.workflow_status || 'Submitted',
-        },
-        digital_signature_present: true,
-      });
+      if (canIssueAdmissionDoc) {
+        void issueDocument({
+          institution_id: currentInstId,
+          document_type: 'Admission Form' as any,
+          recipient_id: app.application_no,
+          recipient_name: app.applicant_name_bn,
+          class_or_designation: targetClass,
+          issue_date: getLocalIsoDate(),
+          status: 'Valid',
+          meta_payload: {
+            ...app,
+            session: app.session_id || selectedSession,
+            class_name: targetClass,
+            department_name: selectedDeptObj?.name_bn || selectedDeptObj?.name || '',
+            workflow_status: app.workflow_status || 'Submitted',
+          },
+          digital_signature_present: true,
+        });
+      }
 
       setAppliedAppNo(app.application_no);
+      setAppliedMobile(normalizedMobileDigits);
       onApplicationSubmitted(app);
     } finally {
       setIsSubmittingAdmission(false);
@@ -276,15 +297,52 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
             appliedAppNo={appliedAppNo}
             onTrackLiveStatus={() => {
               setTrackingQuery(appliedAppNo);
+              if (appliedMobile) {
+                setTrackingMobile(appliedMobile);
+              }
               setActiveTab('tracking');
             }}
             onOpenAdmissionDocModal={onOpenAdmissionDocModal}
             onApplyAnother={() => {
               setAppliedAppNo(null);
+              setAppliedMobile('');
               setSameAsPresentAddress(false);
               onResetSubmittedApp();
             }}
           />
+        ) : websiteConfig?.admission_open === false ? (
+          <div className="mt-6 p-6 sm:p-8 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center mx-auto">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-amber-950 dark:text-amber-100">
+                বর্তমানে অনলাইন ভর্তি আবেদন সাময়িকভাবে বন্ধ রয়েছে
+              </h3>
+              <p className="text-xs text-amber-800 dark:text-amber-300 max-w-md mx-auto leading-relaxed">
+                নতুন ভর্তি কার্যক্রম শুরু হলে এই পোর্টালে ফর্ম পুনরায় উন্মুক্ত করা হবে। পূর্বের আবেদন যাচাই করতে ভর্তি ট্র্যাকিং ব্যবহার করুন অথবা অফিসে যোগাযোগ করুন।
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('tracking')}
+                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>ভর্তি ট্র্যাকিং দেখুন</span>
+              </button>
+              {institution?.phone && (
+                <a
+                  href={`tel:${institution.phone}`}
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>অফিস: {institution.phone}</span>
+                </a>
+              )}
+            </div>
+          </div>
         ) : (
           <form onSubmit={handleOnlineApply} className="space-y-6 text-xs mt-6">
             <PublicApplyStudentAndAcademicSection

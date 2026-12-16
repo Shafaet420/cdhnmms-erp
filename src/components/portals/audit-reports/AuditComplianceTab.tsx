@@ -58,7 +58,7 @@ export const AuditComplianceTab: React.FC<AuditComplianceTabProps> = ({
             </li>
             <li className="flex items-center gap-2">
               <Check className="w-3.5 h-3.5 text-emerald-600" />
-              দৈনিক ডিজিটাল হাজিরা ও অনুপস্থিতিতে অটোমেটেড অভিভাবক এসএমএস
+              দৈনিক ডিজিটাল হাজিরা ও অনুপস্থিতিতে তাৎক্ষণিক অভিভাবক পোর্টাল ও ডিভাইস নোটিফিকেশন
             </li>
           </ul>
         </div>

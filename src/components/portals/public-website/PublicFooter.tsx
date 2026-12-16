@@ -11,11 +11,13 @@ import {
 } from 'lucide-react';
 import { PublicWebsiteTab } from './types';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { resolveInstitutionPrincipal } from '../../../utils/principalSyncHelpers';
 
 interface PublicFooterProps {
   institution: any;
   websiteConfig: any;
   isMadrasa: boolean;
+  activeTeachers?: any[];
   setActiveTab: (tab: PublicWebsiteTab) => void;
   onOpenVerifyModal: () => void;
   onOpenLoginModal: () => void;
@@ -25,10 +27,18 @@ export const PublicFooter: React.FC<PublicFooterProps> = ({
   institution,
   websiteConfig,
   isMadrasa,
+  activeTeachers = [],
   setActiveTab,
   onOpenVerifyModal,
   onOpenLoginModal,
 }) => {
+  const principal = resolveInstitutionPrincipal(
+    institution,
+    activeTeachers,
+    isMadrasa,
+    websiteConfig?.principal_message_bn
+  );
+
   return (
     <footer className="bg-slate-900 text-slate-300 pt-12 pb-8 border-t border-slate-800 font-bangla mt-16">
       <div className="max-w-6xl mx-auto px-4 grid grid-cols-1 md:grid-cols-4 gap-8 pb-10 border-b border-slate-800">
@@ -173,10 +183,10 @@ export const PublicFooter: React.FC<PublicFooterProps> = ({
           </h4>
           <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/60 space-y-3">
             <div className="flex items-center gap-3">
-              {institution.principal_photo && isSafeClientUrl(institution.principal_photo, false) ? (
+              {principal.photo && isSafeClientUrl(principal.photo, false) ? (
                 <img
-                  src={institution.principal_photo}
-                  alt={institution.principal_name || 'প্রতিষ্ঠান প্রধান'}
+                  src={principal.photo}
+                  alt={principal.name || 'প্রতিষ্ঠান প্রধান'}
                   className="w-12 h-12 rounded-xl object-cover object-top border border-emerald-600/50 shrink-0"
                 />
               ) : (
@@ -186,15 +196,15 @@ export const PublicFooter: React.FC<PublicFooterProps> = ({
               )}
               <div>
                 <h5 className="font-bold text-white text-xs leading-snug">
-                  {institution.principal_name || institution.principal_designation || (isMadrasa ? 'মুহতামিম / অধ্যক্ষ' : 'অধ্যক্ষ / প্রধান শিক্ষক')}
+                  {principal.name}
                 </h5>
                 <p className="text-[11px] text-emerald-400 font-semibold mt-0.5">
-                  {institution.principal_designation || (isMadrasa ? 'মুহতামিম / অধ্যক্ষ' : 'অধ্যক্ষ / প্রধান শিক্ষক')}
+                  {principal.designation}
                 </p>
               </div>
             </div>
             <p className="text-[11px] text-slate-400 line-clamp-3 leading-relaxed">
-              {institution.principal_speech ||
+              {principal.speech ||
                 (isMadrasa
                   ? 'দ্বীনি ও জাগতিক শিক্ষার সমন্বয়ে আলোকিত প্রজন্ম গড়াই আমাদের লক্ষ্য।'
                   : 'আধুনিক জ্ঞান, বিজ্ঞান ও নৈতিক শিক্ষার সমন্বয়ে আলোকিত প্রজন্ম গড়াই আমাদের লক্ষ্য।')}

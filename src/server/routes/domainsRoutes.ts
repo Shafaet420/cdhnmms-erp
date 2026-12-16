@@ -29,13 +29,30 @@ function sanitizePublicInstitution(inst: any, includeDomainBindings = false) {
   const {
     _tenant_settings_sync,
     _website_config_sync,
+    _global_messaging_control_sync,
     _is_seed_only,
     _persisted_from_disk,
     domain_bindings,
-    ...safeInst
+    ai_quota_limit,
+    sms_balance,
+    subscription_plan,
+    subscription_status,
+    ...rest
   } = inst;
-  if (includeDomainBindings && domain_bindings !== undefined) {
-    return { ...safeInst, domain_bindings };
+  const safeInst: Record<string, any> = {};
+  for (const [key, val] of Object.entries(rest)) {
+    if (key.startsWith('_')) continue;
+    safeInst[key] = val;
+  }
+  if (includeDomainBindings) {
+    return {
+      ...safeInst,
+      ...(domain_bindings !== undefined ? { domain_bindings } : {}),
+      ...(ai_quota_limit !== undefined ? { ai_quota_limit } : {}),
+      ...(sms_balance !== undefined ? { sms_balance } : {}),
+      ...(subscription_plan !== undefined ? { subscription_plan } : {}),
+      ...(subscription_status !== undefined ? { subscription_status } : {}),
+    };
   }
   return safeInst;
 }

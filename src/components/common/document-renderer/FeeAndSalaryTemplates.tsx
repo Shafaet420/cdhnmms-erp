@@ -1,4 +1,7 @@
 import React from 'react';
+import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
+import { toBengaliDigits } from '../../../services/documentEngine';
 import { DocumentTemplateSharedProps } from './documentRendererHelpers';
 
 export const FeeReceiptTemplate: React.FC<DocumentTemplateSharedProps> = ({
@@ -26,7 +29,7 @@ export const FeeReceiptTemplate: React.FC<DocumentTemplateSharedProps> = ({
   const displayDate =
     String(data.payment_date || '').trim() ||
     String(data.issue_date || '').trim() ||
-    (isUnpaid ? 'অপরিশোধিত' : new Date().toISOString().split('T')[0]);
+    (isUnpaid ? 'অপরিশোধিত' : getLocalIsoDate());
   const rollText = data.roll_no && String(data.roll_no).trim() ? String(data.roll_no).trim() : '—';
 
   return (
@@ -184,14 +187,16 @@ export const SalaryPayslipTemplate: React.FC<DocumentTemplateSharedProps> = ({
   );
   const isPending =
     String(data.status || data.meta_payload?.status || '').trim().toLowerCase() === 'pending';
+  const safeLogoUrl = institution.logo_url && isSafeClientUrl(institution.logo_url, true) ? institution.logo_url : '';
+  const currentYearBn = toBengaliDigits(new Date().getFullYear());
 
   return (
     <div className="erp-a4-single-page border-2 border-emerald-900 rounded-none p-7 bg-white w-[760px] min-w-[760px] mx-auto relative print:shadow-none shadow-xl">
       {/* Header */}
       <div className="text-center pb-4 border-b-2 border-emerald-900">
-        {institution.logo_url && (
+        {safeLogoUrl && (
           <img
-            src={institution.logo_url}
+            src={safeLogoUrl}
             alt="Logo"
             className="w-16 h-16 object-contain mx-auto mb-1"
             onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -226,14 +231,14 @@ export const SalaryPayslipTemplate: React.FC<DocumentTemplateSharedProps> = ({
         <div>
           <span className="text-[10px] text-slate-500 block font-semibold">মাস ও শিক্ষাবর্ষ:</span>
           <strong className="text-emerald-900">{data.month || data.meta_payload?.month || 'চলতি মাস'}</strong>
-          <span className="text-[10px] text-slate-500 block font-mono">সেশন: {institution.current_session || '২০২৬'}</span>
+          <span className="text-[10px] text-slate-500 block font-mono">সেশন: {institution.current_session || currentYearBn}</span>
         </div>
         <div className="text-right">
           <span className="text-[10px] text-slate-500 block font-semibold">পে-স্লিপ / ভাউচার নং:</span>
           <strong className="font-mono text-emerald-800 bg-white px-1.5 py-0.5 rounded border border-emerald-200 inline-block">
             {data.serial_no || data.payslip_no || data.meta_payload?.voucher_no || `PAY-${institution.current_session || new Date().getFullYear()}-01`}
           </strong>
-          <span className="text-[10px] text-slate-500 block mt-0.5">{data.issue_date || new Date().toISOString().split('T')[0]}</span>
+          <span className="text-[10px] text-slate-500 block mt-0.5">{data.issue_date || getLocalIsoDate()}</span>
         </div>
       </div>
 

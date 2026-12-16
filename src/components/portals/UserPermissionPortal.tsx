@@ -11,7 +11,12 @@ import { CreateManualUserModal } from './user-permission/CreateManualUserModal';
 import { EditUserRolesModal } from './user-permission/EditUserRolesModal';
 import { DeleteConfirmModal, DeleteModeOption } from '../common/DeleteConfirmModal';
 import { AccessDeniedShield } from '../common/AccessDeniedShield';
-import { canDeleteTarget } from '../../utils/deletePermissions';
+import {
+  canDeleteTarget,
+  canManageUserTarget,
+  hasDeleteAuthority,
+  isSelfTarget,
+} from '../../utils/deletePermissions';
 import { isUserAuthorizedForView } from '../../utils/examRoleGuards';
 
 export const UserPermissionPortal: React.FC = () => {
@@ -127,26 +132,41 @@ export const UserPermissionPortal: React.FC = () => {
     [scopedTeachers, scopedStaff, scopedStudents, classes, customUsers, isSuperAdmin, effectiveInstFilter, institutions]
   );
 
-  const canDeleteUser = (user: any): boolean => {
-    return canDeleteTarget(
-      {
-        currentUserDetails,
-        currentUserRole,
-        currentUserRoles,
-        activeInstitutionId: currentInstId,
-      },
-      {
-        id: user.id,
-        username: user.username,
-        displayId: user.displayId,
-        email: user.email,
-        role: user.role,
-        roles: user.roles,
-        institution_id: user.institution_id || currentInstId,
-        type: user.type,
-      }
-    ).allowed;
+  const actorContext = useMemo(
+    () => ({
+      currentUserDetails,
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId: currentInstId,
+    }),
+    [currentUserDetails, currentUserRole, currentUserRoles, currentInstId]
+  );
+
+  const hasTopAdminAuthority = useMemo(() => hasDeleteAuthority(actorContext), [actorContext]);
+
+  const toTargetDescriptor = (user: any) => ({
+    id: user.id,
+    username: user.username,
+    displayId: user.displayId,
+    email: user.email,
+    role: user.role,
+    roles: user.roles,
+    institution_id: user.institution_id || currentInstId,
+    type: user.type,
+  });
+
+  const canManageUser = (user: any): boolean => {
+    return canManageUserTarget(actorContext, toTargetDescriptor(user)).allowed;
   };
+
+  const canDeleteUser = (user: any): boolean => {
+    return canDeleteTarget(actorContext, toTargetDescriptor(user)).allowed;
+  };
+
+  const isSelectedUserSelf = useMemo(() => {
+    if (!selectedUser || !currentUserDetails) return false;
+    return isSelfTarget(actorContext, toTargetDescriptor(selectedUser));
+  }, [selectedUser, currentUserDetails, actorContext]);
 
   const handleConfirmDeleteUser = async ({ mode, reason }: { mode: DeleteModeOption; reason: string }) => {
     if (!deleteTargetUser) return;
@@ -213,32 +233,44 @@ export const UserPermissionPortal: React.FC = () => {
   }, [allUsers, activeTab, roleFilter, searchTerm]);
 
   const handleOpenEditModal = (user: any) => {
-    if ((user.role === 'super_admin' || user.roles?.includes('super_admin')) && !isSuperAdmin) {
-      showToast('সুপার অ্যাডমিন একাউন্ট শুধুমাত্র সুপার অ্যাডমিন পরিবর্তন করতে পারেন।', 'error');
+    const check = canManageUserTarget(actorContext, toTargetDescriptor(user));
+    if (!check.allowed) {
+      showToast(check.reason || 'এই একাউন্ট পরিবর্তন করার অনুমতি আপনার নেই।', 'error');
       return;
     }
     setSelectedUser(user);
   };
 
-  const handleToggleStatusQuick = (user: any) => {
-    if ((user.role === 'super_admin' || user.roles?.includes('super_admin')) && !isSuperAdmin) {
-      showToast('সুপার অ্যাডমিন একাউন্ট স্থগিত বা সক্রিয় করার অনুমতি নেই।', 'error');
+  const handleToggleStatusQuick = async (user: any) => {
+    const isCurrentlyActive = user.status === 'Active' || user.status === 'active';
+    const check = canManageUserTarget(actorContext, toTargetDescriptor(user), {
+      forDeactivate: isCurrentlyActive,
+    });
+    if (!check.allowed) {
+      showToast(check.reason || 'এই একাউন্টের স্ট্যাটাস পরিবর্তন করার অনুমতি আপনার নেই।', 'error');
       return;
     }
-    const isCurrentlyActive = user.status === 'Active' || user.status === 'active';
     const newStatus = isCurrentlyActive ? 'inactive' : 'active';
 
-    if (user.type === 'teacher') updateTeacher(user.id, { status: newStatus });
-    else if (user.type === 'staff') updateStaff(user.id, { status: newStatus });
-    else if (user.type === 'student') updateStudent(user.id, { status: newStatus });
+    if (user.type === 'teacher') await updateTeacher(user.id, { status: newStatus });
+    else if (user.type === 'staff') await updateStaff(user.id, { status: newStatus });
+    else if (user.type === 'student') await updateStudent(user.id, { status: newStatus });
     else if (user.type === 'custom') updateCustomUser(user.id, { status: newStatus });
 
+    addAuditLog(
+      'UPDATE',
+      'USER_STATUS',
+      user.displayId || user.id,
+      `ইউজার "${user.name || user.displayId}"-এর একাউন্ট ${newStatus === 'active' ? 'সক্রিয়' : 'স্থগিত'} করা হয়েছে।`,
+      { severity: 'medium', compliance_tag: 'ACCOUNT_STATUS_TOGGLE' }
+    );
     showToast(`একাউন্ট ${newStatus === 'active' ? 'সক্রিয়' : 'স্থগিত'} করা হয়েছে`, 'info');
   };
 
   const handleOpenPasswordResetModal = (user: any) => {
-    if ((user.role === 'super_admin' || user.roles?.includes('super_admin')) && !isSuperAdmin) {
-      showToast('সুপার অ্যাডমিন পাসওয়ার্ড শুধুমাত্র সুপার অ্যাডমিন রিসেট করতে পারেন।', 'error');
+    const check = canManageUserTarget(actorContext, toTargetDescriptor(user));
+    if (!check.allowed) {
+      showToast(check.reason || 'এই একাউন্টের পাসওয়ার্ড রিসেট করার অনুমতি আপনার নেই।', 'error');
       return;
     }
     if (user.login_disabled) {
@@ -328,6 +360,7 @@ export const UserPermissionPortal: React.FC = () => {
         selectedInstitutionFilter={effectiveInstFilter}
         setSelectedInstitutionFilter={setSelectedInstitutionFilter}
         userPasswords={userPasswords}
+        canManageUser={canManageUser}
         canDeleteUser={canDeleteUser}
         onOpenPasswordReset={handleOpenPasswordResetModal}
         onOpenEditRoles={handleOpenEditModal}
@@ -353,9 +386,9 @@ export const UserPermissionPortal: React.FC = () => {
         onClose={() => setShowAutoUserModal(false)}
         institution={institution}
         isMadrasa={isMadrasa}
-        teachers={teachers}
-        staffList={staffList}
-        students={students}
+        teachers={scopedTeachers}
+        staffList={scopedStaff}
+        students={scopedStudents}
         batchResetPasswords={batchResetPasswords}
         sendSMSNotification={sendSMSNotification}
         showToast={showToast}
@@ -366,12 +399,13 @@ export const UserPermissionPortal: React.FC = () => {
         isOpen={showCreateUserModal}
         onClose={() => setShowCreateUserModal(false)}
         institution={institution}
-        activeInstitutionId={activeInstitutionId}
+        activeInstitutionId={effectiveInstFilter === 'all' ? currentInstId : effectiveInstFilter}
         isSuperAdmin={isSuperAdmin}
+        hasTopAdminAuthority={hasTopAdminAuthority}
         isMadrasa={isMadrasa}
-        teachers={teachers}
-        staffList={staffList}
-        students={students}
+        teachers={scopedTeachers}
+        staffList={scopedStaff}
+        students={scopedStudents}
         classes={classes}
         subjects={subjects || []}
         customUsers={customUsers || []}
@@ -389,6 +423,8 @@ export const UserPermissionPortal: React.FC = () => {
         selectedUser={selectedUser}
         onClose={() => setSelectedUser(null)}
         isSuperAdmin={isSuperAdmin}
+        hasTopAdminAuthority={hasTopAdminAuthority}
+        isSelf={isSelectedUserSelf}
         institution={institution}
         currentUserRole={currentUserRole}
         updateTeacher={updateTeacher}

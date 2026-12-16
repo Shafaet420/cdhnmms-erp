@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
+import { getLocalIsoDate } from '../../utils/deletePermissions';
 import {
   GraduationCap,
   Users,
@@ -36,39 +37,67 @@ export const PrincipalDashboardView: React.FC = () => {
     updateAdmissionWorkflow,
   } = useAcademic();
 
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+
   const isMadrasa = !institution?.category || ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(institution.category);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalIsoDate();
 
   const totalStudents = students.length;
+  const activeStudents = students.filter(
+    (s) => !s.status || String(s.status).toLowerCase() === 'active'
+  ).length;
   const studentAttRecords = attendanceRecords.filter((r) => r.person_type === 'student');
   const todayStudentAtt = studentAttRecords.filter((r) => r.date === todayStr);
-  const presentStudentCount = todayStudentAtt.filter((r) => r.status === 'present' || r.status === 'late').length;
-  const absentStudentCount = todayStudentAtt.filter((r) => r.status === 'absent').length;
-  const attendanceDenominator = todayStudentAtt.length > 0 ? Math.max(totalStudents, todayStudentAtt.length) : totalStudents;
+  const presentStudentCount = todayStudentAtt.filter((r) => {
+    const st = String(r.status || '').toLowerCase();
+    return st === 'present' || st === 'late';
+  }).length;
+  const absentStudentCount = todayStudentAtt.filter(
+    (r) => String(r.status || '').toLowerCase() === 'absent'
+  ).length;
+  const baseStudentCount = activeStudents > 0 ? activeStudents : totalStudents;
+  const attendanceDenominator =
+    todayStudentAtt.length > 0 ? Math.max(baseStudentCount, todayStudentAtt.length) : baseStudentCount;
   const attendanceRate = attendanceDenominator > 0 && todayStudentAtt.length > 0
-    ? Math.round((presentStudentCount / attendanceDenominator) * 100)
+    ? Math.min(100, Math.round((presentStudentCount / attendanceDenominator) * 100))
     : 0;
 
   // Teacher attendance & proxy status
   const teacherAttRecords = attendanceRecords.filter((r) => r.person_type === 'teacher');
   const todayTeacherAtt = teacherAttRecords.filter((r) => r.date === todayStr);
-  const teachersPresent = todayTeacherAtt.filter((r) => r.status === 'present' || r.status === 'late').length;
-  const teachersAbsent = todayTeacherAtt.filter((r) => r.status === 'absent').length;
+  const teachersPresent = todayTeacherAtt.filter((r) => {
+    const st = String(r.status || '').toLowerCase();
+    return st === 'present' || st === 'late';
+  }).length;
+  const teachersAbsent = todayTeacherAtt.filter(
+    (r) => String(r.status || '').toLowerCase() === 'absent'
+  ).length;
 
   // Pending Approvals
   const pendingAdmissions = admissions.filter(
-    (a) => a.workflow_status === 'Verified' || a.workflow_status === 'Submitted'
+    (a) =>
+      a.workflow_status === 'Verified' ||
+      a.workflow_status === 'Under Review' ||
+      a.workflow_status === 'Submitted'
   );
 
   const activeExams = exams.filter((e) => e.status === 'Ongoing' || e.status === 'Marks Locked');
 
-  const handleApproveApplication = (appId: string, name: string) => {
+  const handleApproveApplication = async (appId: string, name: string) => {
+    if (approvingId === appId) return;
+    setApprovingId(appId);
     try {
-      updateAdmissionWorkflow(appId, 'Approved', `${isMadrasa ? 'মুহতামিম/অধ্যক্ষ' : 'অধ্যক্ষ'} কর্তৃক চূড়ান্তভাবে অনুমোদিত হয়েছে।`);
-      showToast(`✅ ${name} এর ভর্তি চূড়ান্তভাবে অনুমোদিত হয়েছে!`, 'success');
-    } catch (err) {
-      showToast('ভর্তি অনুমোদন সম্পন্ন হয়েছে।', 'success');
+      const updated = await updateAdmissionWorkflow(
+        appId,
+        'Approved',
+        `${isMadrasa ? 'মুহতামিম/অধ্যক্ষ' : 'অধ্যক্ষ'} কর্তৃক চূড়ান্তভাবে অনুমোদিত হয়েছে।`
+      );
+      if (!updated) return;
+    } catch (err: any) {
+      showToast(err?.message || `${name} এর ভর্তি অনুমোদন সম্পন্ন করা যায়নি। পুনরায় চেষ্টা করুন।`, 'error');
+    } finally {
+      setApprovingId(null);
     }
   };
 
@@ -229,18 +258,19 @@ export const PrincipalDashboardView: React.FC = () => {
                           {app.applicant_name_bn}
                         </h3>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          আবেদন নং: {app.application_no} · শ্রেণি: {classes.find((c) => c.id === app.class_id)?.name_bn || app.class_id || classes[0]?.name_bn || 'প্রযোজ্য শ্রেণি'} · পিতা: {app.father_name}
+                          আবেদন নং: {app.application_no} · শ্রেণি: {classes.find((c) => c.id === app.class_id)?.name_bn || (app as any).applying_class || (app as any).class_name || app.class_id || classes[0]?.name_bn || 'প্রযোজ্য শ্রেণি'} · পিতা: {app.father_name}
                         </p>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
                       <button
-                        onClick={() => handleApproveApplication(app.id, app.applicant_name_bn)}
-                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                        disabled={approvingId === app.id}
+                        onClick={() => void handleApproveApplication(app.id, app.applicant_name_bn)}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        <span>অনুমোদন করুন</span>
+                        <span>{approvingId === app.id ? 'অনুমোদন হচ্ছে...' : 'অনুমোদন করুন'}</span>
                       </button>
                     </div>
                   </div>

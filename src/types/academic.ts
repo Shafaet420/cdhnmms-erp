@@ -128,11 +128,12 @@ export interface AdmissionApplication {
   previous_school?: string;
   section?: string;
   workflow_status: WorkflowState;
-  payment_status: 'Paid' | 'Unpaid' | 'Waived';
+  payment_status: 'Paid' | 'Unpaid' | 'Partial' | 'Waived';
   application_fee: number;
   official_admission_fee?: number;
   admission_invoice_no?: string;
   admitted_student_id?: string;
+  admitted_roll_no?: string;
   review_notes?: string;
   uploaded_documents?: { name: string; url: string }[];
   submitted_at: string;

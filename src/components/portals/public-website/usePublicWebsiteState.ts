@@ -3,6 +3,7 @@ import { useERP } from '../../../context/ERPContext';
 import { useAcademic } from '../../../context/AcademicContext';
 import { CMSVideoItem } from '../../../types';
 import { isSafeClientUrl, isSafeHexColor } from '../../../utils/urlSanitizer';
+import { alignAndSortPublicTeachers } from '../../../utils/principalSyncHelpers';
 
 import heroCampusImg from '../../../assets/images/madrasah_campus_hero_1790856913447.jpg';
 import quranStudyImg from '../../../assets/images/quran_study_hall_1790856927643.jpg';
@@ -25,6 +26,7 @@ export const usePublicWebsiteState = () => {
     currentUserRoles = [],
     currentUserDetails,
     websiteConfig,
+    publicStats,
     notices,
     newsEvents,
     galleryAlbums = [],
@@ -68,6 +70,7 @@ export const usePublicWebsiteState = () => {
   // Navigation & cross-tab coordination state
   const [activeTab, setActiveTab] = useState<PublicWebsiteTab>('home');
   const [trackingQuery, setTrackingQuery] = useState<string>('');
+  const [trackingMobile, setTrackingMobile] = useState<string>('');
   const [academicSubTab, setAcademicSubTab] = useState<AcademicSubTab>('departments');
   const [selectedAcademicDept, setSelectedAcademicDept] = useState<string>('all');
   const [teacherSearchQuery, setTeacherSearchQuery] = useState<string>('');
@@ -146,7 +149,7 @@ export const usePublicWebsiteState = () => {
       const tInst = t.institution_id ? String(t.institution_id).trim() : 'inst-001';
       return tInst === currentInstId;
     });
-    return instMatched.map((t: any) => ({
+    const normalized = instMatched.map((t: any) => ({
       ...t,
       name_bn: t.name_bn || t.fullNameBn || t.name || t.name_en || 'সম্মানিত শিক্ষক',
       name_en: t.name_en || t.fullNameEn || t.name_bn || 'Faculty Member',
@@ -163,7 +166,16 @@ export const usePublicWebsiteState = () => {
       department:
         t.department || t.department_bn || (isMadrasa ? 'নূরানী ও ইসলামিক স্টাডিজ' : 'সাধারণ শিক্ষা বিভাগ'),
     }));
-  }, [teachers, institution?.id, isMadrasa]);
+    return alignAndSortPublicTeachers(normalized, institution, isMadrasa);
+  }, [
+    teachers,
+    institution?.id,
+    institution?.principal_teacher_id,
+    institution?.principal_name,
+    institution?.principal_designation,
+    institution?.principal_photo,
+    isMadrasa,
+  ]);
 
   // Home Hero Banner Slides
   const activeSlides = useMemo<HeroSlideItem[]>(() => {
@@ -271,6 +283,11 @@ export const usePublicWebsiteState = () => {
       lastAppliedInstIdRef.current = currentId;
     }
 
+    if (instChanged) {
+      setTrackingQuery('');
+      setTrackingMobile('');
+    }
+
     setApplyForm((prev) => {
       if (instChanged) {
         return createEmptyApplyForm(
@@ -307,6 +324,7 @@ export const usePublicWebsiteState = () => {
     currentUserRoles,
     currentUserDetails,
     websiteConfig,
+    publicStats,
     notices,
     newsEvents,
     galleryAlbums,
@@ -337,6 +355,8 @@ export const usePublicWebsiteState = () => {
     setActiveTab,
     trackingQuery,
     setTrackingQuery,
+    trackingMobile,
+    setTrackingMobile,
     academicSubTab,
     setAcademicSubTab,
     selectedAcademicDept,

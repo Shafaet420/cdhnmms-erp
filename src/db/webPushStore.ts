@@ -3,6 +3,7 @@ import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts
 import { resolveInstitutionStringId } from './tenant.ts';
 import { decryptSecretAtRest, encryptSecretAtRest } from '../server/secretCipher.ts';
 import type { PortalNotification } from '../types/securityAndComms.ts';
+import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
 
 const ALLOWED_PUSH_ENDPOINT_DOMAINS = [
   'fcm.googleapis.com',
@@ -100,8 +101,27 @@ let subscriptionsStore: StoredWebPushSubscription[] = loadCollectionSync<StoredW
   []
 );
 
+void (async () => {
+  const sqlSubs = await readSqlKvJson<StoredWebPushSubscription[]>('store:web_push_subscriptions');
+  if (Array.isArray(sqlSubs) && sqlSubs.length > subscriptionsStore.length) {
+    subscriptionsStore = sqlSubs.slice(0, MAX_SUBSCRIPTIONS);
+  }
+  const sqlVapid = await readSqlKvJson<StoredVapidConfig>('store:web_push_vapid_config');
+  if (!vapidConfigCache && sqlVapid && sqlVapid.publicKey && sqlVapid.privateKey) {
+    const decryptedPrivate = decryptSecretAtRest(sqlVapid.privateKey);
+    if (decryptedPrivate) {
+      vapidConfigCache = {
+        ...sqlVapid,
+        privateKey: decryptedPrivate,
+      };
+    }
+  }
+})();
+
 function saveSubscriptions(): void {
-  void persistCollectionAsync(SUBS_COLLECTION, subscriptionsStore);
+  const snapshot = subscriptionsStore.slice(0, MAX_SUBSCRIPTIONS);
+  void persistCollectionAsync(SUBS_COLLECTION, snapshot);
+  void writeSqlKvJson('store:web_push_subscriptions', snapshot);
 }
 
 export function resolvePortalGroupForRole(role: string): PushPortalGroup {
@@ -144,9 +164,9 @@ export function getOrCreateVapidConfig(): StoredVapidConfig {
       vapidConfigCache = hydrated;
       // Upgrade legacy plaintext persisted privateKey to encrypted at rest
       if (!String(existing.privateKey).startsWith('enc:v1:')) {
-        void persistCollectionAsync(VAPID_COLLECTION, [
-          { ...hydrated, privateKey: encryptSecretAtRest(decryptedPrivate) },
-        ]);
+        const encRecord = { ...hydrated, privateKey: encryptSecretAtRest(decryptedPrivate) };
+        void persistCollectionAsync(VAPID_COLLECTION, [encRecord]);
+        void writeSqlKvJson('store:web_push_vapid_config', encRecord);
       }
       return hydrated;
     }
@@ -164,9 +184,9 @@ export function getOrCreateVapidConfig(): StoredVapidConfig {
   };
 
   vapidConfigCache = created;
-  void persistCollectionAsync(VAPID_COLLECTION, [
-    { ...created, privateKey: encryptSecretAtRest(created.privateKey) },
-  ]);
+  const encryptedCreated = { ...created, privateKey: encryptSecretAtRest(created.privateKey) };
+  void persistCollectionAsync(VAPID_COLLECTION, [encryptedCreated]);
+  void writeSqlKvJson('store:web_push_vapid_config', encryptedCreated);
   return created;
 }
 

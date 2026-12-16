@@ -8,7 +8,7 @@ interface PasswordResetModalProps {
   onClose: () => void;
   institution: any;
   isMadrasa: boolean;
-  resetUserPassword: (userId: string, pass: string) => void;
+  resetUserPassword: (userId: string, pass: string, opts?: { silent?: boolean }) => void;
   sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -41,7 +41,7 @@ export const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
     const result = generateRandomPassword(8);
     setNewPasswordInput(result);
     setShowNewPassword(true);
-    showToast(`র‍্যান্ডম নিরাপদ পাসওয়ার্ড তৈরি হয়েছে: ${result}`, 'info');
+    showToast('র‍্যান্ডম নিরাপদ পাসওয়ার্ড তৈরি হয়ে ইনপুট বক্সে বসানো হয়েছে।', 'info');
   };
 
   const handleConfirmPasswordReset = () => {
@@ -54,9 +54,9 @@ export const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
     const uid = resetTargetUser.displayId;
     const internalId = resetTargetUser.id;
 
-    resetUserPassword(uid, pass);
+    resetUserPassword(uid, pass, { silent: true });
     if (internalId && internalId !== uid) {
-      resetUserPassword(internalId, pass);
+      resetUserPassword(internalId, pass, { silent: true });
     }
 
     if (sendSMSOnReset && resetTargetUser.mobile) {
@@ -94,7 +94,7 @@ export const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
         {/* User Target Card */}
         <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-sm shrink-0">
-            {resetTargetUser.name?.charAt(0)}
+            {(resetTargetUser.name || '?').charAt(0)}
           </div>
           <div className="min-w-0">
             <p className="font-bold text-slate-900 dark:text-white text-sm truncate">{resetTargetUser.name}</p>

@@ -277,6 +277,7 @@ export function usePerformancesSubModule({
 
     fetch(`/api/student-performances/${encodeURIComponent(id)}/like`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: getApiHeaders(target.institution_id || currentInstId),
     })
       .then(async (res) => {

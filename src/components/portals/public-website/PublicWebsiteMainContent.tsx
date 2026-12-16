@@ -25,6 +25,7 @@ interface PublicWebsiteMainContentProps {
   setActiveTab: React.Dispatch<React.SetStateAction<PublicWebsiteTab>>;
   institution: any;
   websiteConfig: any;
+  publicStats?: any;
   isMadrasa: boolean;
   activeLayoutTheme: LayoutTheme;
   activeSlides: HeroSlideItem[];
@@ -57,6 +58,8 @@ interface PublicWebsiteMainContentProps {
   showToast: (msg: string, type?: any) => void;
   trackingQuery: string;
   setTrackingQuery: React.Dispatch<React.SetStateAction<string>>;
+  trackingMobile: string;
+  setTrackingMobile: React.Dispatch<React.SetStateAction<string>>;
   academicSubTab: AcademicSubTab;
   setAcademicSubTab: React.Dispatch<React.SetStateAction<AcademicSubTab>>;
   selectedAcademicDept: string;
@@ -81,6 +84,7 @@ export const PublicWebsiteMainContent: React.FC<PublicWebsiteMainContentProps> =
   setActiveTab,
   institution,
   websiteConfig,
+  publicStats,
   isMadrasa,
   activeLayoutTheme,
   activeSlides,
@@ -113,6 +117,8 @@ export const PublicWebsiteMainContent: React.FC<PublicWebsiteMainContentProps> =
   showToast,
   trackingQuery,
   setTrackingQuery,
+  trackingMobile,
+  setTrackingMobile,
   academicSubTab,
   setAcademicSubTab,
   selectedAcademicDept,
@@ -138,6 +144,7 @@ export const PublicWebsiteMainContent: React.FC<PublicWebsiteMainContentProps> =
           <PublicHomeHeroAndStats
             institution={institution}
             websiteConfig={websiteConfig}
+            publicStats={publicStats}
             isMadrasa={isMadrasa}
             activeLayoutTheme={activeLayoutTheme}
             activeSlides={activeSlides}
@@ -188,6 +195,7 @@ export const PublicWebsiteMainContent: React.FC<PublicWebsiteMainContentProps> =
           showToast={showToast}
           setActiveTab={setActiveTab}
           setTrackingQuery={setTrackingQuery}
+          setTrackingMobile={setTrackingMobile}
           onApplicationSubmitted={(app) => {
             setSubmittedAdmissionApp(app);
             setShowAdmissionDocModal(true);
@@ -209,6 +217,7 @@ export const PublicWebsiteMainContent: React.FC<PublicWebsiteMainContentProps> =
         <main className="max-w-4xl mx-auto px-4 py-8 space-y-6">
           <AdmissionTrackingView
             initialQuery={trackingQuery}
+            initialMobile={trackingMobile}
             onNavigateToApply={() => setActiveTab('apply')}
           />
         </main>

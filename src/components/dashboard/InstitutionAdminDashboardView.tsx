@@ -24,6 +24,7 @@ import { AdminKpiAndSmartActionsSection } from './institution-admin/AdminKpiAndS
 import { AdminAnalyticsSection } from './institution-admin/AdminAnalyticsSection';
 import { AdminHealthEnginesAndLaunchpad } from './institution-admin/AdminHealthEnginesAndLaunchpad';
 import { AdminAdmissionsAndAuditSection } from './institution-admin/AdminAdmissionsAndAuditSection';
+import { getLocalIsoDate } from '../../utils/deletePermissions';
 
 export const InstitutionAdminDashboardView: React.FC = () => {
   const { institution, setCurrentView, auditLogs = [] } = useERP();
@@ -33,7 +34,9 @@ export const InstitutionAdminDashboardView: React.FC = () => {
   const [financeChartMode, setFinanceChartMode] = useState<'area' | 'bar'>('area');
 
   const totalStudents = students.length;
-  const activeStudents = students.filter((s) => s.status === 'active').length;
+  const activeStudents = students.filter(
+    (s) => !s.status || String(s.status).toLowerCase() === 'active'
+  ).length;
 
   const isMadrasa = !institution?.category || ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(institution.category);
   const tenantAuditLogs = useMemo(
@@ -41,19 +44,29 @@ export const InstitutionAdminDashboardView: React.FC = () => {
     [auditLogs, institution?.id]
   );
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalIsoDate();
   const studentAttRecords = attendanceRecords.filter((r) => r.person_type === 'student');
   const todayAttendance = studentAttRecords.filter((r) => r.date === today);
-  const presentToday = todayAttendance.filter((r) => r.status === 'present' || r.status === 'late').length;
-  const attendanceDenominator = todayAttendance.length > 0 ? Math.max(totalStudents, todayAttendance.length) : totalStudents;
+  const presentToday = todayAttendance.filter((r) => {
+    const st = String(r.status || '').toLowerCase();
+    return st === 'present' || st === 'late';
+  }).length;
+  const baseStudentCount = activeStudents > 0 ? activeStudents : totalStudents;
+  const attendanceDenominator =
+    todayAttendance.length > 0 ? Math.max(baseStudentCount, todayAttendance.length) : baseStudentCount;
   const attendanceRate = attendanceDenominator > 0 && todayAttendance.length > 0
-    ? Math.round((presentToday / attendanceDenominator) * 100)
+    ? Math.min(100, Math.round((presentToday / attendanceDenominator) * 100))
     : 0;
 
   const teacherAttRecords = attendanceRecords.filter((r) => r.person_type === 'teacher');
   const todayTeacherAtt = teacherAttRecords.filter((r) => r.date === today);
-  const teachersPresent = todayTeacherAtt.filter((r) => r.status === 'present' || r.status === 'late').length;
-  const teachersAbsent = todayTeacherAtt.filter((r) => r.status === 'absent').length;
+  const teachersPresent = todayTeacherAtt.filter((r) => {
+    const st = String(r.status || '').toLowerCase();
+    return st === 'present' || st === 'late';
+  }).length;
+  const teachersAbsent = todayTeacherAtt.filter(
+    (r) => String(r.status || '').toLowerCase() === 'absent'
+  ).length;
 
   const todayInvoices = invoices.filter(
     (i) =>

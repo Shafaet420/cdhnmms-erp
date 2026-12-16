@@ -130,7 +130,11 @@ export const PublicHomeGalleryTeachersNotices: React.FC<PublicHomeGalleryTeacher
             <div
               key={teacher.id}
               onClick={() => setSelectedTeacherModal(teacher)}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md hover:border-emerald-500/50 transition-all cursor-pointer group flex flex-col"
+              className={`bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col ${
+                teacher.is_principal
+                  ? 'border-amber-400/80 dark:border-amber-500/60 ring-1 ring-amber-400/30 hover:border-amber-500'
+                  : 'border-slate-200 dark:border-slate-800 hover:border-emerald-500/50'
+              }`}
             >
               <div className="relative aspect-[4/4.2] sm:aspect-auto sm:h-52 bg-slate-100 dark:bg-slate-800 overflow-hidden">
                 <EmployeeAvatar
@@ -141,9 +145,16 @@ export const PublicHomeGalleryTeachersNotices: React.FC<PublicHomeGalleryTeacher
                   className="w-full h-full border-0"
                   imgClassName="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
                 />
-                <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
-                  সক্রিয় শিক্ষক
-                </div>
+                {teacher.is_principal ? (
+                  <div className="absolute top-2 right-2 px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-[9px] sm:text-[10px] font-bold shadow-xs flex items-center gap-1">
+                    <Award className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                    <span>{isMadrasa ? 'মুহতামিম / প্রধান' : 'প্রতিষ্ঠান প্রধান'}</span>
+                  </div>
+                ) : (
+                  <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[9px] sm:text-[10px] font-bold shadow-xs">
+                    সক্রিয় শিক্ষক
+                  </div>
+                )}
               </div>
               <div className="p-3 sm:p-4 space-y-1.5 sm:space-y-2 flex-1 flex flex-col justify-between">
                 <div>
@@ -162,7 +173,11 @@ export const PublicHomeGalleryTeachersNotices: React.FC<PublicHomeGalleryTeacher
                   </div>
                   <div className="flex items-center justify-between gap-1 text-[9px] sm:text-[10px] text-slate-400">
                     <span className="truncate">{teacher.department}</span>
-                    <span className="shrink-0">{teacher.experience_years} বছর</span>
+                    {teacher.experience_years !== undefined &&
+                      teacher.experience_years !== null &&
+                      Number.isFinite(Number(teacher.experience_years)) && (
+                        <span className="shrink-0">{teacher.experience_years} বছর</span>
+                      )}
                   </div>
                 </div>
               </div>

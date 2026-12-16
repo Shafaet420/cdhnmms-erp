@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Award,
   BookOpen,
@@ -8,6 +8,7 @@ import {
   Database,
   DollarSign,
   GraduationCap,
+  Lock,
   Maximize2,
   Printer,
   Sparkles,
@@ -34,12 +35,15 @@ interface SingleDocumentControlsProps {
   setSelectedStudentId: (id: string) => void;
   selectedTeacherId: string;
   setSelectedTeacherId: (id: string) => void;
+  selectedInvoiceId?: string;
+  setSelectedInvoiceId?: (id: string) => void;
   exams: any[];
   classes: any[];
   students: any[];
   filteredStudents: any[];
   teachers: any[];
   staffList: any[];
+  invoices?: any[];
   liveDocumentData: any;
   customLeavingReason: string;
   setCustomLeavingReason: (v: string) => void;
@@ -47,6 +51,8 @@ interface SingleDocumentControlsProps {
   setCustomConduct: (v: string) => void;
   customMemoNo: string;
   setCustomMemoNo: (v: string) => void;
+  canManageDocuments?: boolean;
+  isIssuing?: boolean;
   onPrint: () => void;
   onIssueAndArchive: () => void;
   onOpenPreviewModal: () => void;
@@ -69,12 +75,15 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
   setSelectedStudentId,
   selectedTeacherId,
   setSelectedTeacherId,
+  selectedInvoiceId = '',
+  setSelectedInvoiceId,
   exams,
   classes,
   students,
   filteredStudents,
   teachers,
   staffList,
+  invoices = [],
   liveDocumentData,
   customLeavingReason,
   setCustomLeavingReason,
@@ -82,10 +91,31 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
   setCustomConduct,
   customMemoNo,
   setCustomMemoNo,
+  canManageDocuments = true,
+  isIssuing = false,
   onPrint,
   onIssueAndArchive,
   onOpenPreviewModal,
 }) => {
+  const currentYearBn = toBengaliDigits(new Date().getFullYear());
+
+  const selectedStudentObj = useMemo(
+    () => students.find((s) => s.id === selectedStudentId) || null,
+    [students, selectedStudentId]
+  );
+
+  const studentInvoices = useMemo(() => {
+    if (!selectedStudentObj) return [];
+    const targetIds = new Set(
+      [selectedStudentObj.id, selectedStudentObj.student_id].filter(Boolean).map(String)
+    );
+    return (invoices || []).filter(
+      (inv) =>
+        targetIds.has(String(inv.student_id || '')) ||
+        targetIds.has(String(inv.student_code || ''))
+    );
+  }, [invoices, selectedStudentObj]);
+
   const selectCategory = (cat: DocCategory) => {
     setViewingArchivedDoc(null);
     setCustomMemoNo('');
@@ -94,19 +124,27 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
     if (first) setSelectedDocOption(first);
   };
 
+  const isTeacherOnlyDoc = selectedDocOption.id === 'teacher-id';
+  const isStaffOnlyDoc = selectedDocOption.id === 'staff-id';
+  const staffPoolCount = isTeacherOnlyDoc
+    ? teachers.length
+    : isStaffOnlyDoc
+    ? staffList.length
+    : teachers.length + staffList.length;
+
   return (
     <div className="lg:col-span-5 space-y-5">
       {/* 1. Category Segmented Filter */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+          <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
             <BookOpen className="w-4 h-4 text-emerald-600" />
             ১. ডকুমেন্টের ক্যাটাগরি
           </h2>
-          <span className="text-[11px] text-slate-400 font-medium">ক্লিক করে নির্বাচন করুন</span>
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">ক্লিক করে নির্বাচন করুন</span>
         </div>
 
-        <div className="grid grid-cols-5 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/70">
+        <div className="grid grid-cols-5 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700">
           {[
             { id: 'id_card' as DocCategory, label: 'পরিচয়পত্র', icon: CreditCard },
             { id: 'exam_result' as DocCategory, label: 'পরীক্ষা', icon: GraduationCap },
@@ -116,11 +154,12 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
           ].map(({ id, label, icon: Icon }) => (
             <button
               key={id}
+              type="button"
               onClick={() => selectCategory(id)}
               className={`py-2 px-1 rounded-lg text-center font-bold text-[11px] transition-all flex flex-col items-center gap-1 ${
                 selectedCategory === id
-                  ? 'bg-white text-emerald-800 shadow-xs font-black'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-400 shadow-xs font-black'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <Icon className="w-4 h-4" />
@@ -134,6 +173,7 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
           {DOCUMENT_OPTIONS.filter((doc) => doc.category === selectedCategory).map((doc) => (
             <button
               key={doc.id}
+              type="button"
               onClick={() => {
                 setViewingArchivedDoc(null);
                 setCustomMemoNo('');
@@ -141,22 +181,24 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
               }}
               className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-center justify-between ${
                 selectedDocOption.id === doc.id
-                  ? 'border-emerald-700 bg-emerald-50/70 text-emerald-950 font-bold shadow-xs'
-                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                  ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 font-bold shadow-xs'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
               }`}
             >
               <div className="flex items-center gap-2.5">
                 <div
                   className={`w-2.5 h-2.5 rounded-full ${
-                    selectedDocOption.id === doc.id ? 'bg-emerald-600 ring-4 ring-emerald-100' : 'bg-slate-300'
+                    selectedDocOption.id === doc.id
+                      ? 'bg-emerald-600 ring-4 ring-emerald-100 dark:ring-emerald-900/60'
+                      : 'bg-slate-300 dark:bg-slate-600'
                   }`}
                 />
                 <div>
                   <p className="text-xs font-bold leading-tight">{doc.name_bn}</p>
-                  <p className="text-[10px] text-slate-500 font-normal">{doc.description}</p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">{doc.description}</p>
                 </div>
               </div>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold">
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-semibold">
                 {doc.badge}
               </span>
             </button>
@@ -165,20 +207,26 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
       </div>
 
       {/* 2. Recipient Selector from Database */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+          <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
             <UserCheck className="w-4 h-4 text-emerald-600" />
             ২. ডাটাবেজ থেকে ব্যক্তি নির্বাচন
           </h2>
-          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full text-[10px] font-bold">
-            {selectedDocOption.recipientType === 'student' ? 'শিক্ষার্থী' : 'শিক্ষক/স্টাফ'}
+          <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 rounded-full text-[10px] font-bold">
+            {selectedDocOption.recipientType === 'student'
+              ? 'শিক্ষার্থী'
+              : isTeacherOnlyDoc
+              ? 'শিক্ষক'
+              : isStaffOnlyDoc
+              ? 'স্টাফ / কর্মচারী'
+              : 'শিক্ষক/স্টাফ'}
           </span>
         </div>
 
         {viewingArchivedDoc && (
-          <div className="mb-3 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-[11px]">
-            <span className="font-bold text-amber-900">
+          <div className="mb-3 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-bold text-amber-900 dark:text-amber-300">
               আর্কাইভ নথি লোডকৃত (#{viewingArchivedDoc.serial_no})
             </span>
             <button
@@ -187,7 +235,7 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
                 setViewingArchivedDoc(null);
                 setCustomMemoNo('');
               }}
-              className="px-2 py-0.5 rounded-lg bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-bold cursor-pointer"
+              className="px-2 py-0.5 rounded-lg bg-amber-200/80 dark:bg-amber-900 hover:bg-amber-300 dark:hover:bg-amber-800 text-amber-950 dark:text-amber-100 font-bold cursor-pointer"
             >
               লাইভ ডাটায় ফিরুন
             </button>
@@ -198,7 +246,7 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
           <div className="space-y-3">
             {['admit-card', 'marksheet', 'testimonial', 'promotion-cert'].includes(selectedDocOption.id) && (
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                   পরীক্ষা নির্বাচন (Exam Selector):
                 </label>
                 <select
@@ -207,14 +255,14 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
                     setViewingArchivedDoc(null);
                     setSelectedExamId(e.target.value);
                   }}
-                  className="w-full text-xs font-semibold p-2.5 bg-emerald-50/70 border border-emerald-200 text-emerald-950 rounded-xl focus:outline-emerald-600"
+                  className="w-full text-xs font-semibold p-2.5 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-200 rounded-xl focus:outline-emerald-600"
                 >
                   {exams.length === 0 ? (
                     <option value="">কোনো পরীক্ষা তৈরি হয়নি</option>
                   ) : (
                     exams.map((ex) => (
                       <option key={ex.id} value={ex.id}>
-                        {ex.title_bn || ex.title} ({ex.academic_session || institution.current_session || '২০২৬'})
+                        {ex.title_bn || ex.title} ({ex.academic_session || institution.current_session || currentYearBn})
                         {ex.status === 'Published' || ex.approved_by_principal ? ' ✓ প্রকাশিত' : ` • ${ex.status}`}
                       </option>
                     ))
@@ -224,14 +272,14 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
             )}
 
             <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">শ্রেণি নির্বাচন:</label>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">শ্রেণি নির্বাচন:</label>
               <select
                 value={selectedClassId}
                 onChange={(e) => {
                   setViewingArchivedDoc(null);
                   setSelectedClassId(e.target.value);
                 }}
-                className="w-full text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-emerald-600"
+                className="w-full text-xs font-semibold p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl focus:outline-emerald-600"
               >
                 <option value="all">সকল শ্রেণি ({students.length} জন)</option>
                 {classes.map((c) => {
@@ -246,7 +294,7 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                 শিক্ষার্থী বাছাই করুন ({filteredStudents.length} জন উপলব্ধ):
               </label>
               <select
@@ -256,20 +304,52 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
                   setCustomMemoNo('');
                   setSelectedStudentId(e.target.value);
                 }}
-                className="w-full text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-emerald-600"
+                className="w-full text-xs font-semibold p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl focus:outline-emerald-600"
               >
-                {filteredStudents.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    রোল {toBengaliDigits(s.roll_no)}: {s.name_bn} (আইডি: {s.student_id})
-                  </option>
-                ))}
+                {filteredStudents.length === 0 ? (
+                  <option value="">কোনো শিক্ষার্থী পাওয়া যায়নি</option>
+                ) : (
+                  filteredStudents.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      রোল {toBengaliDigits(s.roll_no)}: {s.name_bn} (আইডি: {s.student_id})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
+
+            {selectedDocOption.id === 'fee-receipt' && setSelectedInvoiceId && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  রসিদ / ইনভয়েস নির্বাচন ({studentInvoices.length} টি):
+                </label>
+                <select
+                  value={selectedInvoiceId}
+                  onChange={(e) => {
+                    setViewingArchivedDoc(null);
+                    setSelectedInvoiceId(e.target.value);
+                  }}
+                  className="w-full text-xs font-semibold p-2.5 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-200 rounded-xl focus:outline-emerald-600"
+                >
+                  <option value="">সর্বশেষ ইনভয়েস (স্বয়ংক্রিয়)</option>
+                  {studentInvoices.map((inv) => (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.invoice_no || inv.id} • {inv.month || inv.billing_month || 'ফি'} • ৳
+                      {toBengaliDigits(Number(inv.paid_amount ?? 0))} ({inv.status || 'Pending'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         ) : (
           <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              শিক্ষক বা স্টাফ বাছাই করুন ({teachers.length + staffList.length} জন):
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+              {isTeacherOnlyDoc
+                ? `শিক্ষক বাছাই করুন (${staffPoolCount} জন):`
+                : isStaffOnlyDoc
+                ? `কর্মকর্তা বা কর্মচারী বাছাই করুন (${staffPoolCount} জন):`
+                : `শিক্ষক বা স্টাফ বাছাই করুন (${staffPoolCount} জন):`}
             </label>
             <select
               value={selectedTeacherId}
@@ -278,22 +358,27 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
                 setCustomMemoNo('');
                 setSelectedTeacherId(e.target.value);
               }}
-              className="w-full text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-emerald-600"
+              className="w-full text-xs font-semibold p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl focus:outline-emerald-600"
             >
-              <optgroup label="শিক্ষকমণ্ডলী">
-                {teachers.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name_bn} ({t.designation}) - {t.teacher_id}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="কর্মকর্তা ও কর্মচারী">
-                {staffList.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name_bn} ({s.designation}) - {s.employee_id}
-                  </option>
-                ))}
-              </optgroup>
+              {staffPoolCount === 0 && <option value="">কোনো তথ্য পাওয়া যায়নি</option>}
+              {!isStaffOnlyDoc && teachers.length > 0 && (
+                <optgroup label="শিক্ষকমণ্ডলী">
+                  {teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name_bn} ({t.designation}) - {t.teacher_id}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {!isTeacherOnlyDoc && staffList.length > 0 && (
+                <optgroup label="কর্মকর্তা ও কর্মচারী">
+                  {staffList.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name_bn} ({s.designation}) - {s.employee_id}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
         )}
@@ -315,26 +400,32 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
         <div className="grid grid-cols-2 gap-2 text-[11px]">
           <div className="bg-white/10 p-2 rounded-xl backdrop-blur-xs">
             <span className="text-[10px] text-emerald-300 block font-medium">নাম (বাংলা ও ইংরেজি):</span>
-            <span className="font-bold line-clamp-1">{liveDocumentData.name_bn}</span>
-            <span className="text-[10px] text-emerald-200/80 block line-clamp-1">{liveDocumentData.name_en}</span>
+            <span className="font-bold line-clamp-1">{liveDocumentData.name_bn || 'নির্ধারিত নয়'}</span>
+            <span className="text-[10px] text-emerald-200/80 block line-clamp-1">{liveDocumentData.name_en || ''}</span>
           </div>
 
           <div className="bg-white/10 p-2 rounded-xl backdrop-blur-xs">
             <span className="text-[10px] text-emerald-300 block font-medium">আইডি ও রোল:</span>
-            <span className="font-bold">{liveDocumentData.recipient_id}</span>
-            {liveDocumentData.roll_no && <span className="text-[10px] text-emerald-200/80 block">রোল: {liveDocumentData.roll_no}</span>}
+            <span className="font-bold">{liveDocumentData.recipient_id || 'N/A'}</span>
+            {liveDocumentData.roll_no && (
+              <span className="text-[10px] text-emerald-200/80 block">রোল: {liveDocumentData.roll_no}</span>
+            )}
           </div>
 
           <div className="bg-white/10 p-2 rounded-xl backdrop-blur-xs">
             <span className="text-[10px] text-emerald-300 block font-medium">শ্রেণি ও বিভাগ:</span>
-            <span className="font-bold line-clamp-1">{liveDocumentData.class_name || liveDocumentData.department}</span>
-            <span className="text-[10px] text-emerald-200/80 block">সেশন: {liveDocumentData.session || '২০২৬'}</span>
+            <span className="font-bold line-clamp-1">
+              {liveDocumentData.class_name || liveDocumentData.department || 'নির্ধারিত নয়'}
+            </span>
+            <span className="text-[10px] text-emerald-200/80 block">
+              সেশন: {liveDocumentData.session || institution.current_session || currentYearBn}
+            </span>
           </div>
 
           <div className="bg-white/10 p-2 rounded-xl backdrop-blur-xs">
             <span className="text-[10px] text-emerald-300 block font-medium">পিতা ও অভিভাবক:</span>
-            <span className="font-bold line-clamp-1">{liveDocumentData.father_name || 'অভিভাবক'}</span>
-            <span className="text-[10px] text-emerald-200/80 block">{liveDocumentData.guardian_mobile}</span>
+            <span className="font-bold line-clamp-1">{liveDocumentData.father_name || 'নির্ধারিত নয়'}</span>
+            <span className="text-[10px] text-emerald-200/80 block">{liveDocumentData.guardian_mobile || ''}</span>
           </div>
 
           {selectedDocOption.category === 'exam_result' && (
@@ -368,56 +459,68 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
       </div>
 
       {/* 3.5 Dynamic Customization & Remarks */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
-          <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+        <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-slate-800">
+          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
             সনদ কাস্টমাইজেশন ও বিশেষ মন্তব্য
           </span>
-          <span className="text-[10px] text-slate-400 font-medium">লাইভ আপডেট</span>
+          <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">লাইভ আপডেট</span>
         </div>
 
         {selectedDocOption.id === 'transfer-cert' && (
           <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">ছাড়পত্র / টিসির কারণ:</label>
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">ছাড়পত্র / টিসির কারণ:</label>
             <input
               type="text"
               value={customLeavingReason}
-              onChange={(e) => setCustomLeavingReason(e.target.value)}
+              onChange={(e) => {
+                if (viewingArchivedDoc) setViewingArchivedDoc(null);
+                setCustomLeavingReason(e.target.value);
+              }}
               placeholder="পারিবারিক স্থানান্তর ও জেলা পরিবর্তন"
-              className="w-full text-xs font-medium p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-emerald-600"
+              className="w-full text-xs font-medium p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl focus:outline-emerald-600"
             />
           </div>
         )}
 
         {(selectedDocOption.id === 'character-cert' || selectedDocOption.id === 'testimonial') && (
           <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">চারিত্রিক মন্তব্য:</label>
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">চারিত্রিক মন্তব্য:</label>
             <input
               type="text"
               value={customConduct}
-              onChange={(e) => setCustomConduct(e.target.value)}
+              onChange={(e) => {
+                if (viewingArchivedDoc) setViewingArchivedDoc(null);
+                setCustomConduct(e.target.value);
+              }}
               placeholder={isMadrasa ? 'উত্তম, দ্বীনদার ও প্রশংসনীয়' : 'উত্তম, সুশৃঙ্খল ও প্রশংসনীয়'}
-              className="w-full text-xs font-medium p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-emerald-600"
+              className="w-full text-xs font-medium p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl focus:outline-emerald-600"
             />
           </div>
         )}
 
         <div>
-          <label className="block text-[11px] font-bold text-slate-600 mb-1">কাস্টম স্মারক / সিরিয়াল নং (ঐচ্ছিক):</label>
+          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+            কাস্টম স্মারক / সিরিয়াল নং (ঐচ্ছিক):
+          </label>
           <input
             type="text"
             value={customMemoNo}
-            onChange={(e) => setCustomMemoNo(e.target.value)}
+            onChange={(e) => {
+              if (viewingArchivedDoc) setViewingArchivedDoc(null);
+              setCustomMemoNo(e.target.value);
+            }}
             placeholder="স্বয়ংক্রিয় সিরিয়াল (পরিবর্তন করতে এখানে লিখুন)"
-            className="w-full text-xs font-mono p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-emerald-600"
+            className="w-full text-xs font-mono p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl focus:outline-emerald-600"
           />
         </div>
       </div>
 
       {/* 4. Action Toolbar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-2.5">
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-2.5">
         <button
+          type="button"
           onClick={onPrint}
           className="w-full py-3.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-900/15 transition-all cursor-pointer active:scale-98"
         >
@@ -427,18 +530,26 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
 
         <div className="grid grid-cols-2 gap-2">
           <button
+            type="button"
+            disabled={!canManageDocuments || isIssuing}
             onClick={onIssueAndArchive}
-            className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-slate-200"
+            title={!canManageDocuments ? 'শুধুমাত্র অ্যাডমিন বা অনুমোদিত কর্মকর্তা ইস্যু করতে পারবেন' : undefined}
+            className="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>ইস্যু ও আর্কাইভ</span>
+            {canManageDocuments ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            ) : (
+              <Lock className="w-4 h-4 text-slate-400" />
+            )}
+            <span>{isIssuing ? 'সংরক্ষণ হচ্ছে...' : 'ইস্যু ও আর্কাইভ'}</span>
           </button>
 
           <button
+            type="button"
             onClick={onOpenPreviewModal}
-            className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-slate-200"
+            className="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700"
           >
-            <Maximize2 className="w-4 h-4 text-slate-600" />
+            <Maximize2 className="w-4 h-4 text-slate-600 dark:text-slate-300" />
             <span>ফুল-স্ক্রিন ভিউ</span>
           </button>
         </div>
@@ -446,3 +557,4 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
     </div>
   );
 };
+

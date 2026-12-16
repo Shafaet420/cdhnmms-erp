@@ -58,6 +58,13 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isEligibleAccount = (u: any) =>
+    !u?.login_disabled && (!u?.status || String(u.status).toLowerCase() === 'active');
+
+  const eligibleTeachers = teachers.filter(isEligibleAccount);
+  const eligibleStaff = staffList.filter(isEligibleAccount);
+  const eligibleStudents = students.filter(isEligibleAccount);
+
   const handleExecuteAutoUserGeneration = () => {
     const list: Array<{ name: string; id: string; role: string; mobile: string; pass: string }> = [];
     const passRecords: Record<string, string> = {};
@@ -80,7 +87,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
     };
 
     if (autoGenTeachers) {
-      teachers.forEach((t) => {
+      eligibleTeachers.forEach((t) => {
         const pass = resolvePass(t.mobile);
         list.push({
           name: t.name_bn || t.name_en,
@@ -95,7 +102,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
     }
 
     if (autoGenStaff) {
-      staffList.forEach((s) => {
+      eligibleStaff.forEach((s) => {
         const pass = resolvePass(s.mobile);
         const sId = s.employee_id || s.id;
         list.push({
@@ -111,7 +118,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
     }
 
     if (autoGenStudents) {
-      students.forEach((std) => {
+      eligibleStudents.forEach((std) => {
         const stdMobile = std.mobile || std.guardian_mobile || '';
         const pass = resolvePass(stdMobile);
         list.push({
@@ -127,7 +134,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
     }
 
     if (list.length === 0) {
-      showToast('অনুগ্রহ করে অন্তত একটি ক্যাটাগরি নির্বাচন করুন।', 'error');
+      showToast('অনুগ্রহ করে অন্তত একটি সক্রিয় ক্যাটাগরি নির্বাচন করুন।', 'error');
       return;
     }
 
@@ -213,7 +220,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                       onChange={(e) => setAutoGenTeachers(e.target.checked)}
                       className="rounded text-amber-600 focus:ring-amber-500"
                     />
-                    <span>শিক্ষকবৃন্দ ({teachers.length} জন)</span>
+                    <span>শিক্ষকবৃন্দ ({eligibleTeachers.length} জন)</span>
                   </label>
 
                   <label
@@ -229,7 +236,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                       onChange={(e) => setAutoGenStaff(e.target.checked)}
                       className="rounded text-amber-600 focus:ring-amber-500"
                     />
-                    <span>কর্মকর্তা/স্টাফ ({staffList.length} জন)</span>
+                    <span>কর্মকর্তা/স্টাফ ({eligibleStaff.length} জন)</span>
                   </label>
 
                   <label
@@ -245,7 +252,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                       onChange={(e) => setAutoGenStudents(e.target.checked)}
                       className="rounded text-amber-600 focus:ring-amber-500"
                     />
-                    <span>শিক্ষার্থীবৃন্দ ({students.length} জন)</span>
+                    <span>শিক্ষার্থীবৃন্দ ({eligibleStudents.length} জন)</span>
                   </label>
                 </div>
               </div>

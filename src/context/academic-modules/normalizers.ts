@@ -275,6 +275,9 @@ export const normalizeTeacher = (raw: any): Teacher => {
     teacher_id: teacherId,
     role: raw.role || meta.role || 'teacher',
     roles: raw.roles || meta.roles || (raw.role ? [raw.role] : ['teacher']),
+    ...(raw.is_principal !== undefined || meta.is_principal !== undefined
+      ? { is_principal: Boolean(raw.is_principal ?? meta.is_principal) }
+      : {}),
     permissions: raw.permissions || meta.permissions || [],
     name_bn: nameBn,
     name_en: nameEn,
@@ -348,53 +351,44 @@ export const normalizeStaff = (raw: any): Staff => {
 export const normalizeAdmission = (raw: any): AdmissionApplication => {
   const meta = raw.metaPayload || {};
   const resolvedAdmInstId = resolveInstCode(meta.institution_id || raw.institution_id || raw.institutionId || 'inst-001');
-  const defaultAdmAddress =
-    resolvedAdmInstId === 'inst-002'
-      ? 'মনোহরগঞ্জ রোড, লাকসাম, কুমিল্লা'
-      : resolvedAdmInstId === 'inst-003'
-      ? 'দৌলতগঞ্জ বাজার সংলগ্ন, লাকসাম, কুমিল্লা'
-      : resolvedAdmInstId === 'inst-004'
-      ? 'পশ্চিমগাঁও মডেল টাউন, লাকসাম, কুমিল্লা'
-      : resolvedAdmInstId === 'inst-005'
-      ? 'কান্দিরপাড়, কুমিল্লা সদর, কুমিল্লা'
-      : resolvedAdmInstId === 'inst-001'
-      ? 'ছনগাঁও, লাকসাম, কুমিল্লা'
-      : 'বাংলাদেশ';
   const appNo = raw.applicationNo || raw.application_no || meta.application_no || `ADM-${new Date().getFullYear()}-${raw.id || '101'}`;
+  const rawPhoto = meta.photo_url || raw.photo_url || '';
   return {
     ...meta,
     id: String(meta.id || raw.id || `adm-${Date.now()}`),
     institution_id: resolvedAdmInstId,
     application_no: appNo,
-    applicant_name_bn: raw.applicantNameBn || raw.applicant_name_bn || meta.applicant_name_bn || 'মুহাম্মদ শিক্ষার্থী',
+    applicant_name_bn: raw.applicantNameBn || raw.applicant_name_bn || meta.applicant_name_bn || '',
     applicant_name_en: raw.applicantNameEn || raw.applicant_name_en || meta.applicant_name_en || '',
-    gender: meta.gender || 'Male',
-    dob: meta.dob || '2020-01-01',
-    religion: meta.religion || 'Islam',
-    blood_group: meta.blood_group || 'O+',
-    birth_reg_no: meta.birth_reg_no || '20201234567890123',
+    gender: meta.gender || raw.gender || 'Male',
+    dob: meta.dob || raw.dob || '',
+    religion: meta.religion || raw.religion || '',
+    blood_group: meta.blood_group || raw.blood_group || '',
+    birth_reg_no: meta.birth_reg_no || raw.birth_reg_no || '',
     class_id: normalizeClassId(raw.classApplied || raw.class_id || meta.class_id, resolvedAdmInstId),
-    session_id: meta.session_id || String(new Date().getFullYear()),
-    father_name: raw.guardianName || meta.father_name || meta.father_name_bn || 'মোঃ অভিভাবক',
-    father_name_en: meta.father_name_en || '',
-    mother_name: meta.mother_name || meta.mother_name_bn || 'মোসাঃ অভিভাবক',
-    mother_name_en: meta.mother_name_en || '',
-    guardian_mobile: raw.guardianMobile || raw.guardian_mobile || meta.guardian_mobile || '01819876543',
-    present_address: meta.present_address || raw.present_address || defaultAdmAddress,
-    permanent_address: meta.permanent_address || raw.permanent_address || defaultAdmAddress,
+    session_id: meta.session_id || raw.session_id || String(new Date().getFullYear()),
+    father_name: raw.guardianName || meta.father_name || meta.father_name_bn || raw.father_name || '',
+    father_name_en: meta.father_name_en || raw.father_name_en || '',
+    mother_name: meta.mother_name || meta.mother_name_bn || raw.mother_name || '',
+    mother_name_en: meta.mother_name_en || raw.mother_name_en || '',
+    guardian_mobile: raw.guardianMobile || raw.guardian_mobile || meta.guardian_mobile || '',
+    present_address: meta.present_address || raw.present_address || '',
+    permanent_address: meta.permanent_address || raw.permanent_address || '',
     father_occupation: meta.father_occupation || raw.father_occupation || '',
     mother_nid: meta.mother_nid || raw.mother_nid || '',
     mother_occupation: meta.mother_occupation || raw.mother_occupation || '',
     previous_school: meta.previous_school || raw.previous_school || '',
-    section: meta.section || raw.section || '',
+    section: meta.section || meta.section_id || raw.section || raw.section_id || '',
     workflow_status: raw.status || meta.workflow_status || raw.workflow_status || 'Submitted',
     payment_status: raw.payment_status || meta.payment_status || 'Unpaid',
-    application_fee: Number(meta.application_fee ?? raw.application_fee ?? 300),
+    application_fee: Number(meta.application_fee ?? raw.application_fee ?? 0) || 0,
     official_admission_fee:
       meta.official_admission_fee !== undefined || raw.official_admission_fee !== undefined
         ? Number(meta.official_admission_fee ?? raw.official_admission_fee)
         : undefined,
     admission_invoice_no: meta.admission_invoice_no || raw.admission_invoice_no,
+    admitted_student_id: meta.admitted_student_id || raw.admitted_student_id,
+    admitted_roll_no: meta.admitted_roll_no || raw.admitted_roll_no,
     uploaded_documents: Array.isArray(meta.uploaded_documents)
       ? meta.uploaded_documents
       : Array.isArray(raw.uploaded_documents)
@@ -404,9 +398,6 @@ export const normalizeAdmission = (raw: any): AdmissionApplication => {
     verified_by: meta.verified_by || raw.verified_by,
     approved_by: meta.approved_by || raw.approved_by,
     submitted_at: raw.createdAt || meta.submitted_at || raw.submitted_at || new Date().toISOString(),
-    photo_url:
-      meta.photo_url ||
-      raw.photo_url ||
-      'https://images.unsplash.com/photo-1543332164-6e82f355badc?w=200&auto=format&fit=crop&q=80',
+    photo_url: typeof rawPhoto === 'string' ? rawPhoto.trim() : '',
   };
 };

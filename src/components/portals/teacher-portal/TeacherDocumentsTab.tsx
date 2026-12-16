@@ -2,13 +2,14 @@ import React, { useState } from 'react';
 import { Institution, IssuedDocument, Teacher } from '../../../types';
 import { FileCheck2, Printer } from 'lucide-react';
 import { formatSafeDateGb } from './teacherPortalHelpers';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 
 interface TeacherDocumentsTabProps {
   teacher: Teacher;
   institution: Institution;
   teacherDocuments: IssuedDocument[];
   onSelectDocToView: (doc: any) => void;
-  issueDocument: (doc: any) => void;
+  issueDocument: (doc: any) => Promise<{ success: boolean; document?: any; error?: string }> | any;
   showToast: (msg: string, type?: any) => void;
 }
 
@@ -24,7 +25,7 @@ export const TeacherDocumentsTab: React.FC<TeacherDocumentsTabProps> = ({
   const [docReqType, setDocReqType] = useState('Experience Certificate');
   const [docReason, setDocReason] = useState('');
 
-  const handleSubmitDocRequest = () => {
+  const handleSubmitDocRequest = async () => {
     const cleanReason = docReason.trim();
     if (cleanReason.length < 3) {
       showToast('অনুগ্রহ করে আবেদনের সংক্ষিপ্ত কারণ (কমপক্ষে ৩ অক্ষর) লিখুন।', 'warning');
@@ -48,13 +49,13 @@ export const TeacherDocumentsTab: React.FC<TeacherDocumentsTabProps> = ({
         : 1);
     const actualSalary = Number(teacher.salary_amount ?? (teacher as any).salary ?? 0);
 
-    issueDocument({
+    const res = await issueDocument({
       institution_id: institution?.id || 'inst-001',
       document_type: docReqType as any,
       recipient_id: teacher.teacher_id || teacher.id,
       recipient_name: teacher.name_bn,
       class_or_designation: teacher.designation,
-      issue_date: new Date().toISOString().split('T')[0],
+      issue_date: getLocalIsoDate(),
       status: 'Pending',
       digital_signature_present: false,
       meta_payload: {
@@ -72,12 +73,14 @@ export const TeacherDocumentsTab: React.FC<TeacherDocumentsTabProps> = ({
         request_reason: cleanReason,
       },
     });
-    showToast(
-      `আপনার "${docReqType}"-এর আবেদন সফলভাবে জমা হয়েছে। অধ্যক্ষের অনুমোদনের পর ডাউনলোড করা যাবে।`,
-      'success'
-    );
-    setDocReason('');
-    setIsRequestingDoc(false);
+    if (!res || res.success !== false) {
+      showToast(
+        `আপনার "${docReqType}"-এর আবেদন সফলভাবে জমা হয়েছে। অধ্যক্ষের অনুমোদনের পর ডাউনলোড করা যাবে।`,
+        'success'
+      );
+      setDocReason('');
+      setIsRequestingDoc(false);
+    }
   };
 
   return (

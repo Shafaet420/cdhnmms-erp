@@ -12,6 +12,7 @@ import { resolveInstitutionStringId } from '../db/tenant.ts';
 import { atomicWriteJsonFile, withKeyLock } from './concurrencyLock.ts';
 import { calculateAuditLogHashChain } from '../utils/securityCrypto.ts';
 import { resolveAuthorizedTenantId } from './serverHelpers.ts';
+import { readSqlKvJson, writeSqlKvJson } from '../db/kvSqlBridge.ts';
 
 export type ServerAuditActionType =
   | 'CREATE'
@@ -68,6 +69,20 @@ function loadStoreFromDisk(): Record<string, ServerAuditLogEntry[]> {
   memoryLogsByTenant = {};
   return memoryLogsByTenant;
 }
+
+void (async () => {
+  const fromSql = await readSqlKvJson<Record<string, ServerAuditLogEntry[]>>('store:server_audit_logs');
+  if (fromSql && typeof fromSql === 'object' && !Array.isArray(fromSql)) {
+    const store = loadStoreFromDisk();
+    for (const [tenantKey, entries] of Object.entries(fromSql)) {
+      if (!Array.isArray(entries)) continue;
+      const localList = Array.isArray(store[tenantKey]) ? store[tenantKey] : [];
+      if (entries.length > localList.length) {
+        store[tenantKey] = entries.slice(0, MAX_LOGS_PER_TENANT);
+      }
+    }
+  }
+})();
 
 /**
  * Strips any accidental password, secret, or token literals before writing to audit storage.
@@ -156,6 +171,7 @@ export async function appendServerAuditLog(
 
     store[tenantId] = [entry, ...tenantLogs].slice(0, MAX_LOGS_PER_TENANT);
     await atomicWriteJsonFile(AUDIT_DB_PATH, store);
+    await writeSqlKvJson('store:server_audit_logs', store);
     return entry;
   });
 }
@@ -210,6 +226,7 @@ export async function archiveServerAuditLogs(
 
     archivedLogs.sort((a, b) => Date.parse(b.timestamp || '0') - Date.parse(a.timestamp || '0'));
     await atomicWriteJsonFile(AUDIT_DB_PATH, store);
+    await writeSqlKvJson('store:server_audit_logs', store);
 
     const archiveEvent = await appendServerAuditLog(req, {
       institution_id: resolvedTenant,

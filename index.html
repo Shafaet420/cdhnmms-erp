@@ -131,8 +131,7 @@
                 event.lineno,
                 event.colno,
                 event.error
-              ) ||
-              (!event.filename && !event.error && event.lineno === 0)
+              )
             ) {
               event.stopImmediatePropagation();
               event.preventDefault();

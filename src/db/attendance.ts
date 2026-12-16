@@ -80,28 +80,12 @@ export async function createAttendanceRecord(data: any, authorizedTenantId?: str
   return withKeyLock(`attendance:${instStringId}`, async () => {
     const newRec = normalizeAttendanceRow(data, instStringId, instNumericId);
     const { id: recordId, studentId, date: dateStr } = newRec;
+    const personType = String(newRec.person_type || 'student').toLowerCase();
+    let sqlSavedRow: any = null;
 
-    const existingIdx = memoryAttendance.findIndex(
-      (a) =>
-        ((a.institution_id || 'inst-001') === instStringId || a.institutionId === instNumericId) &&
-        (a.id === recordId ||
-          a.recordId === recordId ||
-          ((a.person_id || a.studentId || a.student_id) === studentId && a.date === dateStr))
-    );
-    if (existingIdx >= 0) {
-      memoryAttendance[existingIdx] = { ...memoryAttendance[existingIdx], ...newRec, id: memoryAttendance[existingIdx].id };
-    } else {
-      memoryAttendance.unshift(newRec);
-    }
-    await persistCollectionAsync('attendance', memoryAttendance);
-
-    if (!isSqlAvailable()) {
-      return newRec;
-    }
-
-    try {
+    if (isSqlAvailable()) {
       const result = await withDbRetry(async () => {
-        const existing = await db
+        const candidates = await db
           .select()
           .from(attendanceRecords)
           .where(
@@ -113,7 +97,12 @@ export async function createAttendanceRecord(data: any, authorizedTenantId?: str
               )
             )
           );
-        if (existing.length > 0) {
+        const existing = candidates.find((row: any) => {
+          if (row.recordId === recordId) return true;
+          const rowType = String((row.metaPayload as any)?.person_type || 'student').toLowerCase();
+          return rowType === personType;
+        });
+        if (existing) {
           return await db
             .update(attendanceRecords)
             .set({
@@ -121,7 +110,7 @@ export async function createAttendanceRecord(data: any, authorizedTenantId?: str
               remarks: newRec.remarks,
               metaPayload: newRec.metaPayload,
             })
-            .where(eq(attendanceRecords.id, existing[0].id))
+            .where(eq(attendanceRecords.id, existing.id))
             .returning();
         }
         return await db
@@ -137,10 +126,24 @@ export async function createAttendanceRecord(data: any, authorizedTenantId?: str
           })
           .returning();
       });
-      return result[0] || newRec;
-    } catch {
-      return newRec;
+      sqlSavedRow = result[0] || null;
     }
+
+    const existingIdx = memoryAttendance.findIndex((a) => {
+      const sameInst = (a.institution_id || 'inst-001') === instStringId || a.institutionId === instNumericId;
+      if (!sameInst) return false;
+      if (a.id === recordId || a.recordId === recordId) return true;
+      const aType = String(a.person_type || a.metaPayload?.person_type || 'student').toLowerCase();
+      return (a.person_id || a.studentId || a.student_id) === studentId && a.date === dateStr && aType === personType;
+    });
+    if (existingIdx >= 0) {
+      memoryAttendance[existingIdx] = { ...memoryAttendance[existingIdx], ...newRec, id: memoryAttendance[existingIdx].id };
+    } else {
+      memoryAttendance.unshift(newRec);
+    }
+    await persistCollectionAsync('attendance', memoryAttendance);
+
+    return sqlSavedRow || newRec;
   });
 }
 
@@ -194,64 +197,48 @@ export async function createBulkAttendanceRecords(dataArray: any[], tenantId: st
   return withKeyLock(`attendance:${defaultStringId}`, async () => {
     const enrichedData = dataArray.map((item) => normalizeAttendanceRow(item, defaultStringId, defaultNumId));
 
-    const incomingKeys = new Set(
-      enrichedData.map((a) => `${defaultStringId}|${a.person_id || a.studentId}|${a.date}`)
-    );
-    const incomingIds = new Set(enrichedData.map((a) => String(a.id)));
-    const filteredExisting = memoryAttendance.filter((a) => {
-      const aInst = a.institution_id || 'inst-001';
-      if (aInst !== defaultStringId && a.institutionId !== defaultNumId) return true;
-      return (
-        !incomingIds.has(String(a.id)) &&
-        !incomingKeys.has(`${defaultStringId}|${a.person_id || a.studentId || a.student_id}|${a.date}`)
-      );
-    });
-    memoryAttendance = [...enrichedData, ...filteredExisting];
-    await persistCollectionAsync('attendance', memoryAttendance);
-
-    if (!isSqlAvailable()) {
-      return enrichedData;
-    }
-
     const results: any[] = [];
-    const BATCH_SIZE = 20;
-
-    for (let i = 0; i < enrichedData.length; i += BATCH_SIZE) {
-      if (!isSqlAvailable()) break;
-      const chunk = enrichedData.slice(i, i + BATCH_SIZE);
-      const chunkResults = await Promise.all(
-        chunk.map(async (data) => {
-          if (!isSqlAvailable()) return null;
-          try {
+    if (isSqlAvailable()) {
+      const txResults = await withDbRetry(async () =>
+        db.transaction(async (tx: any) => {
+          const savedRows: any[] = [];
+          for (const data of enrichedData) {
             const recordId = String(data.id || data.recordId);
             const studentId = String(data.person_id || data.studentId || 'unknown');
+            const personType = String(data.person_type || 'student').toLowerCase();
             const dateStr = data.date;
 
-            const res = await withDbRetry(async () => {
-              const existing = await db
-                .select()
-                .from(attendanceRecords)
-                .where(
-                  and(
-                    eq(attendanceRecords.institutionId, defaultNumId),
-                    or(
-                      eq(attendanceRecords.recordId, recordId),
-                      and(eq(attendanceRecords.studentId, studentId), eq(attendanceRecords.date, dateStr))
-                    )
+            const candidates = await tx
+              .select()
+              .from(attendanceRecords)
+              .where(
+                and(
+                  eq(attendanceRecords.institutionId, defaultNumId),
+                  or(
+                    eq(attendanceRecords.recordId, recordId),
+                    and(eq(attendanceRecords.studentId, studentId), eq(attendanceRecords.date, dateStr))
                   )
-                );
-              if (existing.length > 0) {
-                return await db
-                  .update(attendanceRecords)
-                  .set({
-                    status: data.status || 'present',
-                    remarks: data.remarks || '',
-                    metaPayload: data.metaPayload,
-                  })
-                  .where(eq(attendanceRecords.id, existing[0].id))
-                  .returning();
-              }
-              return await db
+                )
+              );
+            const existing = candidates.find((row: any) => {
+              if (row.recordId === recordId) return true;
+              const rowType = String((row.metaPayload as any)?.person_type || 'student').toLowerCase();
+              return rowType === personType;
+            });
+
+            if (existing) {
+              const updatedRows = await tx
+                .update(attendanceRecords)
+                .set({
+                  status: data.status || 'present',
+                  remarks: data.remarks || '',
+                  metaPayload: data.metaPayload,
+                })
+                .where(eq(attendanceRecords.id, existing.id))
+                .returning();
+              if (updatedRows[0]) savedRows.push(updatedRows[0]);
+            } else {
+              const insertedRows = await tx
                 .insert(attendanceRecords)
                 .values({
                   institutionId: defaultNumId,
@@ -263,17 +250,34 @@ export async function createBulkAttendanceRecords(dataArray: any[], tenantId: st
                   metaPayload: data.metaPayload,
                 })
                 .returning();
-            });
-            return res.length > 0 ? res[0] : null;
-          } catch {
-            return null;
+              if (insertedRows[0]) savedRows.push(insertedRows[0]);
+            }
           }
+          return savedRows;
         })
       );
-      for (const item of chunkResults) {
-        if (item) results.push(item);
-      }
+      results.push(...txResults);
     }
+
+    const incomingKeys = new Set(
+      enrichedData.map(
+        (a) =>
+          `${defaultStringId}|${String(a.person_type || 'student').toLowerCase()}|${a.person_id || a.studentId}|${a.date}`
+      )
+    );
+    const incomingIds = new Set(enrichedData.map((a) => String(a.id)));
+    const filteredExisting = memoryAttendance.filter((a) => {
+      const aInst = a.institution_id || 'inst-001';
+      if (aInst !== defaultStringId && a.institutionId !== defaultNumId) return true;
+      const aType = String(a.person_type || a.metaPayload?.person_type || 'student').toLowerCase();
+      return (
+        !incomingIds.has(String(a.id)) &&
+        !incomingKeys.has(`${defaultStringId}|${aType}|${a.person_id || a.studentId || a.student_id}|${a.date}`)
+      );
+    });
+    memoryAttendance = [...enrichedData, ...filteredExisting];
+    await persistCollectionAsync('attendance', memoryAttendance);
+
     return results.length > 0 ? results : enrichedData;
   });
 }
@@ -283,22 +287,8 @@ export async function deleteAttendanceRecord(recordId: string, tenantId: string 
   const targetStringId = resolveInstitutionStringId(targetNumId);
 
   return withKeyLock(`attendance:${targetStringId}`, async () => {
-    const beforeLen = memoryAttendance.length;
-    memoryAttendance = memoryAttendance.filter((a) => {
-      const sameTenant = (a.institution_id || 'inst-001') === targetStringId || a.institutionId === targetNumId;
-      if (!sameTenant) return true;
-      return String(a.id) !== String(recordId) && String(a.recordId || '') !== String(recordId);
-    });
-    let deleted = memoryAttendance.length < beforeLen;
-    if (deleted) {
-      await persistCollectionAsync('attendance', memoryAttendance);
-    }
-
-    if (!isSqlAvailable()) {
-      return deleted;
-    }
-
-    try {
+    let sqlDeleted = false;
+    if (isSqlAvailable()) {
       const res = await withDbRetry(async () => {
         const numId = Number(recordId);
         const matchCond =
@@ -310,9 +300,20 @@ export async function deleteAttendanceRecord(recordId: string, tenantId: string 
           .where(and(eq(attendanceRecords.institutionId, targetNumId), matchCond))
           .returning();
       });
-      return deleted || res.length > 0;
-    } catch {
-      return deleted;
+      sqlDeleted = res.length > 0;
     }
+
+    const beforeLen = memoryAttendance.length;
+    memoryAttendance = memoryAttendance.filter((a) => {
+      const sameTenant = (a.institution_id || 'inst-001') === targetStringId || a.institutionId === targetNumId;
+      if (!sameTenant) return true;
+      return String(a.id) !== String(recordId) && String(a.recordId || '') !== String(recordId);
+    });
+    const memDeleted = memoryAttendance.length < beforeLen;
+    if (memDeleted) {
+      await persistCollectionAsync('attendance', memoryAttendance);
+    }
+
+    return sqlDeleted || memDeleted;
   });
 }

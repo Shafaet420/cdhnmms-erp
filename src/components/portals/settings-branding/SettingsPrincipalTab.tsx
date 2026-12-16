@@ -26,6 +26,7 @@ interface SettingsPrincipalTabProps {
   teachers: Teacher[];
   linkedPrincipalTeacher?: Teacher;
   appPrincipalTeacher?: Teacher;
+  canManagePrincipalRole?: boolean;
   isCreatingPrincipalProfile: boolean;
   onSelectPrincipalTeacher: (teacherId: string) => void;
   onUseExistingAppPrincipal: () => void;
@@ -52,6 +53,7 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
   teachers,
   linkedPrincipalTeacher,
   appPrincipalTeacher,
+  canManagePrincipalRole = true,
   isCreatingPrincipalProfile,
   onSelectPrincipalTeacher,
   onUseExistingAppPrincipal,
@@ -152,9 +154,10 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
               অ্যাপের শিক্ষক তালিকা থেকে প্রধান শিক্ষক নির্বাচন
             </label>
             <select
+              disabled={!canManagePrincipalRole}
               value={linkedPrincipalTeacher?.id || principalTeacherId || ''}
               onChange={(e) => onSelectPrincipalTeacher(e.target.value)}
-              className="w-full p-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-hidden focus:border-emerald-500"
+              className="w-full p-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-hidden focus:border-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <option value="">-- বিদ্যমান শিক্ষক নির্বাচন করুন --</option>
               {teachers.map((t) => (
@@ -163,6 +166,11 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
                 </option>
               ))}
             </select>
+            {!canManagePrincipalRole && (
+              <p className="mt-1 text-[10px] text-amber-700 dark:text-amber-400 font-medium">
+                প্রধান শিক্ষক রোল পরিবর্তনের অনুমতি শুধুমাত্র প্রধান অ্যাডমিনের রয়েছে।
+              </p>
+            )}
           </div>
         </div>
 
@@ -196,7 +204,7 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={isCreatingPrincipalProfile}
+                disabled={isCreatingPrincipalProfile || !canManagePrincipalRole}
                 onClick={() =>
                   onCreateAndLinkPrincipalProfile({
                     name_en: quickNameEn,
@@ -204,7 +212,7 @@ export const SettingsPrincipalTab: React.FC<SettingsPrincipalTabProps> = ({
                     email: quickEmail,
                   })
                 }
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>

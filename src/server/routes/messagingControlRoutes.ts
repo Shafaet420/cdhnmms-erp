@@ -12,6 +12,7 @@ import {
   resolveAuthorizedTenantId,
   resolveCallerMessagingIds,
   resolveCallerStudentIds,
+  resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
 import { getInstitutions } from '../../db/institutions.ts';
 import {
@@ -256,7 +257,8 @@ export function registerMessagingControlRoutes(app: Express) {
           });
         }
 
-        const version = raw.whatsapp.api_version || 'v21.0';
+        const rawVer = String(raw.whatsapp.api_version || '').trim();
+        const version = /^v\d+\.\d+$/.test(rawVer) ? rawVer : 'v21.0';
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 8000);
         try {
@@ -896,7 +898,11 @@ export function registerMessagingControlRoutes(app: Express) {
       let allowedRecipientIds: Set<string> | undefined;
       const roleLower = role.toLowerCase();
       if (roleLower === 'student' || roleLower === 'guardian') {
-        allowedRecipientIds = await resolveCallerStudentIds(tenantId, uid);
+        allowedRecipientIds = await resolveCallerStudentIds(
+          tenantId,
+          uid,
+          resolveEffectiveLearnerRole(req.user)
+        );
         if (uid) allowedRecipientIds.add(uid);
       } else if (roleLower === 'teacher') {
         allowedRecipientIds = await resolveCallerMessagingIds(tenantId, uid, role);
@@ -938,18 +944,44 @@ export function registerMessagingControlRoutes(app: Express) {
         if (!title || !message) {
           return res.status(400).json({ success: false, error: 'নোটিফিকেশনের শিরোনাম ও বার্তা আবশ্যক।' });
         }
+        if (title.length > 200 || message.length > 1000) {
+          return res.status(400).json({
+            success: false,
+            error: 'নোটিফিকেশনের শিরোনাম (সর্বোচ্চ ২০০ অক্ষর) ও বার্তা (সর্বোচ্চ ১০০০ অক্ষর) নির্ধারিত সীমার মধ্যে হতে হবে।',
+          });
+        }
+        let safeMeta: Record<string, any> | undefined;
+        if (body.meta && typeof body.meta === 'object' && !Array.isArray(body.meta)) {
+          try {
+            if (JSON.stringify(body.meta).length > 4096) {
+              return res.status(400).json({
+                success: false,
+                error: 'নোটিফিকেশন মেটাডাটা অনুমোদিত সীমা অতিক্রম করেছে।',
+              });
+            }
+            safeMeta = body.meta;
+          } catch {
+            return res.status(400).json({ success: false, error: 'অবৈধ নোটিফিকেশন মেটাডাটা।' });
+          }
+        }
+        const safeTargetRoles = Array.isArray(body.target_roles)
+          ? body.target_roles
+              .slice(0, 20)
+              .map((r: any) => String(r || '').trim().slice(0, 48))
+              .filter(Boolean)
+          : undefined;
         const created = createServerPortalNotification(tenantId, {
           institution_id: tenantId,
-          target_portal: body.target_portal || 'admin',
-          target_roles: Array.isArray(body.target_roles) ? body.target_roles : undefined,
-          recipient_id: body.recipient_id ? String(body.recipient_id) : undefined,
-          recipient_name: body.recipient_name ? String(body.recipient_name) : undefined,
-          recipient_mobile: body.recipient_mobile ? String(body.recipient_mobile) : undefined,
+          target_portal: String(body.target_portal || 'admin').trim().slice(0, 32) as any,
+          target_roles: safeTargetRoles,
+          recipient_id: body.recipient_id ? String(body.recipient_id).trim().slice(0, 120) : undefined,
+          recipient_name: body.recipient_name ? String(body.recipient_name).trim().slice(0, 120) : undefined,
+          recipient_mobile: body.recipient_mobile ? String(body.recipient_mobile).trim().slice(0, 30) : undefined,
           title,
           message,
-          category: body.category ? String(body.category) : undefined,
-          type: body.type || 'system',
-          meta: body.meta && typeof body.meta === 'object' ? body.meta : undefined,
+          category: body.category ? String(body.category).trim().slice(0, 40) : undefined,
+          type: String(body.type || 'system').trim().slice(0, 40) as any,
+          meta: safeMeta,
         });
         res.status(201).json({ success: true, data: created });
       } catch (error: any) {
@@ -1068,7 +1100,11 @@ export function registerMessagingControlRoutes(app: Express) {
         const recipientIds = new Set<string>();
         if (uid) recipientIds.add(uid);
         if (role === 'student' || role === 'guardian') {
-          const stdIds = await resolveCallerStudentIds(tenantId, uid);
+          const stdIds = await resolveCallerStudentIds(
+            tenantId,
+            uid,
+            resolveEffectiveLearnerRole(req.user)
+          );
           stdIds.forEach((id) => recipientIds.add(id));
         } else if (role === 'teacher') {
           const tchIds = await resolveCallerMessagingIds(tenantId, uid, role);

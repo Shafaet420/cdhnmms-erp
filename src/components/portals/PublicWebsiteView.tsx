@@ -66,6 +66,7 @@ export const PublicWebsiteView: React.FC = () => {
         setActiveTab={state.setActiveTab}
         institution={state.institution}
         websiteConfig={state.websiteConfig}
+        publicStats={state.publicStats}
         isMadrasa={state.isMadrasa}
         activeLayoutTheme={state.activeLayoutTheme}
         activeSlides={state.activeSlides}
@@ -98,6 +99,8 @@ export const PublicWebsiteView: React.FC = () => {
         showToast={state.showToast}
         trackingQuery={state.trackingQuery}
         setTrackingQuery={state.setTrackingQuery}
+        trackingMobile={state.trackingMobile}
+        setTrackingMobile={state.setTrackingMobile}
         academicSubTab={state.academicSubTab}
         setAcademicSubTab={state.setAcademicSubTab}
         selectedAcademicDept={state.selectedAcademicDept}
@@ -121,6 +124,7 @@ export const PublicWebsiteView: React.FC = () => {
         institution={state.institution}
         websiteConfig={state.websiteConfig}
         isMadrasa={state.isMadrasa}
+        activeTeachers={state.activeTeachers}
         setActiveTab={state.setActiveTab}
         onOpenVerifyModal={() => state.setShowVerifyModal(true)}
         onOpenLoginModal={() => state.setShowLoginModal(true)}

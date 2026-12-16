@@ -4,6 +4,7 @@ import { BanglaQRCodeDisplay } from '../../common/BanglaQRCodeDisplay';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
 import { printElement } from '../../../utils/printUtils';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 import { getYouTubeEmbedUrl } from './studentGuardianHelpers';
 
 interface StudentPortalModalsProps {
@@ -12,6 +13,7 @@ interface StudentPortalModalsProps {
   studentInstitution: any;
   studentBanglaQR: any;
   currentGwConfig: any;
+  enabledGatewayProviders?: string[];
   gatewayModalInvoice: any;
   setGatewayModalInvoice: (inv: any) => void;
   selectedGatewayProvider: string;
@@ -36,6 +38,7 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
   studentInstitution,
   studentBanglaQR,
   currentGwConfig,
+  enabledGatewayProviders,
   gatewayModalInvoice,
   setGatewayModalInvoice,
   selectedGatewayProvider,
@@ -51,8 +54,60 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
   selectedPerformanceMedia,
   setSelectedPerformanceMedia,
   likeStudentPerformance,
-  showToast,
 }) => {
+  const gatewayCatalog = [
+    {
+      id: 'BanglaQR',
+      label: 'বাংলা কিউআর (সর্বজনীন)',
+      bg: 'hover:border-emerald-500',
+      active:
+        'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 ring-2 ring-emerald-500/20',
+    },
+    {
+      id: 'bKash',
+      label: 'বিকাশ (bKash)',
+      bg: 'hover:border-rose-500',
+      active: 'border-rose-600 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300',
+    },
+    {
+      id: 'Nagad',
+      label: 'নগদ (Nagad)',
+      bg: 'hover:border-amber-500',
+      active: 'border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300',
+    },
+    {
+      id: 'Rocket',
+      label: 'রকেট (Rocket)',
+      bg: 'hover:border-purple-500',
+      active: 'border-purple-600 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300',
+    },
+    {
+      id: 'SSLCommerz',
+      label: 'ভিসা / মাস্টারকার্ড',
+      bg: 'hover:border-blue-500',
+      active: 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300',
+    },
+  ];
+  const activeGateways = Array.isArray(enabledGatewayProviders)
+    ? gatewayCatalog.filter((gw) => enabledGatewayProviders.includes(gw.id))
+    : gatewayCatalog;
+  const modalPayableAmount = gatewayModalInvoice
+    ? Math.max(
+        0,
+        Number(
+          gatewayModalInvoice.due_amount ??
+            Math.max(
+              0,
+              Number(gatewayModalInvoice.total_amount || 0) -
+                Number(gatewayModalInvoice.waiver_discount ?? gatewayModalInvoice.discount_amount ?? 0) -
+                Number(gatewayModalInvoice.paid_amount || 0)
+            )
+        ) || 0
+      )
+    : 0;
+  const hasMerchantConfigured = Boolean(
+    currentGwConfig?.merchant_id && String(currentGwConfig.merchant_id).trim()
+  );
   return (
     <>
       {/* Multi-Gateway Online Payment Modal */}
@@ -94,18 +149,7 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
                 <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700 text-sm font-bold">
                   <span className="text-slate-700 dark:text-slate-300">পরিশোধযোগ্য মোট:</span>
                   <span className="font-mono font-black text-xl text-emerald-600 dark:text-emerald-400">
-                    ৳{Math.max(
-                      0,
-                      Number(
-                        gatewayModalInvoice.due_amount ??
-                          Math.max(
-                            0,
-                            Number(gatewayModalInvoice.total_amount || 0) -
-                              Number(gatewayModalInvoice.waiver_discount || 0) -
-                              Number(gatewayModalInvoice.paid_amount || 0)
-                          )
-                      ) || 0
-                    )}
+                    ৳{modalPayableAmount}
                   </span>
                 </div>
               </div>
@@ -113,72 +157,35 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
               {/* Gateway Selector */}
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-2">পেমেন্ট মাধ্যম বেছে নিন:</label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {[
-                    {
-                      id: 'BanglaQR',
-                      label: 'বাংলা কিউআর (সর্বজনীন)',
-                      bg: 'hover:border-emerald-500',
-                      active:
-                        'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 ring-2 ring-emerald-500/20',
-                    },
-                    {
-                      id: 'bKash',
-                      label: 'বিকাশ (bKash)',
-                      bg: 'hover:border-rose-500',
-                      active: 'border-rose-600 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300',
-                    },
-                    {
-                      id: 'Nagad',
-                      label: 'নগদ (Nagad)',
-                      bg: 'hover:border-amber-500',
-                      active: 'border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300',
-                    },
-                    {
-                      id: 'Rocket',
-                      label: 'রকেট (Rocket)',
-                      bg: 'hover:border-purple-500',
-                      active: 'border-purple-600 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300',
-                    },
-                    {
-                      id: 'SSLCommerz',
-                      label: 'ভিসা / মাস্টারকার্ড',
-                      bg: 'hover:border-blue-500',
-                      active: 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300',
-                    },
-                  ].map((gw) => (
-                    <button
-                      key={gw.id}
-                      type="button"
-                      onClick={() => setSelectedGatewayProvider(gw.id)}
-                      className={`p-2.5 rounded-xl border text-center font-bold text-xs transition-all cursor-pointer ${
-                        selectedGatewayProvider === gw.id
-                          ? `${gw.active} shadow-xs`
-                          : `border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 ${gw.bg}`
-                      }`}
-                    >
-                      {gw.label}
-                    </button>
-                  ))}
-                </div>
+                {activeGateways.length === 0 ? (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-medium">
+                    এই প্রতিষ্ঠানে বর্তমানে কোনো অনলাইন পেমেন্ট গেটওয়ে সক্রিয় নেই। অনুগ্রহ করে সরাসরি প্রতিষ্ঠান অফিসে ফি জমা দিন।
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {activeGateways.map((gw) => (
+                      <button
+                        key={gw.id}
+                        type="button"
+                        onClick={() => setSelectedGatewayProvider(gw.id)}
+                        className={`p-2.5 rounded-xl border text-center font-bold text-xs transition-all cursor-pointer ${
+                          selectedGatewayProvider === gw.id
+                            ? `${gw.active} shadow-xs`
+                            : `border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 ${gw.bg}`
+                        }`}
+                      >
+                        {gw.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Bangla QR Scannable Standee when BanglaQR is selected */}
-              {selectedGatewayProvider === 'BanglaQR' ? (
+              {activeGateways.length > 0 && selectedGatewayProvider === 'BanglaQR' ? (
                 <div className="pt-1">
                   <BanglaQRCodeDisplay
-                    amount={Math.max(
-                      0,
-                      Number(
-                        gatewayModalInvoice.due_amount ??
-                          Math.max(
-                            0,
-                            Number(gatewayModalInvoice.total_amount || 0) -
-                              Number(gatewayModalInvoice.waiver_discount || 0) -
-                              Number(gatewayModalInvoice.paid_amount || 0)
-                          )
-                      ) || 0
-                    )}
+                    amount={modalPayableAmount}
                     invoiceNo={gatewayModalInvoice.invoice_no}
                     studentName={student?.name_bn || 'শিক্ষার্থী'}
                     studentRoll={student?.roll_no}
@@ -192,7 +199,7 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
                     showSimulatePayButton={false}
                   />
                 </div>
-              ) : (
+              ) : activeGateways.length > 0 ? (
                 /* Isolated Institution Merchant Badge for Direct MFS / Card */
                 <div className="p-3 bg-blue-50 dark:bg-blue-950/40 rounded-2xl border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 space-y-1">
                   <div className="flex items-center justify-between">
@@ -204,10 +211,14 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-blue-800 dark:text-blue-300 pt-1 border-t border-blue-100 dark:border-blue-900/60">
                     <span>{selectedGatewayProvider} মার্চেন্ট অ্যাকাউন্ট:</span>
-                    <span className="font-mono font-bold">{currentGwConfig?.merchant_id || '01XXXXXXXXX'}</span>
+                    <span className="font-mono font-bold">
+                      {hasMerchantConfigured
+                        ? currentGwConfig.merchant_id
+                        : 'অফিসে যোগাযোগ করুন (সেট করা হয়নি)'}
+                    </span>
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {/* Account & TrxID Verification Form (Required for ALL providers including BanglaQR) */}
               <div className="space-y-3 pt-1">
@@ -264,8 +275,8 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
                 <button
                   type="button"
                   onClick={handleConfirmGatewayPayment}
-                  disabled={isProcessingPayment}
-                  className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  disabled={isProcessingPayment || activeGateways.length === 0}
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isProcessingPayment ? <span>জমা হচ্ছে...</span> : <span>পেমেন্ট তথ্য জমা দিন</span>}
                 </button>
@@ -325,7 +336,7 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
                     selectedInvoice.payment_date ||
                     (selectedInvoice.status === 'Unpaid'
                       ? ''
-                      : new Date().toISOString().split('T')[0]),
+                      : getLocalIsoDate()),
                   qr_token:
                     selectedInvoice.qr_token ||
                     `QR-REC-${selectedInvoice.invoice_no}-VERIFIED`,
@@ -444,7 +455,6 @@ export const StudentPortalModals: React.FC<StudentPortalModalsProps> = ({
                     type="button"
                     onClick={() => {
                       likeStudentPerformance(selectedPerformanceMedia.id);
-                      showToast('মাশাআল্লাহ! শিক্ষার্থীর জন্য শুভেচ্ছা যুক্ত হয়েছে', 'success');
                     }}
                     className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-xs"
                   >

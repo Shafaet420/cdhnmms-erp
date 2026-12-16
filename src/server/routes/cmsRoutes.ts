@@ -28,6 +28,7 @@ import { ADMIN_INSTITUTION_ROLES, resolveAuthorizedTenantId, isSafeMediaUrl } fr
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
+import { isNoticeVisibleForLearner } from './settingsBundleRoutes.ts';
 
 const CMS_DANGEROUS_KEYS = new Set([
   '__proto__',
@@ -48,15 +49,35 @@ function stripCmsDangerousKeys(raw: any): Record<string, any> {
   return clean;
 }
 
-function isSameTenantMemberRequest(req: any, tenantId?: string | number): boolean {
+function resolveNoticeViewerScope(
+  req: any,
+  tenantId?: string | number
+): 'staff' | 'learner' | 'public' {
   const sessionToken = String(req?.headers?.['x-session-token'] || extractSessionCookie(req) || '');
   const verifiedSession = verifyServerSessionToken(sessionToken);
-  if (!verifiedSession) return false;
-  if (verifiedSession.is_super_admin) return true;
-  return (
+  if (!verifiedSession) return 'public';
+  const sameTenant =
+    verifiedSession.is_super_admin ||
     resolveInstitutionStringId(verifiedSession.institution_id) ===
-    resolveInstitutionStringId(tenantId || 'inst-001')
+      resolveInstitutionStringId(tenantId || 'inst-001');
+  if (!sameTenant) return 'public';
+  const roles: string[] =
+    Array.isArray(verifiedSession.roles) && verifiedSession.roles.length > 0
+      ? verifiedSession.roles.map((r: any) => String(r))
+      : verifiedSession.role
+      ? [String(verifiedSession.role)]
+      : [];
+  const hasNonLearnerStaffRole = Boolean(
+    verifiedSession.is_super_admin ||
+      roles.some((r) => r !== 'student' && r !== 'guardian')
   );
+  if (hasNonLearnerStaffRole) return 'staff';
+  if (roles.some((r) => r === 'student' || r === 'guardian')) return 'learner';
+  return 'public';
+}
+
+function isSameTenantMemberRequest(req: any, tenantId?: string | number): boolean {
+  return resolveNoticeViewerScope(req, tenantId) !== 'public';
 }
 
 export function registerCmsRoutes(app: Express) {
@@ -65,8 +86,15 @@ export function registerCmsRoutes(app: Express) {
     try {
       const tenantId = extractTenantId(req);
       const notices = await getNotices(tenantId);
-      if (isSameTenantMemberRequest(req, tenantId)) {
+      const viewerScope = resolveNoticeViewerScope(req, tenantId);
+      if (viewerScope === 'staff') {
         return res.json({ success: true, data: notices });
+      }
+      if (viewerScope === 'learner') {
+        return res.json({
+          success: true,
+          data: (notices || []).filter(isNoticeVisibleForLearner),
+        });
       }
 
       const publicNotices = (notices || []).filter((n: any) => {

@@ -9,8 +9,10 @@ import {
   STAFF_MANAGEMENT_ROLES,
   type AuthRequest,
 } from '../../middleware/auth.ts';
+import { rateLimiter } from '../../middleware/security.ts';
 import { updateInstitutionDb } from '../../db/institutions.ts';
 import { getExams } from '../../db/exams.ts';
+import { getStudents } from '../../db/students.ts';
 import { getTeachers, getStaff } from '../../db/teachers.ts';
 import {
   getTenantSettingsBundle,
@@ -21,6 +23,7 @@ import {
   ADMIN_INSTITUTION_ROLES,
   resolveAuthorizedTenantId,
   resolveCallerStudentIds,
+  resolveEffectiveLearnerRole,
   isSafeMediaUrl,
 } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
@@ -32,6 +35,21 @@ import {
 } from '../examValidators.ts';
 import { collectCallerSelfEmployeeIds } from '../attendanceValidators.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { ALLOWED_DOCUMENT_TYPES, buildServerSignedDocumentQr } from './documentEngineRoutes.ts';
+import { resolveServerTenantHmacSalt } from '../secretCipher.ts';
+
+function getDhakaLocalIsoDate(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().split('T')[0];
+  }
+}
 
 const DANGEROUS_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const COLLECTION_MEDIA_KEY_RE = /(url|photo|avatar|logo|seal|signature|image|file|attachment|thumbnail|video|link)$/i;
@@ -191,7 +209,8 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         req.user?.is_super_admin ||
           hasAnyCallerRole(req.user, ADMIN_INSTITUTION_ROLES) ||
           hasAnyCallerRole(req.user, STAFF_MANAGEMENT_ROLES) ||
-          hasAnyCallerRole(req.user, FINANCE_WRITE_ROLES)
+          hasAnyCallerRole(req.user, FINANCE_WRITE_ROLES) ||
+          hasAnyCallerRole(req.user, EXAM_CONTROLLER_ROLES)
       );
 
       if (req.body?.feeStructures !== undefined) {
@@ -347,10 +366,10 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         sanitizedPayrollRecords = pinTenantCollectionArray(validatedPayroll, tenantId, 500);
       }
 
-      if (req.body?.issuedDocuments !== undefined && !canWriteAdmin) {
-        return res.status(403).json({
+      if (req.body?.issuedDocuments !== undefined) {
+        return res.status(400).json({
           success: false,
-          error: 'অননুমোদিত: ইস্যুকৃত সনদের সম্পূর্ণ তালিকা প্রতিস্থাপন কেবল প্রতিষ্ঠান অ্যাডমিনের জন্য সংরক্ষিত। নতুন সনদ ইস্যু করতে ডকুমেন্ট রিকোয়েস্ট রুট ব্যবহার করুন।',
+          error: 'ইস্যুকৃত ডকুমেন্ট সরাসরি /api/settings/collections দিয়ে পরিবর্তন করা যাবে না। অনুগ্রহ করে /api/documents/issue বা /api/documents/:id/revoke ব্যবহার করুন।',
         });
       }
 
@@ -371,10 +390,6 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
           typeof req.body.whatsappBotConfig === 'object' &&
           !Array.isArray(req.body.whatsappBotConfig)
             ? sanitizePayloadValue(req.body.whatsappBotConfig)
-            : undefined,
-        issuedDocuments:
-          canWriteAdmin && Array.isArray(req.body?.issuedDocuments)
-            ? pinTenantCollectionArray(req.body.issuedDocuments, tenantId, 2000)
             : undefined,
         feeStructures:
           canWriteFinance && Array.isArray(req.body?.feeStructures)
@@ -441,7 +456,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
     }
   });
 
-  app.post('/api/settings/document-request', verifyTenantGuard, async (req: AuthRequest, res) => {
+  app.post('/api/settings/document-request', rateLimiter(60000, 30, 'doc_request'), verifyTenantGuard, async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const callerRole = String(req.user?.role || '');
@@ -465,6 +480,12 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         return res.status(400).json({
           success: false,
           error: 'Missing required document request fields (recipient_id, recipient_name, document_type)',
+        });
+      }
+      if (isDocumentIssuer && !ALLOWED_DOCUMENT_TYPES.has(documentType)) {
+        return res.status(400).json({
+          success: false,
+          error: 'অননুমোদিত বা অবৈধ ডকুমেন্টের ধরন।',
         });
       }
 
@@ -541,7 +562,13 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
           salary_amount: cleanSalary > 0 ? `${cleanSalary}/-` : 'নির্ধারিত নয়',
           mobile: String(matchedTeacher?.mobile || tMeta.mobile || '').trim().slice(0, 30),
           blood_group: String(matchedTeacher?.blood_group || tMeta.blood_group || '').trim().slice(0, 16),
-          photo_url: String(matchedTeacher?.photo_url || tMeta.photo_url || '').trim().slice(0, 500),
+          photo_url: (() => {
+            const rawPhoto = String(matchedTeacher?.photo_url || tMeta.photo_url || '').trim();
+            if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(rawPhoto)) {
+              return rawPhoto.length <= 200_000 ? rawPhoto : '';
+            }
+            return rawPhoto.slice(0, 500);
+          })(),
           request_reason: String(rawMeta.request_reason || rawMeta.reason || 'দাপ্তরিক প্রয়োজন').trim().slice(0, 500),
           requested_by: 'teacher',
         };
@@ -558,34 +585,67 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
             error: 'অননুমোদিত সনদের ধরন। কেবল প্রশংসাপত্র, টিসি, চারিত্রিক সনদ বা মার্কশিটের আবেদন করা যাবে।',
           });
         }
-        callerAllowedIds = await resolveCallerStudentIds(tenantId, callerUid);
+        callerAllowedIds = await resolveCallerStudentIds(
+          tenantId,
+          callerUid,
+          resolveEffectiveLearnerRole(req.user)
+        );
         if (!callerAllowedIds.has(recipientId)) {
           return res.status(403).json({
             success: false,
             error: 'Forbidden: You can only request certificates for your own student profile',
           });
         }
+        const [tenantStudents, tenantBundle] = await Promise.all([
+          getStudents(tenantId),
+          getTenantSettingsBundle(tenantId),
+        ]);
+        const matchedStudent = (tenantStudents || []).find((s: any) => {
+          const meta = s?.metaPayload || {};
+          return [s.id, s.student_id, s.studentId, meta.id, meta.student_id]
+            .filter(Boolean)
+            .map(String)
+            .some((idVal) => idVal === recipientId && callerAllowedIds.has(idVal));
+        });
+        const sMeta = matchedStudent?.metaPayload || {};
+        const resolvedStudentName = String(
+          matchedStudent?.name_bn || matchedStudent?.nameBn || sMeta.name_bn || recipientName
+        )
+          .trim()
+          .slice(0, 140);
+        const studentClassId = String(matchedStudent?.class_id || matchedStudent?.classId || sMeta.class_id || '');
+        const matchedClass = (tenantBundle?.classes || []).find((c: any) => String(c?.id || '') === studentClassId);
+        const resolvedClassName = String(
+          matchedClass?.name_bn || matchedClass?.name || authoritativeClassOrDesignation || 'প্রযোজ্য শ্রেণি'
+        )
+          .trim()
+          .slice(0, 120);
+
+        recipientName = resolvedStudentName;
+        authoritativeClassOrDesignation = resolvedClassName;
         safeMetaPayload = {
+          student_name: resolvedStudentName,
+          student_id: String(matchedStudent?.student_id || matchedStudent?.studentId || recipientId).slice(0, 64),
+          roll_no: String(matchedStudent?.roll_no || matchedStudent?.rollNo || sMeta.roll_no || '').slice(0, 24),
+          class_name: resolvedClassName,
           reason: String(rawMeta.reason || '').trim().slice(0, 500),
           requested_by: callerRole,
         };
       }
 
-      const newDoc = {
-        id: String(docBody.id || `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`),
-        institution_id: tenantId,
-        document_type: documentType,
-        recipient_id: recipientId,
-        recipient_name: recipientName,
-        class_or_designation: authoritativeClassOrDesignation,
-        issue_date: String(docBody.issue_date || new Date().toISOString().split('T')[0]).slice(0, 32),
-        serial_no: String(docBody.serial_no || `REQ${Date.now().toString().substring(5)}`).slice(0, 64),
-        qr_token: String(docBody.qr_token || `VERIFY-${recipientId}-${Date.now().toString(36).toUpperCase()}`).slice(0, 128),
-        status: isDocumentIssuer ? String(docBody.status || 'Valid') : 'Pending',
-        digital_signature_present: isDocumentIssuer ? Boolean(docBody.digital_signature_present ?? true) : false,
-        meta_payload: sanitizePayloadValue(safeMetaPayload),
-      };
+      const sanitizedMeta = sanitizePayloadValue(safeMetaPayload);
+      if (Buffer.byteLength(JSON.stringify(sanitizedMeta || {}), 'utf8') > 32 * 1024) {
+        return res.status(400).json({
+          success: false,
+          error: 'ডকুমেন্ট আবেদনের মেটাডেটা নির্ধারিত সাইজ সীমা (32KB) অতিক্রম করেছে।',
+        });
+      }
 
+      const requestedIssuerStatus = String(docBody.status || 'Valid').trim();
+      const finalIssuerStatus = requestedIssuerStatus === 'Pending' ? 'Pending' : 'Valid';
+
+      const proposedId = typeof docBody.id === 'string' ? docBody.id.trim().slice(0, 80) : '';
+      let finalDoc: any = null;
       let duplicatePending = false;
       const { updated } = await mutateTenantSettingsAtomic(tenantId, (bundle) => {
         const existingDocs = Array.isArray(bundle.issuedDocuments) ? bundle.issuedDocuments : [];
@@ -601,9 +661,56 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
             return { next: {} };
           }
         }
+        const existingById = proposedId ? existingDocs.find((d: any) => String(d?.id || '') === proposedId) : null;
+        const safeId =
+          proposedId && (!existingById || (isDocumentIssuer && String(existingById.status || '') === 'Pending'))
+            ? proposedId
+            : `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+
+        const resolvedIssueDate = String(docBody.issue_date || getDhakaLocalIsoDate()).slice(0, 32);
+        const resolvedSerialNo = String(docBody.serial_no || `REQ${Date.now().toString().substring(5)}`).slice(0, 64);
+        const resolvedStatus = isDocumentIssuer ? finalIssuerStatus : 'Pending';
+        const hmacSalt = resolveServerTenantHmacSalt(tenantId, bundle.securitySettings?.hmac_secret_salt);
+        const resolvedQrToken =
+          isDocumentIssuer && resolvedStatus === 'Valid'
+            ? buildServerSignedDocumentQr(
+                {
+                  document_type: documentType,
+                  recipient_id: recipientId,
+                  recipient_name: recipientName,
+                  class_or_designation: authoritativeClassOrDesignation,
+                  serial_no: resolvedSerialNo,
+                  issue_date: resolvedIssueDate,
+                  meta_payload: sanitizedMeta,
+                },
+                tenantId,
+                hmacSalt
+              )
+            : String(docBody.qr_token || `VERIFY-${recipientId}-${Date.now().toString(36).toUpperCase()}`).slice(0, 256);
+
+        finalDoc = {
+          id: safeId,
+          institution_id: tenantId,
+          document_type: documentType,
+          recipient_id: recipientId,
+          recipient_name: recipientName,
+          class_or_designation: authoritativeClassOrDesignation,
+          issue_date: resolvedIssueDate,
+          serial_no: resolvedSerialNo,
+          qr_token: resolvedQrToken,
+          status: resolvedStatus,
+          digital_signature_present: isDocumentIssuer ? Boolean(docBody.digital_signature_present ?? true) : false,
+          meta_payload: {
+            ...(sanitizedMeta || {}),
+            ...(resolvedStatus === 'Valid' && resolvedQrToken.startsWith('CDH-SIG:v1:')
+              ? { signed_token: resolvedQrToken }
+              : {}),
+          },
+        };
+
         return {
           next: {
-            issuedDocuments: [newDoc, ...existingDocs.filter((d: any) => d.id !== newDoc.id)],
+            issuedDocuments: [finalDoc, ...existingDocs.filter((d: any) => String(d?.id || '') !== safeId)].slice(0, 2000),
           },
         };
       });
@@ -615,6 +722,16 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         });
       }
 
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'CREATE',
+        module: 'DocumentRequest',
+        target_id: String(finalDoc?.serial_no || recipientId),
+        details: `ডকুমেন্ট আবেদন জমা: ${documentType} — ${recipientName} (${finalDoc?.status || 'Pending'})`,
+        severity: 'low',
+        compliance_tag: 'DOCUMENT_REQUEST_CREATED',
+      });
+
       const responseDocuments = isDocumentIssuer
         ? updated.issuedDocuments
         : (updated.issuedDocuments || []).filter((d: any) =>
@@ -624,7 +741,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
       res.json({
         success: true,
         data: {
-          document: newDoc,
+          document: finalDoc,
           issuedDocuments: responseDocuments,
           updated_at: updated.updated_at,
         },
@@ -634,7 +751,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
     }
   });
 
-  app.post('/api/settings/upload-asset', verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
+  app.post('/api/settings/upload-asset', rateLimiter(60000, 20, 'upload_asset'), verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
       const assetType = String(req.body?.assetType || '').trim();
@@ -704,6 +821,16 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
 
       const updatedInst = await updateInstitutionDb(tenantId, {
         [targetField]: dataUrl,
+      });
+
+      await appendServerAuditLog(req, {
+        institution_id: tenantId,
+        action_type: 'UPDATE',
+        module: 'DocumentBranding',
+        target_id: `${tenantId}:${targetField}`,
+        details: `অফিশিয়াল ডকুমেন্ট অ্যাসেট (${assetType}) হালনাগাদ করা হয়েছে (${Math.round(estimatedBytes / 1024)} KB)`,
+        severity: 'medium',
+        compliance_tag: 'BRANDING_ASSET_UPDATED',
       });
 
       res.json({

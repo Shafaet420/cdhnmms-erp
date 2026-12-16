@@ -4,6 +4,7 @@ import { useAcademic } from '../../../context/AcademicContext';
 import { useFinance } from '../../../context/FinanceContext';
 import { AuditLog } from '../../../types';
 import { verifyAuditLogChain } from '../../../utils/securityCrypto';
+import { getLocalIsoDate, hasDeleteAuthority } from '../../../utils/deletePermissions';
 import {
   AuditDateFilter,
   AuditReportTab,
@@ -20,6 +21,7 @@ export const useAuditAndReportsState = () => {
     activeInstitutionId,
     addAuditLog,
     showToast,
+    currentUserDetails,
     currentUserRole,
     currentUserRoles = [],
     recycleBin = [],
@@ -28,6 +30,7 @@ export const useAuditAndReportsState = () => {
     emptyRecycleBin,
     databaseSnapshots = [],
     createDatabaseSnapshot,
+    downloadEncryptedBackup,
     restoreFromSnapshotPackage,
   } = useERP();
   const { students = [], teachers = [], classes = [] } = useAcademic();
@@ -49,6 +52,12 @@ export const useAuditAndReportsState = () => {
 
   const isSuper = currentUserRole === 'super_admin' || currentUserRoles.includes('super_admin');
   const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+  const canManageRecovery = hasDeleteAuthority({
+    currentUserDetails,
+    currentUserRole,
+    currentUserRoles,
+    activeInstitutionId: currentInstId,
+  });
   const isMadrasa =
     !institution.category ||
     ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(
@@ -92,7 +101,7 @@ export const useAuditAndReportsState = () => {
 
   const filteredLogs = useMemo(() => {
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = getLocalIsoDate(now);
 
     return auditLogs.filter((log) => {
       const logInst = log.institution_id || 'inst-001';
@@ -136,7 +145,8 @@ export const useAuditAndReportsState = () => {
 
   const totalLogs = scopedLogs.length;
   const criticalCount = scopedLogs.filter((l) => l.severity === 'critical' || l.action_type === 'DELETE' || l.action_type === 'OVERRIDE').length;
-  const todayCount = scopedLogs.filter((l) => (l.timestamp || '').startsWith(new Date().toISOString().split('T')[0])).length;
+  const localToday = getLocalIsoDate();
+  const todayCount = scopedLogs.filter((l) => (l.timestamp || '').startsWith(localToday)).length;
 
   const moduleBreakdown = useMemo(() => {
     const map: Record<string, number> = {};
@@ -238,7 +248,9 @@ export const useAuditAndReportsState = () => {
     permanentDeleteFromRecycleBin,
     emptyRecycleBin,
     createDatabaseSnapshot,
+    downloadEncryptedBackup,
     restoreFromSnapshotPackage,
+    canManageRecovery,
     students,
     teachers,
     classes,

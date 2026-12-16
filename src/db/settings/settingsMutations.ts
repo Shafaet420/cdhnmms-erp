@@ -177,9 +177,12 @@ export async function updateTenantSecuritySettingsDb(
         ? securityPayload.hmac_secret_salt.trim()
         : '';
     const incomingSalt = isMaskedSecretPlaceholder(rawIncomingSalt) ? '' : rawIncomingSalt;
+    const isPublicDefaultIncoming = incomingSalt === defaultSalt;
     const resolvedSalt =
-      incomingSalt && (incomingSalt !== defaultSalt || !existingSalt)
+      incomingSalt && !isPublicDefaultIncoming
         ? incomingSalt
+        : existingSalt && existingSalt !== defaultSalt
+        ? existingSalt
         : existingSalt || defaultSalt;
 
     const rawTimeout = securityPayload?.inactivity_timeout_minutes;

@@ -21,6 +21,7 @@ import {
   getAuthorizedStudentsForViewer,
   isStaffOrAdminViewer,
 } from './studentGuardianHelpers';
+import { sortNoticesPinnedNewest } from './StudentNoticesTab';
 
 interface StudentPortalHeaderAndNavProps {
   student: any;
@@ -88,12 +89,9 @@ export const StudentPortalHeaderAndNav: React.FC<StudentPortalHeaderAndNavProps>
       : 'https://images.unsplash.com/photo-1543332164-6e82f355badc?w=200&auto=format&fit=crop&q=80';
   const safePhotoUrl = isSafeClientUrl(student?.photo_url, false) ? student.photo_url : fallbackAvatar;
 
-  const activeAlert = (notices || []).find(
-    (n) =>
-      (n.institution_id ? n.institution_id === activeStudentInstId : true) &&
-      n.distribute_to_student_portal !== false &&
-      (n.priority === 'emergency' || n.priority === 'important')
-  );
+  const activeAlert = sortNoticesPinnedNewest(
+    (notices || []).filter((n) => (n.institution_id ? n.institution_id === activeStudentInstId : true))
+  ).find((n) => n.priority === 'emergency' || n.priority === 'important');
 
   return (
     <>
@@ -123,25 +121,27 @@ export const StudentPortalHeaderAndNav: React.FC<StudentPortalHeaderAndNavProps>
           </div>
         </div>
 
-        {/* Role-aware Student Switcher vs Single Student Status Badge */}
-        {canSwitchStudents ? (
-          <div className="flex items-center gap-2 bg-white/10 p-3 rounded-2xl border border-white/20">
-            <span className="text-xs text-emerald-100 font-medium">
-              {isAdminViewer ? 'শিক্ষার্থী প্রিভিউ:' : 'সন্তান নির্বাচন:'}
-            </span>
-            <select
-              value={student?.id || ''}
-              onChange={(e) => setSelectedStudentId(e.target.value)}
-              className="bg-emerald-950 text-white text-xs font-bold px-3 py-1.5 rounded-xl border-0 outline-none cursor-pointer"
-            >
-              {siblingStudents.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name_bn || s.name_en || s.student_id} ({s.roll_no || 'রোল নাই'})
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : (
+        {/* Role-aware Student Switcher + Quick Status Badges */}
+        <div className="flex flex-col items-stretch sm:items-end gap-2.5">
+          {canSwitchStudents && (
+            <div className="flex items-center gap-2 bg-white/10 px-3 py-2 rounded-2xl border border-white/20">
+              <span className="text-xs text-emerald-100 font-medium shrink-0">
+                {isAdminViewer ? 'শিক্ষার্থী প্রিভিউ:' : 'সন্তান নির্বাচন:'}
+              </span>
+              <select
+                value={student?.id || ''}
+                onChange={(e) => setSelectedStudentId(e.target.value)}
+                className="bg-emerald-950 text-white text-xs font-bold px-3 py-1.5 rounded-xl border-0 outline-none cursor-pointer"
+              >
+                {siblingStudents.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name_bn || s.name_en || s.student_id} ({s.roll_no || 'রোল নাই'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2.5 bg-white/10 p-3 rounded-2xl border border-white/20 text-xs">
             <div className="px-3 py-1.5 rounded-xl bg-emerald-950/70 border border-emerald-400/30">
               <span className="text-emerald-200 block text-[10px]">উপস্থিতির হার</span>
@@ -163,7 +163,7 @@ export const StudentPortalHeaderAndNav: React.FC<StudentPortalHeaderAndNavProps>
               <span>আইডি কার্ড</span>
             </button>
           </div>
-        )}
+        </div>
       </div>
 
       {/* Horizontal Quick Navigation Bar */}

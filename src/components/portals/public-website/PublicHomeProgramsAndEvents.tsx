@@ -12,11 +12,13 @@ import heroCampusImg from '../../../assets/images/madrasah_campus_hero_179085691
 import annualEventImg from '../../../assets/images/madrasah_annual_event_1790856945662.jpg';
 import { AcademicSubTab, PublicWebsiteTab } from './types';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { resolveInstitutionPrincipal } from '../../../utils/principalSyncHelpers';
 
 interface PublicHomeProgramsAndEventsProps {
   institution: any;
   websiteConfig: any;
   isMadrasa: boolean;
+  activeTeachers?: any[];
   instDepartments: any[];
   instClasses: any[];
   newsEvents: any[];
@@ -30,6 +32,7 @@ export const PublicHomeProgramsAndEvents: React.FC<PublicHomeProgramsAndEventsPr
   institution,
   websiteConfig,
   isMadrasa,
+  activeTeachers = [],
   instDepartments,
   instClasses,
   newsEvents,
@@ -38,15 +41,22 @@ export const PublicHomeProgramsAndEvents: React.FC<PublicHomeProgramsAndEventsPr
   setAcademicSubTab,
   setSelectedEventModal,
 }) => {
+  const principal = resolveInstitutionPrincipal(
+    institution,
+    activeTeachers,
+    isMadrasa,
+    websiteConfig?.principal_message_bn
+  );
+
   return (
     <>
-      {/* Principal's Message (Connected to Settings) */}
+      {/* Principal's Message (Unified Single Source of Truth) */}
       <section className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col md:flex-row items-center gap-6">
         <div className="shrink-0 text-center">
-          {institution.principal_photo && isSafeClientUrl(institution.principal_photo, false) ? (
+          {principal.photo && isSafeClientUrl(principal.photo, false) ? (
             <img
-              src={institution.principal_photo}
-              alt={institution.principal_name || 'প্রতিষ্ঠান প্রধান'}
+              src={principal.photo}
+              alt={principal.name || 'প্রতিষ্ঠান প্রধান'}
               className="w-24 h-28 sm:w-32 sm:h-36 rounded-2xl object-cover object-top border-2 border-emerald-500 shadow-md mx-auto"
             />
           ) : (
@@ -55,19 +65,18 @@ export const PublicHomeProgramsAndEvents: React.FC<PublicHomeProgramsAndEventsPr
             </div>
           )}
           <h4 className="font-bold text-sm text-slate-900 dark:text-white mt-2">
-            {institution.principal_name || institution.principal_designation || (isMadrasa ? 'মুহতামিম / অধ্যক্ষ' : 'অধ্যক্ষ / প্রতিষ্ঠান প্রধান')}
+            {principal.name}
           </h4>
           <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-            {institution.principal_designation || (isMadrasa ? 'মুহতামিম ও শায়খুল হাদিস' : 'অধ্যক্ষ / প্রধান শিক্ষক')}
+            {principal.designation}
           </p>
         </div>
         <div className="space-y-2 flex-1">
           <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">
-            {institution.principal_designation ? `${institution.principal_designation}-এর বাণী` : isMadrasa ? 'মুহতামিম / অধ্যক্ষের বাণী' : 'অধ্যক্ষ / প্রধান শিক্ষকের বাণী'}
+            {principal.designation ? `${principal.designation}-এর বাণী` : isMadrasa ? 'মুহতামিম / অধ্যক্ষের বাণী' : 'অধ্যক্ষ / প্রধান শিক্ষকের বাণী'}
           </span>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed text-justify">
-            {websiteConfig.principal_message_bn ||
-              institution.principal_speech ||
+            {principal.speech ||
               (isMadrasa
                 ? `নাহমাদুহু ওয়া নুসাল্লি আলা রাসূলিহিল কারীম। ${institution.name_bn}-এর লক্ষ্য হচ্ছে কোমলমতি শিক্ষার্থীদের হৃদয়ে পবিত্র কুরআনের নূর প্রজ্জ্বলিত করা এবং একই সাথে আধুনিক বাংলা, ইংরেজি ও গণিতে তাদের দক্ষ নাগরিক হিসেবে গড়ে তোলা।`
                 : `${institution.name_bn}-এর লক্ষ্য হচ্ছে শিক্ষার্থীদের যুগোপযোগী জ্ঞান, নৈতিক মূল্যবোধ ও আধুনিক প্রযুক্তিতে দক্ষ সুনাগরিক হিসেবে গড়ে তোলা। সম্মানিত অভিভাবক ও শুভানুধ্যায়ীদের আন্তরিক সহযোগিতায় এ প্রতিষ্ঠান এগিয়ে যাচ্ছে।`)}
@@ -172,70 +181,87 @@ export const PublicHomeProgramsAndEvents: React.FC<PublicHomeProgramsAndEventsPr
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {(newsEvents || [])
+        {(() => {
+          const publishedHomeEvents = (newsEvents || [])
             .filter(
               (item) =>
                 item.is_published !== false &&
                 (item.institution_id || 'inst-001') === (institution?.id || 'inst-001')
             )
-            .slice(0, 3)
-            .map((item) => {
-            const eventImg =
-              item.image_url && isSafeClientUrl(item.image_url, false)
-                ? item.image_url
-                : isMadrasa
-                ? annualEventImg
-                : heroCampusImg;
+            .slice(0, 3);
+          if (publishedHomeEvents.length === 0) {
             return (
-              <div
-                key={item.id}
-                onClick={() => setSelectedEventModal({ ...item, image_url: eventImg })}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md hover:border-emerald-500/50 transition-all cursor-pointer group flex flex-col"
-              >
-                <div className="relative h-44 bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <img
-                    src={eventImg}
-                    alt={item.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute top-3 left-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs rounded-xl px-2.5 py-1 text-center shadow-xs">
-                    <span className="text-sm font-black text-emerald-800 dark:text-emerald-300 font-mono block leading-none">
-                      {(item.date || '2026-08-15').split('-')[2] || '১৫'}
-                    </span>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase">
-                      {(item.date || '2026-08-15').split('-')[1] || '০৮'} মাস
-                    </span>
-                  </div>
-                  <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-700 text-white shadow-xs">
-                    {item.type === 'Event' ? 'ইভেন্ট' : item.type === 'News' ? 'সংবাদ' : 'সাফল্য'}
-                  </span>
-                </div>
-
-                <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
-                  <div>
-                    <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-emerald-600 transition-colors line-clamp-2">
-                      {item.title}
-                    </h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2 leading-relaxed">
-                      {item.summary}
-                    </p>
-                  </div>
-
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
-                    <span className="flex items-center gap-1">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                      <span className="truncate max-w-[140px]">{item.location || `${institution.name_bn} ক্যাম্পাস`}</span>
-                    </span>
-                    <span className="text-emerald-700 dark:text-emerald-400 font-bold group-hover:underline">
-                      বিস্তারিত পড়ুন →
-                    </span>
-                  </div>
-                </div>
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
+                <Calendar className="w-9 h-9 mx-auto text-slate-300 dark:text-slate-700" />
+                <p className="font-bold text-sm text-slate-600 dark:text-slate-300">
+                  বর্তমানে কোনো আসন্ন ইভেন্ট বা সংবাদ প্রকাশিত হয়নি
+                </p>
+                <p className="text-xs text-slate-400">
+                  নতুন প্রাতিষ্ঠানিক আয়োজন বা সংবাদ প্রকাশিত হলে এখানে প্রদর্শিত হবে।
+                </p>
               </div>
             );
-          })}
-        </div>
+          }
+          return (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {publishedHomeEvents.map((item) => {
+                const eventImg =
+                  item.image_url && isSafeClientUrl(item.image_url, false)
+                    ? item.image_url
+                    : isMadrasa
+                    ? annualEventImg
+                    : heroCampusImg;
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => setSelectedEventModal({ ...item, image_url: eventImg })}
+                    className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md hover:border-emerald-500/50 transition-all cursor-pointer group flex flex-col"
+                  >
+                    <div className="relative h-44 bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <img
+                        src={eventImg}
+                        alt={item.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                      <div className="absolute top-3 left-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs rounded-xl px-2.5 py-1 text-center shadow-xs">
+                        <span className="text-sm font-black text-emerald-800 dark:text-emerald-300 font-mono block leading-none">
+                          {(item.date || '2026-08-15').split('-')[2] || '১৫'}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase">
+                          {(item.date || '2026-08-15').split('-')[1] || '০৮'} মাস
+                        </span>
+                      </div>
+                      <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-700 text-white shadow-xs">
+                        {item.type === 'Event' ? 'ইভেন্ট' : item.type === 'News' ? 'সংবাদ' : 'সাফল্য'}
+                      </span>
+                    </div>
+
+                    <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-emerald-600 transition-colors line-clamp-2">
+                          {item.title}
+                        </h4>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2 leading-relaxed">
+                          {item.summary}
+                        </p>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
+                        <span className="flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                          <span className="truncate max-w-[140px]">{item.location || `${institution.name_bn} ক্যাম্পাস`}</span>
+                        </span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-bold group-hover:underline">
+                          বিস্তারিত পড়ুন →
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
       </section>
     </>
   );

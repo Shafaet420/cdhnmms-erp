@@ -1,7 +1,7 @@
 import { escapeHtmlText, isSafeClientUrl } from './urlSanitizer';
 
 function scrubPrintNode(root: HTMLElement) {
-  root.querySelectorAll('script, iframe, object, embed, base, meta').forEach((node) => node.remove());
+  root.querySelectorAll('script, iframe, object, embed, base, meta, style').forEach((node) => node.remove());
   const walk = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))];
   for (const el of walk) {
     for (const attr of Array.from(el.attributes)) {
@@ -12,7 +12,7 @@ function scrubPrintNode(root: HTMLElement) {
       }
       if ((name === 'href' || name === 'src' || name === 'xlink:href' || name === 'formaction') && attr.value) {
         const val = attr.value.trim();
-        if (/^(javascript|vbscript):/i.test(val) || /^data:text\/html/i.test(val)) {
+        if (/^(javascript|vbscript):/i.test(val) || /^data:(text\/html|image\/svg\+xml)/i.test(val)) {
           el.removeAttribute(attr.name);
         }
       }
@@ -155,7 +155,7 @@ export const printElement = (element: HTMLElement | null, title: string = 'Docum
         <title>${safeTitle}</title>
         ${styleTags}
         <style id="erp-compiled-css">
-          ${inlineCssChunks.join('\n')}
+          ${inlineCssChunks.join('\n').replace(/<\/style/gi, '<\\/style')}
         </style>
         <style id="erp-print-page-rules">
           @page {

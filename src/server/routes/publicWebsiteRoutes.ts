@@ -23,6 +23,7 @@ import {
 import { isExamPublishedRecord } from '../examValidators.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
+import { readSqlKvJson, writeSqlKvJson } from '../../db/kvSqlBridge.ts';
 
 interface PublicInquiryRecord {
   id: string;
@@ -71,8 +72,30 @@ function loadPublicRequestsSync(): {
 const publicStore = loadPublicRequestsSync();
 let writeQueue: Promise<void> = Promise.resolve();
 
+void (async () => {
+  const fromSql = await readSqlKvJson<{
+    inquiries?: PublicInquiryRecord[];
+    passwordResetRequests?: PasswordResetRequestRecord[];
+  }>('public:inquiries_db');
+  if (fromSql && typeof fromSql === 'object') {
+    if (Array.isArray(fromSql.inquiries) && fromSql.inquiries.length > publicStore.inquiries.length) {
+      publicStore.inquiries = fromSql.inquiries;
+    }
+    if (
+      Array.isArray(fromSql.passwordResetRequests) &&
+      fromSql.passwordResetRequests.length > publicStore.passwordResetRequests.length
+    ) {
+      publicStore.passwordResetRequests = fromSql.passwordResetRequests;
+    }
+  }
+})();
+
 function savePublicRequestsAsync(): Promise<void> {
   const snapshot = JSON.stringify(publicStore, null, 2);
+  const sqlCopy = {
+    inquiries: publicStore.inquiries.slice(0, 1000),
+    passwordResetRequests: publicStore.passwordResetRequests.slice(0, 1000),
+  };
   writeQueue = writeQueue.catch(() => {}).then(async () => {
     try {
       const dir = path.dirname(PUBLIC_REQUESTS_FILE_PATH);
@@ -83,6 +106,7 @@ function savePublicRequestsAsync(): Promise<void> {
     } catch (err) {
       console.error('Error writing public_inquiries_db.json:', err);
     }
+    await writeSqlKvJson('public:inquiries_db', sqlCopy);
   });
   return writeQueue;
 }

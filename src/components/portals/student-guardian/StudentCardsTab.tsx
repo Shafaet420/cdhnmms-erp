@@ -134,6 +134,16 @@ export const StudentAdmitCardTab: React.FC<StudentAdmitCardTabProps> = ({
     (a: any) => a.student_id === student.id || a.student_id === student.student_id
   );
 
+  const statusLower = String(student?.status || 'active').toLowerCase();
+  const isStudentActive = statusLower === 'active' || !student?.status;
+  const hasDueBalance = totalDueAmount > 0;
+  const inactiveStatusLabel =
+    statusLower === 'transferred'
+      ? 'ছাড়পত্রপ্রাপ্ত (Transferred)'
+      : statusLower === 'graduated'
+      ? 'উত্তীর্ণ / প্রাক্তন (Graduated)'
+      : 'নিষ্ক্রিয় / স্থগিত (Inactive)';
+
   return (
     <div className="space-y-6 animate-in slide-in-from-bottom-2">
       {!isAdmitCardPermitted ? (
@@ -151,25 +161,39 @@ export const StudentAdmitCardTab: React.FC<StudentAdmitCardTabProps> = ({
                 পরীক্ষার প্রবেশপত্র (Admit Card) লক করা রয়েছে
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                প্রতিষ্ঠানের পরীক্ষা ও ডকুমেন্টস নীতিমালা অনুযায়ী, বকেয়া ফি সম্পূর্ণ পরিশোধের পরেই প্রবেশপত্র স্বয়ংক্রিয়ভাবে ডাউনলোড ও প্রিন্ট করার অনুমতি দেওয়া হয়।
+                {!isStudentActive && !hasDueBalance
+                  ? `এই শিক্ষার্থীর বর্তমান প্রাতিষ্ঠানিক স্ট্যাটাস "${inactiveStatusLabel}" হওয়ায় প্রবেশপত্র ডাউনলোড সুবিধা স্থগিত রয়েছে। প্রয়োজনে প্রতিষ্ঠান অফিসের সাথে যোগাযোগ করুন।`
+                  : !isStudentActive && hasDueBalance
+                  ? `শিক্ষার্থীর স্ট্যাটাস বর্তমানে "${inactiveStatusLabel}" এবং বকেয়া ফি (৳${totalDueAmount}) অপরিশোধিত থাকায় প্রবেশপত্র লক রয়েছে।`
+                  : 'প্রতিষ্ঠানের পরীক্ষা ও ডকুমেন্টস নীতিমালা অনুযায়ী, বকেয়া ফি সম্পূর্ণ পরিশোধের পরেই প্রবেশপত্র স্বয়ংক্রিয়ভাবে ডাউনলোড ও প্রিন্ট করার অনুমতি দেওয়া হয়।'}
               </p>
             </div>
           </div>
 
-          <div className="p-4 bg-rose-50/70 dark:bg-rose-950/30 rounded-2xl border border-rose-200/70 dark:border-rose-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <p className="text-xs text-rose-700 dark:text-rose-400 font-semibold">মোট বকেয়া টাকার পরিমাণ</p>
-              <p className="text-2xl font-black text-rose-700 dark:text-rose-300 font-mono">৳{totalDueAmount} টাকা</p>
-              <p className="text-[11px] text-slate-500 mt-0.5">বকেয়া পরিশোধের সাথে সাথে প্রবেশপত্র প্রিন্ট সুবিধা আনলক হয়ে যাবে।</p>
+          {hasDueBalance ? (
+            <div className="p-4 bg-rose-50/70 dark:bg-rose-950/30 rounded-2xl border border-rose-200/70 dark:border-rose-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <p className="text-xs text-rose-700 dark:text-rose-400 font-semibold">মোট বকেয়া টাকার পরিমাণ</p>
+                <p className="text-2xl font-black text-rose-700 dark:text-rose-300 font-mono">৳{totalDueAmount} টাকা</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {isStudentActive
+                    ? 'বকেয়া পরিশোধের সাথে সাথে প্রবেশপত্র প্রিন্ট সুবিধা আনলক হয়ে যাবে।'
+                    : 'বকেয়া পরিশোধ ও স্ট্যাটাস সক্রিয়করণের জন্য অফিসে যোগাযোগ করুন।'}
+                </p>
+              </div>
+              <button
+                onClick={onGoToFees}
+                className="px-5 py-3 rounded-xl font-bold text-sm bg-rose-600 hover:bg-rose-700 text-white shadow-md flex items-center justify-center gap-2 shrink-0 transition-colors cursor-pointer"
+              >
+                <CircleDollarSign size={18} />
+                বকেয়া ফি পরিশোধ করুন (Pay Dues)
+              </button>
             </div>
-            <button
-              onClick={onGoToFees}
-              className="px-5 py-3 rounded-xl font-bold text-sm bg-rose-600 hover:bg-rose-700 text-white shadow-md flex items-center justify-center gap-2 shrink-0 transition-colors"
-            >
-              <CircleDollarSign size={18} />
-              বকেয়া ফি পরিশোধ করুন (Pay Dues)
-            </button>
-          </div>
+          ) : (
+            <div className="p-4 bg-amber-50/80 dark:bg-amber-950/30 rounded-2xl border border-amber-200 dark:border-amber-800/50 text-xs text-amber-900 dark:text-amber-200 font-medium">
+              বর্তমান স্ট্যাটাস: <strong>{inactiveStatusLabel}</strong> • কোনো বকেয়া ফি নেই। সক্রিয় শিক্ষার্থী হিসেবে পুনঃঅন্তর্ভুক্তি বা পরীক্ষার অনুমতির জন্য প্রতিষ্ঠান কার্যালয়ে যোগাযোগ করুন।
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-6">

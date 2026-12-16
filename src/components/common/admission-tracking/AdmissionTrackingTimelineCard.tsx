@@ -187,7 +187,9 @@ export const AdmissionTrackingTimelineCard: React.FC<AdmissionTrackingTimelineCa
                 {(matchedStudent?.student_id || activeApplication.admitted_student_id) && (
                   <p className="pt-1 font-mono tabular-nums font-bold text-emerald-900 dark:text-emerald-100">
                     শিক্ষার্থী আইডি: {matchedStudent?.student_id || activeApplication.admitted_student_id}
-                    {matchedStudent?.roll_no ? ` · রোল নং: ${matchedStudent.roll_no}` : ''}
+                    {(matchedStudent?.roll_no || activeApplication.admitted_roll_no)
+                      ? ` · রোল নং: ${matchedStudent?.roll_no || activeApplication.admitted_roll_no}`
+                      : ''}
                   </p>
                 )}
               </div>
@@ -292,13 +294,29 @@ export const AdmissionTrackingTimelineCard: React.FC<AdmissionTrackingTimelineCa
             <div className="space-y-2 text-xs mt-3">
               <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800/50">
                 <span className="text-slate-500">আবেদন ফি</span>
-                <span className="font-bold text-slate-800 dark:text-slate-200">৳{activeApplication.application_fee || 300}</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+                  {Number(activeApplication.application_fee || 0) > 0
+                    ? `৳${activeApplication.application_fee}`
+                    : 'প্রযোজ্য নয়'}
+                </span>
               </div>
+              {Number(activeApplication.official_admission_fee || 0) > 0 && (
+                <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800/50">
+                  <span className="text-slate-500">ভর্তি ফি</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+                    ৳{activeApplication.official_admission_fee}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800/50">
                 <span className="text-slate-500">ফি স্ট্যাটাস</span>
                 {activeApplication.payment_status === 'Paid' ? (
                   <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                     পরিশোধিত (Paid)
+                  </span>
+                ) : activeApplication.payment_status === 'Partial' ? (
+                  <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                    আংশিক পরিশোধিত (Partial)
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">

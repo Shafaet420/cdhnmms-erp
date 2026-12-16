@@ -7,6 +7,7 @@ import {
   IssuedDocument,
 } from '../../../types';
 import { getInstitutionPrefix } from '../normalizers';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 
 const MAX_LOCAL_STORAGE_ADMISSIONS_CHARS = 2_800_000;
 
@@ -91,14 +92,12 @@ export function buildApprovedStudentAndGuardian({
       father_name_en: app.father_name_en || app.father_name,
       mother_name_bn: app.mother_name,
       mother_name_en: app.mother_name_en || app.mother_name,
-      mother_nid: app.mother_nid,
-      mother_occupation: app.mother_occupation,
-      occupation: app.father_occupation || 'অভিভাবক',
-      annual_income: '৩,০০,০০০',
+      mother_nid: app.mother_nid || '',
+      mother_occupation: app.mother_occupation || '',
+      occupation: app.father_occupation || '',
+      annual_income: '',
       mobile: app.guardian_mobile,
-      nid:
-        app.father_nid ||
-        '1985' + Math.floor(1000000000 + Math.random() * 9000000000),
+      nid: app.father_nid || '',
       relationship: 'Father',
       address: app.present_address,
       emergency_contact: app.guardian_mobile,
@@ -132,9 +131,7 @@ export function buildApprovedStudentAndGuardian({
     roll_no: nextRoll,
     name_bn: app.applicant_name_bn,
     name_en: app.applicant_name_en,
-    photo_url:
-      app.photo_url ||
-      'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=200&auto=format&fit=crop&q=80',
+    photo_url: app.photo_url || '',
     gender: app.gender,
     dob: app.dob,
     blood_group: app.blood_group,
@@ -147,11 +144,11 @@ export function buildApprovedStudentAndGuardian({
     guardian_mobile: app.guardian_mobile,
     present_address: app.present_address,
     permanent_address: app.permanent_address || app.present_address,
-    admission_date: new Date().toISOString().split('T')[0],
+    admission_date: getLocalIsoDate(),
     status: 'active',
     session_id: activeSession,
     class_id: app.class_id,
-    section_id: app.section || classObj?.sections[0] || 'ক',
+    section_id: app.section || classObj?.sections?.[0] || 'ক',
     shift: 'Morning',
     guardian_id: newGuardianId,
     qr_token,
@@ -196,7 +193,7 @@ export function buildAdmissionIdCard({
     recipient_id: finalStd.student_id,
     recipient_name: finalStd.name_bn,
     class_or_designation: `${classObj?.name_bn || 'শ্রেণি'} (রোল: ${finalStd.roll_no})`,
-    issue_date: new Date().toISOString().split('T')[0],
+    issue_date: getLocalIsoDate(),
     qr_token: `QR-VERIFY-IDC-${finalStd.student_id}`,
     status: 'Valid',
     meta_payload: {

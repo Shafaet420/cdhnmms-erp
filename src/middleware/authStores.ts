@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from '../utils/securityCrypto.ts';
+import { readSqlKvJson, writeSqlKvJson } from '../db/kvSqlBridge.ts';
 
 const CUSTOM_PASSWORDS_FILE_PATH = path.resolve(process.cwd(), 'data', 'custom_user_passwords.json');
 const CUSTOM_USERS_REGISTRY_FILE_PATH = path.resolve(process.cwd(), 'data', 'custom_users_registry.json');
@@ -65,7 +66,10 @@ export async function savePersistedCustomPasswordsAsync(map: Map<string, string>
   for (const [k, v] of map.entries()) {
     obj[k] = v;
   }
-  await atomicWriteJsonFile(CUSTOM_PASSWORDS_FILE_PATH, obj);
+  await Promise.all([
+    atomicWriteJsonFile(CUSTOM_PASSWORDS_FILE_PATH, obj),
+    writeSqlKvJson('auth:custom_user_passwords', obj),
+  ]);
 }
 
 export function loadPersistedCustomUsersRegistrySync(): Map<string, RegisteredCustomUserRecord> {
@@ -98,7 +102,10 @@ export async function savePersistedCustomUsersRegistryAsync(
   for (const [k, v] of map.entries()) {
     obj[k] = v;
   }
-  await atomicWriteJsonFile(CUSTOM_USERS_REGISTRY_FILE_PATH, obj);
+  await Promise.all([
+    atomicWriteJsonFile(CUSTOM_USERS_REGISTRY_FILE_PATH, obj),
+    writeSqlKvJson('auth:custom_users_registry', obj),
+  ]);
 }
 
 export function loadPersistedRevokedSessionsSync(): Map<string, number> {
@@ -130,7 +137,10 @@ export async function savePersistedRevokedSessionsAsync(map: Map<string, number>
       obj[sid] = exp;
     }
   }
-  await atomicWriteJsonFile(REVOKED_SESSIONS_FILE_PATH, obj);
+  await Promise.all([
+    atomicWriteJsonFile(REVOKED_SESSIONS_FILE_PATH, obj),
+    writeSqlKvJson('auth:revoked_sessions', obj),
+  ]);
 }
 
 const REVOKED_BEFORE_RETENTION_MS = 31 * 24 * 60 * 60 * 1000; // 31 days (> 30-day max portal session TTL)
@@ -164,7 +174,10 @@ export async function savePersistedRevokedBeforeAsync(map: Map<string, number>):
       obj[key] = ts;
     }
   }
-  await atomicWriteJsonFile(REVOKED_BEFORE_FILE_PATH, obj);
+  await Promise.all([
+    atomicWriteJsonFile(REVOKED_BEFORE_FILE_PATH, obj),
+    writeSqlKvJson('auth:revoked_before', obj),
+  ]);
 }
 
 export function loadPersistedDeletedAccountsSync(): Set<string> {
@@ -187,7 +200,73 @@ export function loadPersistedDeletedAccountsSync(): Set<string> {
 }
 
 export async function savePersistedDeletedAccountsAsync(set: Set<string>): Promise<void> {
-  await atomicWriteJsonFile(DELETED_ACCOUNTS_FILE_PATH, Array.from(set.values()));
+  const arr = Array.from(set.values());
+  await Promise.all([
+    atomicWriteJsonFile(DELETED_ACCOUNTS_FILE_PATH, arr),
+    writeSqlKvJson('auth:deleted_accounts', arr),
+  ]);
+}
+
+/**
+ * Hydrates in-memory auth stores from PostgreSQL app_kv_store on startup when SQL is configured,
+ * ensuring password changes, custom users, and session revocations survive stateless container restarts.
+ */
+export async function hydrateAuthStoresFromSql(targets: {
+  customPasswords: Map<string, string>;
+  customUsersRegistry: Map<string, RegisteredCustomUserRecord>;
+  revokedSessions: Map<string, number>;
+  revokedBefore: Map<string, number>;
+  deletedAccounts: Set<string>;
+}): Promise<void> {
+  try {
+    const [passwords, users, revoked, revokedBefore, deleted] = await Promise.all([
+      readSqlKvJson<Record<string, string>>('auth:custom_user_passwords'),
+      readSqlKvJson<Record<string, RegisteredCustomUserRecord>>('auth:custom_users_registry'),
+      readSqlKvJson<Record<string, number>>('auth:revoked_sessions'),
+      readSqlKvJson<Record<string, number>>('auth:revoked_before'),
+      readSqlKvJson<string[]>('auth:deleted_accounts'),
+    ]);
+
+    if (passwords && typeof passwords === 'object') {
+      for (const [k, v] of Object.entries(passwords)) {
+        if (typeof v === 'string' && v.trim() && !targets.customPasswords.has(k)) {
+          targets.customPasswords.set(k, v.trim());
+        }
+      }
+    }
+    if (users && typeof users === 'object') {
+      for (const [k, v] of Object.entries(users)) {
+        if (v && typeof v === 'object' && (v as any).role && !targets.customUsersRegistry.has(k)) {
+          targets.customUsersRegistry.set(k, v);
+        }
+      }
+    }
+    const now = Date.now();
+    if (revoked && typeof revoked === 'object') {
+      for (const [sid, exp] of Object.entries(revoked)) {
+        if (typeof exp === 'number' && exp > now) {
+          targets.revokedSessions.set(sid, exp);
+        }
+      }
+    }
+    const cutoff = now - REVOKED_BEFORE_RETENTION_MS;
+    if (revokedBefore && typeof revokedBefore === 'object') {
+      for (const [k, ts] of Object.entries(revokedBefore)) {
+        if (typeof ts === 'number' && ts > cutoff) {
+          const cur = targets.revokedBefore.get(k) || 0;
+          if (ts > cur) targets.revokedBefore.set(k, ts);
+        }
+      }
+    }
+    if (Array.isArray(deleted)) {
+      for (const item of deleted) {
+        const clean = String(item || '').trim().toLowerCase();
+        if (clean) targets.deletedAccounts.add(clean);
+      }
+    }
+  } catch {
+    // Non-fatal when SQL is not configured
+  }
 }
 
 export const SEED_DEFAULT_PASSWORD_HASH = hashPassword('123456');

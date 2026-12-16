@@ -25,30 +25,30 @@ export function useWebsiteConfigSubModule({
   showToast,
 }: UseWebsiteConfigSubModuleParams) {
   const [allWebsiteConfigs, setAllWebsiteConfigs] = useState<{ [instId: string]: WebsiteConfig }>(() => {
-    const defaultConfigs: { [instId: string]: WebsiteConfig } = {
-      'inst-001': initialWebsiteConfig,
-    };
-    for (const inst of institutions) {
-      if (inst.id !== 'inst-001') {
-        defaultConfigs[inst.id] = getInitialWebsiteConfigForInstitution(inst);
-      }
-    }
+    const persistedOnly: { [instId: string]: WebsiteConfig } = {};
     const saved = safeStorage.getItem('cdhnms_all_website_configs');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (typeof parsed === 'object' && parsed !== null) {
-          return { ...defaultConfigs, ...parsed };
+          for (const [key, val] of Object.entries(parsed)) {
+            if (val && typeof val === 'object' && (val as any).updated_at) {
+              persistedOnly[key] = val as WebsiteConfig;
+            }
+          }
         }
       } catch {}
     }
     const savedSingle = safeStorage.getItem('cdhnms_website_config');
-    if (savedSingle) {
+    if (savedSingle && !persistedOnly['inst-001']) {
       try {
-        defaultConfigs['inst-001'] = JSON.parse(savedSingle);
+        const parsedSingle = JSON.parse(savedSingle);
+        if (parsedSingle && typeof parsedSingle === 'object' && parsedSingle.updated_at) {
+          persistedOnly[parsedSingle.institution_id || 'inst-001'] = parsedSingle;
+        }
       } catch {}
     }
-    return defaultConfigs;
+    return persistedOnly;
   });
 
   const allConfigsRef = useRef(allWebsiteConfigs);
@@ -56,11 +56,18 @@ export function useWebsiteConfigSubModule({
 
   const websiteConfig: WebsiteConfig = useMemo(() => {
     const currentId = activeInstitutionId || institution.id || 'inst-001';
-    if (allWebsiteConfigs[currentId]) {
-      return allWebsiteConfigs[currentId];
-    }
     const currentInst = institutions.find((i) => i.id === currentId) || institution;
-    return getInitialWebsiteConfigForInstitution(currentInst);
+    const liveDefault = currentInst
+      ? getInitialWebsiteConfigForInstitution(currentInst)
+      : initialWebsiteConfig;
+    const saved = allWebsiteConfigs[currentId];
+    if (saved && typeof saved === 'object') {
+      return {
+        ...liveDefault,
+        ...saved,
+      };
+    }
+    return liveDefault;
   }, [allWebsiteConfigs, activeInstitutionId, institution, institutions]);
 
   useEffect(() => {

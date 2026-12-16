@@ -77,8 +77,10 @@ export interface AcademicOperationsModuleType {
       uploaded_documents?: { name: string; url: string }[];
       official_admission_fee?: number;
       admission_payment_status?: 'Paid' | 'Unpaid';
+      section_id?: string;
     }
   ) => Promise<any> | void;
+  deleteAdmission: (id: string) => Promise<boolean>;
   markAttendance: (data: any, options?: { backdate_override?: boolean; override_reason?: string }) => Promise<any> | void;
   recordAttendance: (data: any, options?: { backdate_override?: boolean; override_reason?: string }) => Promise<any> | void;
   recordAttendanceBatch: (
@@ -92,7 +94,7 @@ export interface AcademicOperationsModuleType {
     status: any,
     options?: { backdate_override?: boolean; override_reason?: string }
   ) => Promise<any> | void;
-  fetchMonthlyAttendance: (month: string) => Promise<AttendanceRecord[]>;
+  fetchMonthlyAttendance: (month: string) => Promise<AttendanceRecord[] | null>;
   addDailyDiary: (entry: Omit<DailyDiaryItem, 'id'>) => DailyDiaryItem;
   updateDailyDiary: (id: string, updated: Partial<DailyDiaryItem>) => void;
   deleteDailyDiary: (id: string) => void;

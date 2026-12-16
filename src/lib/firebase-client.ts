@@ -34,21 +34,14 @@ const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 const configuredDbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 
-type ExtendedFirestoreSettings = FirestoreSettings & {
-  useFetchStreams?: boolean;
-};
-
 function createFirestoreInstance(): Firestore {
   const isBrowser = typeof window !== 'undefined';
   try {
-    const settings: ExtendedFirestoreSettings = isBrowser
+    const settings: FirestoreSettings = isBrowser
       ? {
-          // Force standard XHR long-polling instead of chunked Fetch streaming so
-          // proxies, firewalls, antivirus scanners, and preview iframes cannot stall
-          // the initial Listen handshake past Firestore's 10s OnlineState timeout.
-          experimentalForceLongPolling: true,
-          experimentalLongPollingOptions: { timeoutSeconds: 15 },
-          useFetchStreams: false,
+          // Use Firebase v12's fast streaming transport by default and automatically
+          // fall back to long-polling only when a buffering proxy is detected.
+          experimentalAutoDetectLongPolling: true,
           ignoreUndefinedProperties: true,
         }
       : {
@@ -139,6 +132,8 @@ export function createTenantQuery(
   return query(colRef, where('institution_id', '==', tenantId), ...additionalConstraints);
 }
 
+let firestoreNetworkPaused = false;
+
 /**
  * Syncs user profile document to /users/{uid} in Firestore with their bound institution_id
  */
@@ -153,6 +148,10 @@ export async function syncUserProfileToFirestore(
 ) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
+  }
+  if (firestoreNetworkPaused) {
+    const recovered = await validateFirestoreConnection();
+    if (!recovered) return;
   }
   try {
     const userRef = doc(db, 'users', uid);
@@ -182,20 +181,55 @@ let connectionCheckPromise: Promise<boolean> | null = null;
 let networkListenersBound = false;
 let visibilityDeferredBound = false;
 
+/**
+ * Lightweight HTTP 200 pre-warm probe against Firestore's batchGet REST endpoint.
+ * Warms DNS/TLS/HTTP2 and the Firestore Enterprise backend before the WebChannel
+ * Listen stream starts its 10-second OnlineState timeout, and detects blocked/offline
+ * networks cleanly without triggering 404 or 10s SDK timeout console errors.
+ */
+async function probeFirestoreReachability(timeoutMs: number = 4500): Promise<boolean> {
+  if (typeof fetch !== 'function') return true;
+  const projectId = (firebaseConfig as { projectId?: string }).projectId;
+  const apiKey = (firebaseConfig as { apiKey?: string }).apiKey;
+  if (!projectId || !apiKey) return true;
+
+  const dbSegment = configuredDbId || '(default)';
+  const docPath = `projects/${projectId}/databases/${dbSegment}/documents/test/connection`;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbSegment)}/documents:batchGet?key=${encodeURIComponent(apiKey)}`;
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ documents: [docPath] }),
+      signal: controller?.signal,
+    });
+    // 200 (found/missing), 401/403 (rules responded) all prove backend reachability
+    return res.status < 500;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function validateFirestoreConnection(): Promise<boolean> {
   if (typeof window !== 'undefined' && !networkListenersBound) {
     networkListenersBound = true;
     window.addEventListener('offline', () => {
+      firestoreNetworkPaused = true;
       void disableNetwork(db).catch(() => {});
     });
     window.addEventListener('online', () => {
-      void enableNetwork(db)
-        .then(() => validateFirestoreConnection())
-        .catch(() => {});
+      void validateFirestoreConnection();
     });
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    firestoreNetworkPaused = true;
+    void disableNetwork(db).catch(() => {});
     return false;
   }
 
@@ -221,21 +255,58 @@ export async function validateFirestoreConnection(): Promise<boolean> {
   }
 
   connectionCheckPromise = (async () => {
+    // 1. Pre-warm DNS/TLS/HTTP2 and verify Firestore is reachable via HTTP 200 batchGet
+    const reachable = await probeFirestoreReachability(4500);
+    if (!reachable) {
+      firestoreNetworkPaused = true;
+      await disableNetwork(db).catch(() => {});
+      return false;
+    }
+
+    if (firestoreNetworkPaused) {
+      await enableNetwork(db).catch(() => {});
+      firestoreNetworkPaused = false;
+    }
+
+    // 2. Validate SDK server connectivity while guarding against stalled proxies before
+    // Firestore's internal 10s OnlineState timeout emits an unhandled console error.
+    let guardTimer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
     try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
+      await Promise.race([
+        getDocFromServer(doc(db, 'test', 'connection')).catch((err) => {
+          if (timedOut) return null;
+          throw err;
+        }),
+        new Promise<never>((_, reject) => {
+          guardTimer = setTimeout(() => {
+            timedOut = true;
+            firestoreNetworkPaused = true;
+            void disableNetwork(db).catch(() => {});
+            reject(new Error('firestore-connect-guard-timeout'));
+          }, 7500);
+        }),
+      ]);
+      firestoreNetworkPaused = false;
       return true;
     } catch (error) {
+      if (timedOut) {
+        return false;
+      }
       const code = (error as { code?: string })?.code || '';
       const message = error instanceof Error ? error.message : String(error);
       if (code === 'permission-denied') {
         // Server responded immediately (rules blocked /test/connection as expected) — backend is reachable.
+        firestoreNetworkPaused = false;
         return true;
       }
       if (message.includes('the client is offline') || code === 'unavailable') {
-        console.warn('Firestore client is currently in offline/cached mode.');
+        firestoreNetworkPaused = true;
+        await disableNetwork(db).catch(() => {});
       }
       return false;
     } finally {
+      if (guardTimer) clearTimeout(guardTimer);
       connectionCheckPromise = null;
     }
   })();

@@ -54,6 +54,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     isTenantHydrated,
     isOnline,
     issueDocument,
+    issueDocumentsBatch,
     setOfflineSyncQueue,
     addPortalNotification,
     resetUserPassword,
@@ -224,6 +225,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     addAuditLog,
     moveToRecycleBin,
     issueDocument,
+    issueDocumentsBatch,
   });
 
   const tenantExams = useMemo(
@@ -264,6 +266,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         if (Array.isArray(bundle.dailyDiaries)) {
           operationsMod.setDailyDiaries((prev) => {
+            if (isSelfScopedLearner) return bundle.dailyDiaries;
             const others = prev.filter(
               (d) => (d.institution_id || 'inst-001') !== currentInstId
             );
@@ -273,6 +276,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         if (Array.isArray(bundle.seatingPlans)) {
           examMod.setSeatingPlans((prev) => {
+            if (isSelfScopedLearner) return bundle.seatingPlans;
             const others = prev.filter(
               (p) => (p.institution_id || 'inst-001') !== currentInstId
             );
@@ -286,6 +290,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         if (Array.isArray(bundle.studentPerformances)) {
           operationsMod.setStudentPerformances((prev) => {
+            if (isSelfScopedLearner) return bundle.studentPerformances;
             const others = prev.filter(
               (p) => (p.institution_id || 'inst-001') !== currentInstId
             );
@@ -310,6 +315,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (Array.isArray(bundle.students)) {
           const mapped = bundle.students.map(normalizeStudent);
           peopleMod.setStudents((prev) => {
+            if (isSelfScopedLearner) return mapped;
             const others = prev.filter(
               (s) => (s.institution_id || 'inst-001') !== currentInstId
             );
@@ -357,6 +363,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             };
           });
           examMod.setExams((prev) => {
+            if (isSelfScopedLearner) return mapped;
             const others = prev.filter(
               (e) => (e.institution_id || 'inst-001') !== currentInstId
             );
@@ -410,6 +417,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             };
           });
           examMod.setExamMarks((prev) => {
+            if (isSelfScopedLearner) return normMarks;
             const others = prev.filter(
               (m) => (m.institution_id || 'inst-001') !== currentInstId
             );
@@ -442,17 +450,18 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             }))
             .filter((r: any) => r.person_id && r.person_id !== 'unknown');
           operationsMod.setAttendanceRecords((prev) => {
+            if (isSelfScopedLearner) return mapped;
             const others = prev.filter(
               (r) => (r.institution_id || 'inst-001') !== currentInstId
             );
             const serverKeys = new Set(
-              mapped.map((r: any) => `${r.date}::${r.person_id}`)
+              mapped.map((r: any) => `${r.date}::${r.person_type || 'student'}::${r.person_id}`)
             );
             const pendingOffline = prev.filter(
               (r) =>
                 (r.institution_id || 'inst-001') === currentInstId &&
                 r.offline_logged &&
-                !serverKeys.has(`${r.date}::${r.person_id}`)
+                !serverKeys.has(`${r.date}::${r.person_type || 'student'}::${r.person_id}`)
             );
             return [...pendingOffline, ...mapped, ...others];
           });
@@ -561,6 +570,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       studentPerformances: tenantStudentPerformances,
       submitAdmission: operationsMod.submitAdmission,
       updateAdmissionWorkflow: operationsMod.updateAdmissionWorkflow,
+      deleteAdmission: operationsMod.deleteAdmission,
       markAttendance: operationsMod.markAttendance,
       recordAttendance: operationsMod.recordAttendance,
       recordAttendanceBatch: operationsMod.recordAttendanceBatch,
@@ -584,6 +594,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       tenantStudentPerformances,
       operationsMod.submitAdmission,
       operationsMod.updateAdmissionWorkflow,
+      operationsMod.deleteAdmission,
       operationsMod.markAttendance,
       operationsMod.recordAttendance,
       operationsMod.recordAttendanceBatch,

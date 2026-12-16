@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
 import { useFinance } from '../../context/FinanceContext';
-import { Student } from '../../types';
+import { IssuedDocument, Student } from '../../types';
 import {
   computeNextRollForClass,
   exportStudentsToCSV,
@@ -25,7 +25,7 @@ import {
   isValidBirthRegNo,
 } from '../../utils/numberValidation';
 import { DeleteConfirmModal } from '../common/DeleteConfirmModal';
-import { canDeleteTarget, hasStaffManagementAuthority } from '../../utils/deletePermissions';
+import { canDeleteTarget, getLocalIsoDate, hasStaffManagementAuthority } from '../../utils/deletePermissions';
 
 export const StudentManagement: React.FC = () => {
   const {
@@ -61,6 +61,7 @@ export const StudentManagement: React.FC = () => {
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
   const [showIdCardModal, setShowIdCardModal] = useState(false);
   const [viewingTCStudent, setViewingTCStudent] = useState<Student | null>(null);
+  const [viewingTCDoc, setViewingTCDoc] = useState<IssuedDocument | null>(null);
   const [tcConfirmTarget, setTcConfirmTarget] = useState<Student | null>(null);
   const [tcReason, setTcReason] = useState('অভিভাবকের আবেদনক্রমে');
   const [postAdmissionFeeDue, setPostAdmissionFeeDue] = useState(false);
@@ -365,13 +366,17 @@ export const StudentManagement: React.FC = () => {
 
     setTcReason(finalReason);
 
-    issueDocument({
+    const todayIso = getLocalIsoDate();
+    const tcSerial = `${institution.code || 'INST'}-TC-${todayIso.slice(0, 4)}-${student.student_id || Date.now().toString().slice(-4)}`;
+
+    const docRes = await issueDocument({
       institution_id: student.institution_id || activeInstitutionId || institution.id || 'inst-001',
       document_type: 'Transfer Certificate',
       recipient_id: student.student_id,
       recipient_name: student.name_bn,
       class_or_designation: className,
-      issue_date: new Date().toISOString().split('T')[0],
+      serial_no: tcSerial,
+      issue_date: todayIso,
       status: 'Valid',
       meta_payload: {
         reason: finalReason,
@@ -386,6 +391,7 @@ export const StudentManagement: React.FC = () => {
       },
       digital_signature_present: true,
     });
+    setViewingTCDoc(docRes?.document || null);
     setViewingTCStudent({ ...student, status: 'transferred' });
     if (unpaidDue > 0) {
       showToast(
@@ -444,7 +450,11 @@ export const StudentManagement: React.FC = () => {
         showIdCardModal={showIdCardModal}
         setShowIdCardModal={setShowIdCardModal}
         viewingTCStudent={viewingTCStudent}
-        setViewingTCStudent={setViewingTCStudent}
+        viewingTCDoc={viewingTCDoc}
+        setViewingTCStudent={(std) => {
+          setViewingTCStudent(std);
+          if (!std) setViewingTCDoc(null);
+        }}
         tcConfirmTarget={tcConfirmTarget}
         setTcConfirmTarget={setTcConfirmTarget}
         tcReason={tcReason}

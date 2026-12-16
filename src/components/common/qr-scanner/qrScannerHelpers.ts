@@ -12,6 +12,7 @@ import {
 } from '../../../utils/securityCrypto';
 import { parseBanglaQRPayload } from '../../../utils/banglaQR';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 
 function safePhotoUrl(url?: string): string | undefined {
   return url && isSafeClientUrl(url, false) ? url : undefined;
@@ -106,62 +107,125 @@ export function verifyQRToken(
       const payload = cryptoResult.payload;
       const isInstMatch = !payload.inst || payload.inst === institution.id;
       const matchedStudent = students.find((s) => s.student_id === payload.id || s.id === payload.id);
+      const matchedTeacher = teachers.find((t) => t.teacher_id === payload.id || t.id === payload.id);
+      const matchedStaff = staffList.find(
+        (s: any) => s.employee_id === payload.id || s.staff_id === payload.id || s.id === payload.id
+      );
       const matchedDoc = issuedDocuments.find(
         (d) =>
           (payload.s && (d.serial_no === payload.s || d.qr_token === trimmed)) ||
+          String(d.meta_payload?.signed_token || '') === trimmed ||
           (payload.id && d.serial_no === payload.id)
       );
       const isDocRevokedOrPending = matchedDoc ? matchedDoc.status !== 'Valid' : false;
       const isStudentInactive = matchedStudent ? matchedStudent.status !== 'active' : false;
-      const overallValid = isInstMatch && !isDocRevokedOrPending && !isStudentInactive;
+      const isTeacherInactive =
+        payload.t === 'TEACHER_ID' && matchedTeacher ? matchedTeacher.status !== 'active' : false;
+      const isStaffInactive =
+        payload.t === 'STAFF_ID' && matchedStaff ? matchedStaff.status !== 'active' : false;
+      const isUnverifiedArchiveCert = payload.t === 'DOCUMENT' && !matchedDoc;
+      const overallValid =
+        isInstMatch &&
+        !isDocRevokedOrPending &&
+        !isStudentInactive &&
+        !isTeacherInactive &&
+        !isStaffInactive &&
+        !isUnverifiedArchiveCert;
 
       const resolvedClassName =
         payload.c ||
         (matchedStudent
           ? classes.find((c) => c.id === matchedStudent.class_id)?.name_bn || matchedStudent.class_id
           : undefined) ||
-        'প্রযোজ্য শ্রেণি';
+        matchedTeacher?.designation ||
+        matchedStaff?.designation ||
+        matchedDoc?.class_or_designation ||
+        (payload.t === 'TEACHER_ID' || payload.t === 'STAFF_ID' ? 'প্রযোজ্য পদবী' : 'প্রযোজ্য শ্রেণি');
       const resolvedRoll = payload.r || matchedStudent?.roll_no || '—';
 
       const resolvedStatus = !isInstMatch
         ? 'ভুল প্রতিষ্ঠান (Wrong Institution)'
         : isDocRevokedOrPending
         ? `অকার্যকর সনদ (${matchedDoc?.status})`
+        : isUnverifiedArchiveCert
+        ? 'আর্কাইভে পাওয়া যায়নি (Unarchived / Removed)'
         : isStudentInactive
         ? `নিষ্ক্রিয় শিক্ষার্থী (${matchedStudent?.status})`
+        : isTeacherInactive
+        ? `নিষ্ক্রিয় শিক্ষক (${matchedTeacher?.status})`
+        : isStaffInactive
+        ? `নিষ্ক্রিয় স্টাফ (${matchedStaff?.status})`
         : 'বৈধ ও সুরক্ষিত (HMAC Verified)';
+
+      const resolvedType =
+        payload.t === 'STUDENT_ID'
+          ? 'শিক্ষার্থী ডিজিটাল পরিচয়পত্র'
+          : payload.t === 'TEACHER_ID'
+          ? 'শিক্ষক ও উস্তাদ পরিচিতিপত্র'
+          : payload.t === 'STAFF_ID'
+          ? 'কর্মচারী ও অফিস স্টাফ কার্ড'
+          : payload.t === 'ADMIT_CARD'
+          ? 'পরীক্ষার প্রবেশপত্র'
+          : 'ডিজিটাল সরকারি সনদ';
+
+      const resolvedTitle =
+        payload.t === 'STUDENT_ID'
+          ? 'ডিজিটাল স্টুডেন্ট আইডি কার্ড'
+          : payload.t === 'TEACHER_ID'
+          ? 'শিক্ষক ও উস্তাদ স্মার্ট আইডি কার্ড'
+          : payload.t === 'STAFF_ID'
+          ? 'কর্মকর্তা ও অফিস স্টাফ স্মার্ট আইডি কার্ড'
+          : payload.t === 'ADMIT_CARD'
+          ? 'এডমিট কার্ড (প্রবেশপত্র)'
+          : matchedDoc?.document_type || 'সার্টিফিকেট';
+
+      const resolvedRecipient =
+        payload.n ||
+        matchedStudent?.name_bn ||
+        matchedTeacher?.name_bn ||
+        matchedStaff?.name_bn ||
+        matchedDoc?.recipient_name ||
+        (payload.t === 'TEACHER_ID' ? 'শিক্ষক' : payload.t === 'STAFF_ID' ? 'স্টাফ' : 'শিক্ষার্থী');
+
+      const resolvedPhoto = safePhotoUrl(
+        matchedStudent?.photo_url ||
+          matchedTeacher?.photo_url ||
+          matchedStaff?.photo_url ||
+          matchedDoc?.meta_payload?.photo_url
+      );
 
       return {
         tamperError: null,
         result: {
-          type:
-            payload.t === 'STUDENT_ID'
-              ? 'শিক্ষার্থী ডিজিটাল পরিচয়পত্র'
-              : payload.t === 'ADMIT_CARD'
-              ? 'পরীক্ষার প্রবেশপত্র'
-              : 'ডিজিটাল সরকারি সনদ',
+          type: resolvedType,
           isValid: overallValid,
           status: resolvedStatus,
-          title:
-            payload.t === 'STUDENT_ID'
-              ? 'ডিজিটাল স্টুডেন্ট আইডি কার্ড'
-              : payload.t === 'ADMIT_CARD'
-              ? 'এডমিট কার্ড (প্রবেশপত্র)'
-              : matchedDoc?.document_type || 'সার্টিফিকেট',
+          title: resolvedTitle,
           serialNo: payload.s || payload.id,
-          recipient: payload.n || matchedStudent?.name_bn || matchedDoc?.recipient_name || 'শিক্ষার্থী',
+          recipient: resolvedRecipient,
           recipientId: payload.id,
-          photoUrl: safePhotoUrl(matchedStudent?.photo_url),
+          photoUrl: resolvedPhoto,
           issueDate: payload.iss || matchedDoc?.issue_date || institution.current_session || String(new Date().getFullYear()),
           institution: institution.name_bn,
-          details: {
-            শ্রেণি: resolvedClassName,
-            রোল: resolvedRoll,
-            সেশন: payload.sess || institution.current_session || String(new Date().getFullYear()),
-            পরীক্ষা: payload.ex || undefined,
-            ডকুমেন্ট_স্ট্যাটাস: matchedDoc ? matchedDoc.status : matchedStudent ? matchedStudent.status : 'Valid',
-            সিকিউরিটি: 'HMAC-SHA256 ডিজিটাল সিগনেচার দ্বারা সুরক্ষিত',
-          },
+          details:
+            payload.t === 'TEACHER_ID' || payload.t === 'STAFF_ID'
+              ? {
+                  পদবী: resolvedClassName,
+                  বিভাগ: matchedTeacher?.department || matchedStaff?.department || undefined,
+                  সেশন: payload.sess || institution.current_session || String(new Date().getFullYear()),
+                  ডকুমেন্ট_স্ট্যাটাস: matchedDoc
+                    ? matchedDoc.status
+                    : matchedTeacher?.status || matchedStaff?.status || 'Valid',
+                  সিকিউরিটি: 'HMAC-SHA256 ডিজিটাল সিগনেচার দ্বারা সুরক্ষিত',
+                }
+              : {
+                  শ্রেণি: resolvedClassName,
+                  রোল: resolvedRoll,
+                  সেশন: payload.sess || institution.current_session || String(new Date().getFullYear()),
+                  পরীক্ষা: payload.ex || undefined,
+                  ডকুমেন্ট_স্ট্যাটাস: matchedDoc ? matchedDoc.status : matchedStudent ? matchedStudent.status : 'Valid',
+                  সিকিউরিটি: 'HMAC-SHA256 ডিজিটাল সিগনেচার দ্বারা সুরক্ষিত',
+                },
           hasDigitalSignature: true,
           isCryptoVerified: true,
         },
@@ -197,7 +261,7 @@ export function verifyQRToken(
           serialNo: parsedBQR.referenceNo || parsedBQR.merchantId || 'BQR-N/A',
           recipient: matchInv?.student_name || parsedBQR.merchantName || institution.name_bn,
           recipientId: matchInv?.student_id || parsedBQR.merchantId,
-          issueDate: matchInv?.payment_date || new Date().toISOString().split('T')[0],
+          issueDate: matchInv?.payment_date || getLocalIsoDate(),
           institution: institution.name_bn,
           details: {
             মার্চেন্ট_নাম: parsedBQR.merchantName || institution.name_en,
@@ -219,10 +283,15 @@ export function verifyQRToken(
   const doc = issuedDocuments.find(
     (d) =>
       (d.qr_token || '').toLowerCase() === trimmed.toLowerCase() ||
+      String(d.meta_payload?.signed_token || '').toLowerCase() === trimmed.toLowerCase() ||
       (d.serial_no || '').toLowerCase() === trimmed.toLowerCase()
   );
   if (doc) {
     const docStudent = students.find((s) => s.student_id === doc.recipient_id || s.id === doc.recipient_id);
+    const docTeacher = teachers.find((t) => t.teacher_id === doc.recipient_id || t.id === doc.recipient_id);
+    const docStaff = staffList.find(
+      (s: any) => s.employee_id === doc.recipient_id || s.staff_id === doc.recipient_id || s.id === doc.recipient_id
+    );
     return {
       tamperError: null,
       result: {
@@ -233,7 +302,12 @@ export function verifyQRToken(
         serialNo: doc.serial_no,
         recipient: doc.recipient_name,
         recipientId: doc.recipient_id,
-        photoUrl: safePhotoUrl(docStudent?.photo_url),
+        photoUrl: safePhotoUrl(
+          docStudent?.photo_url ||
+            docTeacher?.photo_url ||
+            docStaff?.photo_url ||
+            doc.meta_payload?.photo_url
+        ),
         issueDate: doc.issue_date,
         institution: institution.name_bn,
         details: doc.meta_payload,
@@ -326,6 +400,7 @@ export function verifyQRToken(
         serialNo: staffIdentifier,
         recipient: stf.name_bn,
         recipientId: staffIdentifier,
+        photoUrl: safePhotoUrl(stf.photo_url),
         issueDate: stf.joining_date || 'N/A',
         institution: institution.name_bn,
         details: {
@@ -339,6 +414,36 @@ export function verifyQRToken(
   }
 
   return { result: null, tamperError: null };
+}
+
+export async function verifyQRTokenWithServer(
+  token: string,
+  institutionId: string
+): Promise<VerifyQRTokenOutput | null> {
+  const trimmed = token.trim();
+  if (!trimmed) return null;
+  try {
+    const res = await fetch('/api/documents/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-institution-id': institutionId || 'inst-001',
+      },
+      body: JSON.stringify({ token: trimmed }),
+    });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json?.success) return null;
+    if (json.result || json.tamperError) {
+      return {
+        result: json.result || null,
+        tamperError: json.tamperError || null,
+      };
+    }
+    return { result: null, tamperError: null };
+  } catch {
+    return null;
+  }
 }
 
 export interface SampleQRTokenItem {

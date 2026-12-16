@@ -1,6 +1,7 @@
 import React from 'react';
 import { useERP } from '../../context/ERPContext';
 import { UserRole } from '../../types';
+import { AccessDeniedShield } from '../common/AccessDeniedShield';
 import { RoleHeaderBanner } from './RoleHeaderBanner';
 import { SuperAdminDashboardView } from './SuperAdminDashboardView';
 import { InstitutionAdminDashboardView } from './InstitutionAdminDashboardView';
@@ -14,17 +15,33 @@ import { OfficeStaffDashboardView } from './OfficeStaffDashboardView';
 import { StudentGuardianUnifiedDashboard } from './StudentGuardianUnifiedDashboard';
 
 export const RoleBasedDashboard: React.FC = () => {
-  const { currentUserRole } = useERP();
+  const { currentUserRole, currentUserRoles = [], currentUserDetails } = useERP();
 
-  // Strict RBAC Enforcement: The dashboard strictly renders for the authenticated user's assigned role.
-  // No role switching or tampering is permitted from the dashboard interface.
-  const activeRole: UserRole = currentUserRole || 'institution_admin';
+  // Strict RBAC Enforcement: Never fall back to an admin dashboard for guest/unauthenticated/unknown roles.
+  const activeRole = currentUserRole as UserRole | 'guest' | undefined;
+
+  if (!currentUserDetails || !activeRole || activeRole === 'guest') {
+    return (
+      <AccessDeniedShield
+        attemptedView="dashboard"
+        userRole={activeRole || 'guest'}
+        userRoles={currentUserRoles}
+      />
+    );
+  }
 
   const renderRoleDashboard = () => {
     switch (activeRole) {
       case 'super_admin':
         return <SuperAdminDashboardView />;
       case 'institution_admin':
+      case 'madrasa_admin':
+      case 'nurani_admin':
+      case 'hifz_admin':
+      case 'school_admin':
+      case 'cadet_admin':
+      case 'coaching_admin':
+      case 'branch_admin':
         return <InstitutionAdminDashboardView />;
       case 'principal':
         return <PrincipalDashboardView />;
@@ -39,12 +56,20 @@ export const RoleBasedDashboard: React.FC = () => {
       case 'exam_controller':
         return <ExamControllerDashboardView />;
       case 'office_staff':
+      case 'librarian':
+      case 'hostel_super':
         return <OfficeStaffDashboardView />;
       case 'student':
       case 'guardian':
         return <StudentGuardianUnifiedDashboard />;
       default:
-        return <InstitutionAdminDashboardView />;
+        return (
+          <AccessDeniedShield
+            attemptedView="dashboard"
+            userRole={activeRole}
+            userRoles={currentUserRoles}
+          />
+        );
     }
   };
 

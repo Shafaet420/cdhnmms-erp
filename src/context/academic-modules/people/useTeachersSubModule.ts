@@ -5,6 +5,7 @@ import { initialTeachers } from '../../../mock/initialData';
 import { resolveInstCode, getInstitutionPrefix } from '../normalizers';
 import {
   demotePrincipalRole,
+  findExistingPrincipalInTenant,
   findLinkedPrincipalTeacher,
   hasExplicitPrincipalRole,
   isHeadTeacherDesignation,
@@ -112,15 +113,25 @@ export function useTeachersSubModule({
     safeStorage.setItem('cdhnms_teachers', JSON.stringify(teachers));
   }, [teachers]);
 
-  // Keep ONLY the explicitly linked head teacher synced with institution settings
+  // Keep the linked head teacher aligned with institution settings (Settings-First)
   useEffect(() => {
     if (!isTenantHydrated) return;
     const targetInstId = institution?.id || currentInstId || 'inst-001';
     const principalName = institution?.principal_name?.trim();
     if (!principalName) return;
 
+    const effectiveRoles = [
+      ...(Array.isArray(currentUserRoles) ? currentUserRoles : []),
+      ...(currentUserRole ? [currentUserRole] : []),
+    ];
+    const canPersistPrincipalSync = effectiveRoles.some((r) =>
+      ['super_admin', 'institution_admin', 'principal'].includes(String(r))
+    );
+
     setTeachers((prev) => {
-      const matched = findLinkedPrincipalTeacher(prev, institution, targetInstId);
+      const matched =
+        findLinkedPrincipalTeacher(prev, institution, targetInstId) ||
+        findExistingPrincipalInTenant(prev, targetInstId);
       if (!matched) return prev;
 
       const updatedTeachersToSync: Teacher[] = [];
@@ -159,7 +170,7 @@ export function useTeachersSubModule({
           return t;
         }
 
-        if (institution?.principal_teacher_id && hasExplicitPrincipalRole(t)) {
+        if (hasExplicitPrincipalRole(t) || isHeadTeacherDesignation(t.designation)) {
           changed = true;
           const demoted = demotePrincipalRole(t);
           updatedTeachersToSync.push(demoted);
@@ -168,18 +179,20 @@ export function useTeachersSubModule({
         return t;
       });
 
-      if (changed && updatedTeachersToSync.length > 0) {
-        updatedTeachersToSync.forEach((synced) => {
-          fetchWithAuthRetry(
-            `/api/teachers/${encodeURIComponent(synced.id || synced.teacher_id)}`,
-            {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(synced),
-            },
-            targetInstId
-          ).catch(() => {});
-        });
+      if (changed) {
+        if (canPersistPrincipalSync && updatedTeachersToSync.length > 0) {
+          updatedTeachersToSync.forEach((synced) => {
+            fetchWithAuthRetry(
+              `/api/teachers/${encodeURIComponent(synced.id || synced.teacher_id)}`,
+              {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(synced),
+              },
+              targetInstId
+            ).catch(() => {});
+          });
+        }
         return next;
       }
       return prev;
@@ -192,6 +205,8 @@ export function useTeachersSubModule({
     institution?.principal_designation,
     institution?.principal_photo,
     currentInstId,
+    currentUserRole,
+    currentUserRoles,
   ]);
 
   const addTeacher = (data: Omit<Teacher, 'id' | 'teacher_id' | 'qr_token'> | any): Teacher => {
@@ -233,7 +248,10 @@ export function useTeachersSubModule({
     setTeachers((prev) => {
       const adjustedPrev = shouldBePrincipal
         ? prev.map((t) => {
-            if ((t.institution_id || 'inst-001') === targetInst && hasExplicitPrincipalRole(t)) {
+            if (
+              (t.institution_id || 'inst-001') === targetInst &&
+              (hasExplicitPrincipalRole(t) || isHeadTeacherDesignation(t.designation))
+            ) {
               const demoted = demotePrincipalRole(t);
               demotedPrincipals.push(demoted);
               return demoted;
@@ -384,7 +402,7 @@ export function useTeachersSubModule({
         if (
           promotedToPrincipal &&
           (t.institution_id || 'inst-001') === targetInst &&
-          hasExplicitPrincipalRole(t)
+          (hasExplicitPrincipalRole(t) || isHeadTeacherDesignation(t.designation))
         ) {
           const demoted = demotePrincipalRole(t);
           demotedPrincipals.push(demoted);
@@ -561,6 +579,12 @@ export function useTeachersSubModule({
     }
 
     markDeletedIds(DELETED_TEACHER_IDS_KEY, [target.id, target.teacher_id]);
+    const remainingTenantTeachers = teachers.filter(
+      (t) =>
+        (t.institution_id || 'inst-001') === (target.institution_id || currentInstId) &&
+        t.id !== target.id &&
+        t.teacher_id !== target.teacher_id
+    );
     setTeachers((prev) => {
       const next = prev.filter((t) => t.id !== target.id && t.teacher_id !== target.teacher_id);
       safeStorage.setItem('cdhnms_teachers', JSON.stringify(next));
@@ -571,7 +595,23 @@ export function useTeachersSubModule({
       institution?.principal_teacher_id &&
       (institution.principal_teacher_id === target.id || institution.principal_teacher_id === target.teacher_id)
     ) {
-      void updateInstitutionConfig({ principal_teacher_id: '' });
+      const nextPrincipal = remainingTenantTeachers.find(
+        (t) => (t.status === 'active' || !t.status) && hasExplicitPrincipalRole(t)
+      );
+      if (nextPrincipal) {
+        void updateInstitutionConfig({
+          principal_teacher_id: nextPrincipal.id,
+          principal_name: nextPrincipal.name_bn,
+          principal_designation: nextPrincipal.designation || institution?.principal_designation,
+          principal_photo: nextPrincipal.photo_url || '',
+        });
+      } else {
+        void updateInstitutionConfig({
+          principal_teacher_id: '',
+          principal_name: '',
+          principal_photo: '',
+        });
+      }
     }
     moveToRecycleBin({
       item_type: 'teacher',

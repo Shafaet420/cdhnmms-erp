@@ -23,6 +23,7 @@ import {
   setSessionCookie,
   clearSessionCookie,
   hashPasswordScrypt,
+  isSafeCookieMutationRequest,
 } from '../../middleware/authCrypto.ts';
 import { getOrCreateUser } from '../../db/users.ts';
 import { getStudents } from '../../db/students.ts';
@@ -135,19 +136,33 @@ export function registerAuthRoutes(app: Express) {
         try {
           if (!knownRecordRole) {
             const tenantStudents = await getStudents(resolvedInst);
-            const matchedStudents = (tenantStudents || []).filter((s: any) => {
+            const requestedGuardian =
+              role === 'guardian' ||
+              (Array.isArray(roles) && roles.includes('guardian')) ||
+              cleanUid.toLowerCase().startsWith('grd-') ||
+              cleanUid.toUpperCase().startsWith('G-');
+            const directStudentMatches = (tenantStudents || []).filter((s: any) => {
               const sId = s.id || s.metaPayload?.id;
               const stdCode = s.student_id || s.studentId || s.metaPayload?.student_id;
               const admNo = s.admission_no || s.metaPayload?.admission_no;
-              const gId = s.guardian_id || s.metaPayload?.guardian_id;
-              const gMob = String(
-                s.guardian_mobile || s.metaPayload?.guardian_mobile || s.mobile || s.metaPayload?.mobile || ''
-              ).trim();
-
-              if (sId === cleanUid || stdCode === cleanUid || admNo === cleanUid || gId === cleanUid) return true;
-              if (matchesGuardianMobileIdentity(cleanUid, gMob)) return true;
-              return false;
+              return sId === cleanUid || stdCode === cleanUid || admNo === cleanUid;
             });
+            const matchedStudents =
+              !requestedGuardian && directStudentMatches.length > 0
+                ? directStudentMatches
+                : (tenantStudents || []).filter((s: any) => {
+                    const sId = s.id || s.metaPayload?.id;
+                    const stdCode = s.student_id || s.studentId || s.metaPayload?.student_id;
+                    const admNo = s.admission_no || s.metaPayload?.admission_no;
+                    const gId = s.guardian_id || s.metaPayload?.guardian_id;
+                    const gMob = String(
+                      s.guardian_mobile || s.metaPayload?.guardian_mobile || s.mobile || s.metaPayload?.mobile || ''
+                    ).trim();
+
+                    if (sId === cleanUid || stdCode === cleanUid || admNo === cleanUid || gId === cleanUid) return true;
+                    if (matchesGuardianMobileIdentity(cleanUid, gMob)) return true;
+                    return false;
+                  });
             if (matchedStudents.length > 0) {
               const enabledStudents = matchedStudents.filter(
                 (ms: any) => !Boolean(ms.login_disabled || ms.metaPayload?.login_disabled)
@@ -160,11 +175,6 @@ export function registerAuthRoutes(app: Express) {
                 });
               }
               const firstMatched = enabledStudents[0];
-              const requestedGuardian =
-                role === 'guardian' ||
-                (Array.isArray(roles) && roles.includes('guardian')) ||
-                cleanUid.toLowerCase().startsWith('grd-') ||
-                cleanUid.toUpperCase().startsWith('G-');
               knownRecordRole = requestedGuardian
                 ? 'guardian'
                 : firstMatched.role || firstMatched.metaPayload?.role || 'student';
@@ -421,16 +431,13 @@ export function registerAuthRoutes(app: Express) {
         return res.status(403).json({ success: false, error: 'Forbidden: Cannot change another user\'s password' });
       }
 
-      // Block non-super-admin institutional admins from modifying super_admin or cross-tenant accounts/aliases
+      // Block non-super-admin institutional admins from modifying super_admin, top-level admin, or cross-tenant accounts/aliases
+      const upsertCandidateIds = [targetUid, targetUsername, targetEmail, targetMobile].filter(Boolean);
       if (isAdminCaller && !isSuperCaller) {
-        const uidCheck = canManageTargetAccount(req.user, targetUid, targetInst);
-        if (!uidCheck.allowed) {
-          return res.status(403).json({ success: false, error: uidCheck.error });
-        }
-        if (targetUsername) {
-          const unameCheck = canManageTargetAccount(req.user, targetUsername, targetInst);
-          if (!unameCheck.allowed) {
-            return res.status(403).json({ success: false, error: unameCheck.error });
+        for (const ident of upsertCandidateIds) {
+          const aliasCheck = canManageTargetAccount(req.user, ident, targetInst);
+          if (!aliasCheck.allowed) {
+            return res.status(403).json({ success: false, error: aliasCheck.error });
           }
         }
       }
@@ -439,11 +446,8 @@ export function registerAuthRoutes(app: Express) {
         if (newHash.length < 6 || newHash.length > 256) {
           return res.status(400).json({ success: false, error: 'Invalid password digest format' });
         }
-        if (!isSuperCaller && isProtectedRootAccountId(targetUid)) {
+        if (!isSuperCaller && upsertCandidateIds.some((ident) => isProtectedRootAccountId(ident))) {
           return res.status(403).json({ success: false, error: 'Forbidden: Only super_admin can update root admin credentials' });
-        }
-        if (isAdminCaller && targetUsername && targetUsername !== targetUid && !isSuperCaller && isProtectedRootAccountId(targetUsername)) {
-          return res.status(403).json({ success: false, error: 'Forbidden: Only super_admin can update root admin alias' });
         }
 
         // Gather all linked login aliases (mobile/email/student_id/teacher_id/staff_id) in this tenant so password reset blocks default fallback on all aliases
@@ -497,6 +501,23 @@ export function registerAuthRoutes(app: Express) {
               .map((v) => String(v || '').trim())
               .filter(Boolean);
             if (ids.some((id) => lookupIds.has(id.toLowerCase()))) {
+              const tcRoles = [
+                tc.role,
+                tc.metaPayload?.role,
+                ...(Array.isArray(tc.roles) ? tc.roles : []),
+                ...(Array.isArray(tc.metaPayload?.roles) ? tc.metaPayload.roles : []),
+              ].map((r) => String(r || ''));
+              const isSelfTeacher = ids.some((id) => id.toLowerCase() === callerUid.toLowerCase());
+              if (
+                !hasDeleteAuthorityCaller &&
+                !isSelfTeacher &&
+                tcRoles.some((r) => r === 'institution_admin' || r === 'principal' || r === 'super_admin')
+              ) {
+                return res.status(403).json({
+                  success: false,
+                  error: 'Forbidden: প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষকের পাসওয়ার্ড পরিবর্তন করার অনুমতি আপনার নেই।',
+                });
+              }
               linkedAliases.push(...ids);
             }
           }
@@ -517,6 +538,23 @@ export function registerAuthRoutes(app: Express) {
               .map((v) => String(v || '').trim())
               .filter(Boolean);
             if (ids.some((id) => lookupIds.has(id.toLowerCase()))) {
+              const sfRoles = [
+                sf.role,
+                sf.metaPayload?.role,
+                ...(Array.isArray(sf.roles) ? sf.roles : []),
+                ...(Array.isArray(sf.metaPayload?.roles) ? sf.metaPayload.roles : []),
+              ].map((r) => String(r || ''));
+              const isSelfStaff = ids.some((id) => id.toLowerCase() === callerUid.toLowerCase());
+              if (
+                !hasDeleteAuthorityCaller &&
+                !isSelfStaff &&
+                sfRoles.some((r) => r === 'institution_admin' || r === 'principal' || r === 'super_admin')
+              ) {
+                return res.status(403).json({
+                  success: false,
+                  error: 'Forbidden: প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষকের পাসওয়ার্ড পরিবর্তন করার অনুমতি আপনার নেই।',
+                });
+              }
               linkedAliases.push(...ids);
             }
           }
@@ -538,6 +576,23 @@ export function registerAuthRoutes(app: Express) {
             error: 'Forbidden: Only super_admin can register a super_admin user',
           });
         }
+        const requestsTopAdminRole =
+          requestedRole === 'institution_admin' ||
+          requestedRole === 'principal' ||
+          requestedRoles.includes('institution_admin') ||
+          requestedRoles.includes('principal');
+        if (!hasDeleteAuthorityCaller && requestsTopAdminRole) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষক শীর্ষ অ্যাডমিন/অধ্যক্ষ রোল নির্ধারণ করতে পারেন।',
+          });
+        }
+        if (!isSuperCaller && targetUid.toLowerCase() === callerUid.toLowerCase()) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: আপনি নিজে নিজের সিস্টেম রোল পরিবর্তন করতে পারবেন না।',
+          });
+        }
         registerServerCustomUser({
           id: targetUid,
           username: targetUsername || undefined,
@@ -557,10 +612,15 @@ export function registerAuthRoutes(app: Express) {
 
   // Server-Side Session Logout & Revocation Route (clears HttpOnly cookie and revokes token)
   app.post('/api/auth/logout', (req, res) => {
-    const token =
-      (req.headers['x-session-token'] as string) ||
-      extractSessionCookie(req) ||
-      req.body?.sessionToken;
+    const headerToken = req.headers['x-session-token'] as string | undefined;
+    const cookieToken = extractSessionCookie(req);
+    if (!headerToken && cookieToken && !isSafeCookieMutationRequest(req)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Cross-site cookie logout blocked',
+      });
+    }
+    const token = headerToken || cookieToken || req.body?.sessionToken;
     revokeServerSession(token);
     clearSessionCookie(res, req);
     res.json({ success: true });

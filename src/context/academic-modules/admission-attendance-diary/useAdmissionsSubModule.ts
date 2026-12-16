@@ -116,12 +116,13 @@ export function useAdmissionsSubModule({
 
     if (online) {
       try {
+        const { id: _clientId, ...submitPayload } = newApp;
         const res = await fetchWithAuthRetry(
           '/api/admissions',
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newApp),
+            body: JSON.stringify(submitPayload),
           },
           newApp.institution_id || currentInstId
         );
@@ -194,6 +195,7 @@ export function useAdmissionsSubModule({
       uploaded_documents?: { name: string; url: string }[];
       official_admission_fee?: number;
       admission_payment_status?: 'Paid' | 'Unpaid';
+      section_id?: string;
     }
   ): Promise<AdmissionApplication | undefined> => {
     const target = admissions.find((a) => a.id === id);
@@ -208,6 +210,8 @@ export function useAdmissionsSubModule({
     const mergedDocs = options?.uploaded_documents ?? target.uploaded_documents ?? [];
     const resolvedAppInst = target.institution_id || currentInstId || institution.id || 'inst-001';
     const classObj = classes.find((c) => c.id === target.class_id);
+    const resolvedSection =
+      (options?.section_id ?? target.section ?? classObj?.sections?.[0] ?? 'ক').trim() || 'ক';
 
     const rawAdmissionFee =
       options?.official_admission_fee ??
@@ -239,7 +243,7 @@ export function useAdmissionsSubModule({
 
     if (status === 'Approved' && target.workflow_status !== 'Approved') {
       const built = buildApprovedStudentAndGuardian({
-        app: target,
+        app: { ...target, section: resolvedSection },
         resolvedAppInst,
         institution,
         students,
@@ -253,10 +257,11 @@ export function useAdmissionsSubModule({
       let finalStd = built.newStd;
       let atomicApprovedOnServer = false;
       let serverApprovedInvoice: any = null;
+      let serverApprovedAdmission: any = null;
 
       if (online) {
         try {
-          const isPaidOnApproval = resolvedPaymentStatus === 'Paid' || (hasExplicitAdmissionFee && resolvedAdmissionFee === 0);
+          const isPaidOnApproval = resolvedPaymentStatus === 'Paid' && resolvedAdmissionFee > 0;
           const approveRes = await fetchWithAuthRetry(
             `/api/admissions/${encodeURIComponent(id)}/approve`,
             {
@@ -264,7 +269,7 @@ export function useAdmissionsSubModule({
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 class_id: target.class_id,
-                section_id: finalStd.section_id || 'ক',
+                section_id: resolvedSection,
                 review_notes: reviewNotes ?? target.review_notes,
                 uploaded_documents: mergedDocs,
                 ...(hasExplicitAdmissionFee ? { admission_fee_amount: resolvedAdmissionFee } : {}),
@@ -279,12 +284,14 @@ export function useAdmissionsSubModule({
             const srvAdm = approveJson?.data?.admission;
             const srvInv = approveJson?.data?.invoice;
             serverApprovedInvoice = srvInv || null;
+            serverApprovedAdmission = srvAdm || null;
             if (srvStd) {
               finalStd = {
                 ...finalStd,
                 id: String(srvStd.id || srvStd.metaPayload?.id || finalStd.id),
                 student_id: srvStd.student_id || srvStd.studentId || finalStd.student_id,
                 roll_no: srvStd.roll_no || srvStd.metaPayload?.roll_no || finalStd.roll_no,
+                section_id: srvStd.section_id || srvStd.metaPayload?.section_id || resolvedSection,
                 qr_token: srvStd.qr_token || srvStd.metaPayload?.qr_token || finalStd.qr_token,
               };
             }
@@ -303,13 +310,24 @@ export function useAdmissionsSubModule({
       }
 
       if (!atomicApprovedOnServer) {
+        const isPaidOnApproval = resolvedPaymentStatus === 'Paid' && resolvedAdmissionFee > 0;
         setOfflineSyncQueue((prev) => [
           {
-            id: `q-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
-            entity_type: 'student',
-            action: 'CREATE',
-            summary_bn: `ভর্তি অনুমোদিত শিক্ষার্থী: ${finalStd.name_bn} (${finalStd.student_id})`,
-            payload: { ...finalStd, _auto_roll: true },
+            id: `q-adm-app-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+            entity_type: 'admission',
+            action: 'UPDATE',
+            summary_bn: `ভর্তি চূড়ান্ত অনুমোদন: ${target.applicant_name_bn} (${target.application_no})`,
+            payload: {
+              id,
+              institution_id: resolvedAppInst,
+              _approve_atomic: true,
+              class_id: target.class_id,
+              section_id: resolvedSection,
+              review_notes: reviewNotes ?? target.review_notes,
+              uploaded_documents: mergedDocs,
+              ...(hasExplicitAdmissionFee ? { admission_fee_amount: resolvedAdmissionFee } : {}),
+              paid_amount: isPaidOnApproval ? resolvedAdmissionFee : 0,
+            },
             created_at: new Date().toISOString(),
             synced: false,
             retry_count: 0,
@@ -353,42 +371,50 @@ export function useAdmissionsSubModule({
 
       try {
         const syncedTotal = Number(serverApprovedInvoice?.total_amount ?? resolvedAdmissionFee) || 0;
-        const isPaidOnApproval =
-          serverApprovedInvoice?.status === 'Paid' ||
-          resolvedPaymentStatus === 'Paid' ||
-          syncedTotal === 0;
-        const syncedPaid =
-          serverApprovedInvoice?.paid_amount !== undefined
-            ? Number(serverApprovedInvoice.paid_amount) || 0
-            : isPaidOnApproval
-            ? syncedTotal
-            : 0;
-        const syncedDue = Math.max(0, syncedTotal - syncedPaid);
-        const syncedStatus: 'Paid' | 'Partial' | 'Unpaid' =
-          syncedDue <= 0 ? 'Paid' : syncedPaid > 0 ? 'Partial' : 'Unpaid';
-        const createdInvoice = collectFeePayment({
-          id: String(serverApprovedInvoice?.id || `inv-adm-${finalStd.student_id}`),
-          institution_id: resolvedAppInst,
-          invoice_no: admissionInvoiceNo || `ADM-INV-${finalStd.student_id}`,
-          student_id: finalStd.student_id,
-          student_name: finalStd.name_bn,
-          class_id: finalStd.class_id,
-          total_amount: syncedTotal,
-          paid_amount: syncedPaid,
-          due_amount: syncedDue,
-          status: syncedStatus,
-          month: serverApprovedInvoice?.month || `ভর্তি ফি ${activeSession}`,
-          year: Number(activeSession) || year,
-          payment_method: serverApprovedInvoice?.payment_method || 'Cash',
-          payment_date: syncedPaid > 0 ? new Date().toISOString().split('T')[0] : '',
-          collected_by: syncedPaid > 0 ? 'ভর্তি শাখা' : 'বকেয়া লেজার (ভর্তি শাখা)',
-          items: Array.isArray(serverApprovedInvoice?.items) && serverApprovedInvoice.items.length > 0
-            ? serverApprovedInvoice.items
-            : [{ head_id: 'ft-adm', head_name: 'ভর্তি ফি', amount: syncedTotal }],
-          qr_token: `QR-REC-ADM-${finalStd.student_id}-VERIFIED`,
-          _skipServerSync: atomicApprovedOnServer,
-        });
-        admissionInvoiceNo = createdInvoice?.invoice_no || admissionInvoiceNo || `ADM-INV-${finalStd.student_id}`;
+        const shouldRecordLocalInvoice = atomicApprovedOnServer
+          ? Boolean(serverApprovedInvoice && syncedTotal > 0)
+          : syncedTotal > 0;
+
+        if (shouldRecordLocalInvoice) {
+          const isPaidOnApproval =
+            serverApprovedInvoice?.status === 'Paid' || resolvedPaymentStatus === 'Paid';
+          const syncedPaid =
+            serverApprovedInvoice?.paid_amount !== undefined
+              ? Number(serverApprovedInvoice.paid_amount) || 0
+              : isPaidOnApproval
+              ? syncedTotal
+              : 0;
+          const syncedDue = Math.max(0, syncedTotal - syncedPaid);
+          const syncedStatus: 'Paid' | 'Partial' | 'Unpaid' =
+            syncedDue <= 0 ? 'Paid' : syncedPaid > 0 ? 'Partial' : 'Unpaid';
+          const createdInvoice = collectFeePayment({
+            id: String(serverApprovedInvoice?.id || `inv-adm-${finalStd.student_id}`),
+            institution_id: resolvedAppInst,
+            invoice_no: admissionInvoiceNo || `ADM-INV-${finalStd.student_id}`,
+            student_id: finalStd.student_id,
+            student_name: finalStd.name_bn,
+            class_id: finalStd.class_id,
+            total_amount: syncedTotal,
+            paid_amount: syncedPaid,
+            due_amount: syncedDue,
+            status: syncedStatus,
+            month: serverApprovedInvoice?.month || `ভর্তি ফি ${activeSession}`,
+            year: Number(activeSession) || year,
+            payment_method: serverApprovedInvoice?.payment_method || 'Cash',
+            payment_date: syncedPaid > 0 ? new Date().toISOString().split('T')[0] : '',
+            collected_by: syncedPaid > 0 ? 'ভর্তি শাখা' : 'বকেয়া লেজার (ভর্তি শাখা)',
+            items:
+              Array.isArray(serverApprovedInvoice?.items) && serverApprovedInvoice.items.length > 0
+                ? serverApprovedInvoice.items
+                : [{ head_id: 'ft-adm', head_name: 'ভর্তি ফি', amount: syncedTotal }],
+            qr_token: `QR-REC-ADM-${finalStd.student_id}-VERIFIED`,
+            _skipServerSync: atomicApprovedOnServer,
+          });
+          admissionInvoiceNo =
+            createdInvoice?.invoice_no || admissionInvoiceNo || `ADM-INV-${finalStd.student_id}`;
+        } else {
+          admissionInvoiceNo = undefined;
+        }
       } catch (err) {
         console.warn('Finance collectFeePayment during admission failed:', err);
       }
@@ -437,15 +463,26 @@ export function useAdmissionsSubModule({
         type: 'system',
       });
 
+      const finalOfficialFee =
+        serverApprovedAdmission?.official_admission_fee !== undefined
+          ? Number(serverApprovedAdmission.official_admission_fee)
+          : resolvedAdmissionFee;
+      const finalPaymentStatus =
+        (serverApprovedAdmission?.payment_status as AdmissionApplication['payment_status']) ||
+        (finalOfficialFee === 0 ? 'Paid' : resolvedPaymentStatus);
+
       const updatedApp: AdmissionApplication = {
         ...target,
+        section: finalStd.section_id || resolvedSection,
         workflow_status: 'Approved',
         review_notes: reviewNotes ?? target.review_notes,
         uploaded_documents: mergedDocs,
-        official_admission_fee: resolvedAdmissionFee,
-        payment_status: resolvedPaymentStatus,
+        official_admission_fee: finalOfficialFee,
+        payment_status: finalPaymentStatus,
         admission_invoice_no: admissionInvoiceNo,
-        approved_by: approvedByLabel,
+        admitted_student_id: finalStd.student_id,
+        admitted_roll_no: finalStd.roll_no,
+        approved_by: serverApprovedAdmission?.approved_by || approvedByLabel,
         verified_by: verifiedByLabel,
       };
 
@@ -462,18 +499,24 @@ export function useAdmissionsSubModule({
       return updatedApp;
     }
 
-    const updatedAdmPayload = {
+    const updatedAdmPayload: Record<string, any> = {
       id,
       institution_id: resolvedAppInst,
       status,
       workflow_status: status,
+      section: resolvedSection,
+      section_id: resolvedSection,
       review_notes: reviewNotes ?? target.review_notes,
       uploaded_documents: mergedDocs,
-      official_admission_fee: options?.official_admission_fee ?? target.official_admission_fee,
-      payment_status: target.payment_status,
-      admission_invoice_no: admissionInvoiceNo,
-      approved_by: approvedByLabel,
-      verified_by: verifiedByLabel,
+      ...(options?.official_admission_fee !== undefined
+        ? { official_admission_fee: options.official_admission_fee }
+        : {}),
+      ...(options?.admission_payment_status !== undefined &&
+      options.admission_payment_status !== target.payment_status
+        ? { payment_status: options.admission_payment_status }
+        : {}),
+      ...(admissionInvoiceNo ? { admission_invoice_no: admissionInvoiceNo } : {}),
+      ...(verifiedByLabel ? { verified_by: verifiedByLabel } : {}),
     };
 
     let admSynced = false;
@@ -518,11 +561,12 @@ export function useAdmissionsSubModule({
 
     const updatedApp: AdmissionApplication = {
       ...target,
+      section: resolvedSection,
       workflow_status: status,
       review_notes: reviewNotes ?? target.review_notes,
       uploaded_documents: mergedDocs,
       official_admission_fee: options?.official_admission_fee ?? target.official_admission_fee,
-      payment_status: target.payment_status,
+      payment_status: options?.admission_payment_status ?? target.payment_status,
       admission_invoice_no: admissionInvoiceNo,
       approved_by: approvedByLabel,
       verified_by: verifiedByLabel,
@@ -541,10 +585,55 @@ export function useAdmissionsSubModule({
     return updatedApp;
   };
 
+  const deleteAdmission = async (id: string): Promise<boolean> => {
+    const target = admissions.find((a) => a.id === id);
+    if (!target) return false;
+    if (!checkTenantAccess(target.institution_id, 'ভর্তি আবেদন অপসারণ')) return false;
+    if (target.workflow_status === 'Approved') {
+      showToast('চূড়ান্তভাবে অনুমোদিত (Approved) ভর্তি আবেদন মুছে ফেলা যাবে না।', 'error');
+      return false;
+    }
+
+    const resolvedAppInst = target.institution_id || currentInstId || institution.id || 'inst-001';
+    const online = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (!online) {
+      showToast('ভর্তি আবেদন স্থায়ীভাবে মুছতে ইন্টারনেট সংযোগ আবশ্যক। অনলাইনে এসে পুনরায় চেষ্টা করুন।', 'warning');
+      return false;
+    }
+
+    try {
+      const res = await fetchWithAuthRetry(
+        `/api/admissions/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+        resolvedAppInst
+      );
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => null);
+        showToast(errJson?.error || 'ভর্তি আবেদনটি মুছে ফেলা যায়নি।', 'error');
+        return false;
+      }
+    } catch (err) {
+      console.warn('Delete admission request failed:', err);
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় আবেদনটি মুছে ফেলা যায়নি।', 'error');
+      return false;
+    }
+
+    setAdmissions((prev) => prev.filter((a) => a.id !== id));
+    addAuditLog(
+      'DELETE',
+      'ADMISSION_WORKFLOW',
+      target.application_no,
+      `ভর্তি আবেদন অপসারণ করা হয়েছে: ${target.applicant_name_bn} (${target.application_no})`
+    );
+    showToast(`ভর্তি আবেদন (${target.application_no}) সফলভাবে অপসারণ করা হয়েছে।`, 'success');
+    return true;
+  };
+
   return {
     admissions,
     setAdmissions,
     submitAdmission,
     updateAdmissionWorkflow,
+    deleteAdmission,
   };
 }

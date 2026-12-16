@@ -8,6 +8,7 @@ import { getStudents } from '../db/students.ts';
 import { getTeachers, getStaff } from '../db/teachers.ts';
 import { extractTenantId, resolveInstitutionStringId } from '../db/tenant.ts';
 
+export { extractTenantId, resolveInstitutionStringId };
 export const ADMIN_INSTITUTION_ROLES = INSTITUTION_ADMIN_ROLES;
 export const FINANCE_PORTAL_ROLES = [...FINANCE_WRITE_ROLES, 'student', 'guardian'];
 
@@ -48,12 +49,86 @@ export function matchesGuardianMobileIdentity(callerUid: string, guardianMobileR
   return false;
 }
 
-export async function resolveCallerStudentIds(tenantId: string, callerUid: string): Promise<Set<string>> {
+export function getTodayBangladeshIsoDate(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  }
+}
+
+export function resolveEffectiveLearnerRole(user?: { role?: string; roles?: string[] } | null): string {
+  const roles = Array.isArray(user?.roles) && user.roles.length > 0
+    ? user.roles.map((r) => String(r).toLowerCase())
+    : user?.role
+    ? [String(user.role).toLowerCase()]
+    : [];
+  if (roles.includes('guardian')) return 'guardian';
+  if (roles.includes('student')) return 'student';
+  return String(user?.role || '').toLowerCase();
+}
+
+export async function resolveCallerStudentIds(
+  tenantId: string,
+  callerUid: string,
+  callerRole?: string
+): Promise<Set<string>> {
   const ids = new Set<string>();
   if (!callerUid) return ids;
   ids.add(callerUid);
+  const isStrictStudentOnly = String(callerRole || '').toLowerCase() === 'student';
   try {
     const rawStudents = await getStudents(tenantId);
+    if (isStrictStudentOnly) {
+      let matchedDirect = false;
+      for (const s of rawStudents || []) {
+        const meta = s.metaPayload || {};
+        const ownKeys = [
+          s.id ? String(s.id) : '',
+          s.studentId ? String(s.studentId) : '',
+          s.student_id ? String(s.student_id) : '',
+          meta.id ? String(meta.id) : '',
+          meta.student_id ? String(meta.student_id) : '',
+          s.admission_no ? String(s.admission_no) : '',
+          meta.admission_no ? String(meta.admission_no) : '',
+          s.mobile ? String(s.mobile) : '',
+          meta.mobile ? String(meta.mobile) : '',
+        ].filter(Boolean);
+        const ownMobile = String(s.mobile || meta.mobile || '').trim();
+        if (ownKeys.includes(callerUid) || (ownMobile && matchesGuardianMobileIdentity(callerUid, ownMobile))) {
+          ownKeys.forEach((c) => ids.add(c));
+          matchedDirect = true;
+          break;
+        }
+      }
+      // Fallback only if a student account logged in via guardian_mobile with no personal mobile: bind strictly to the single matching active record (never siblings)
+      if (!matchedDirect) {
+        for (const s of rawStudents || []) {
+          const meta = s.metaPayload || {};
+          if (Boolean(s.login_disabled || meta.login_disabled)) continue;
+          const gMob = String(s.guardian_mobile || meta.guardian_mobile || '').trim();
+          if (gMob && matchesGuardianMobileIdentity(callerUid, gMob)) {
+            [
+              s.id ? String(s.id) : '',
+              s.studentId ? String(s.studentId) : '',
+              s.student_id ? String(s.student_id) : '',
+              meta.id ? String(meta.id) : '',
+              meta.student_id ? String(meta.student_id) : '',
+            ]
+              .filter(Boolean)
+              .forEach((c) => ids.add(c));
+            break;
+          }
+        }
+      }
+      return ids;
+    }
+
     for (const s of rawStudents || []) {
       const meta = s.metaPayload || {};
       const gMob = String(
@@ -138,7 +213,7 @@ export async function resolveCallerMessagingIds(
   callerUid: string,
   callerRole: string
 ): Promise<Set<string>> {
-  const ids = await resolveCallerStudentIds(tenantId, callerUid);
+  const ids = await resolveCallerStudentIds(tenantId, callerUid, callerRole);
   if (!callerUid) return ids;
   if (
     callerRole === 'teacher' ||

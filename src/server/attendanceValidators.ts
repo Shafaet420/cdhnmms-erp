@@ -355,8 +355,9 @@ export function validateAndNormalizeAttendanceBatch(
 /**
  * Enforces intra-tenant attendance privacy:
  * - Super admin, Institution Admin, Principal, Vice Principal, Office Staff, Accountant: full tenant attendance
+ * - Teacher (student attendance write role): all student attendance + ONLY their own personal attendance
  * - Student / Guardian: strictly own student records
- * - Teacher & other non-management staff: all student attendance + ONLY their own personal attendance
+ * - Other non-management staff roles (librarian, hostel_super, admission_officer, etc.): ONLY own personal attendance
  */
 export function filterAttendanceRecordsForCaller(
   records: any[],
@@ -367,14 +368,17 @@ export function filterAttendanceRecordsForCaller(
   }
 ): any[] {
   const list = Array.isArray(records) ? records : [];
-  const role = String(params.user?.role || '').trim();
-  const isStaffViewer = hasRoleMatch(params.user, STAFF_ATTENDANCE_VIEW_ROLES);
+  if (!params.user) return [];
 
+  const isStaffViewer = hasRoleMatch(params.user, STAFF_ATTENDANCE_VIEW_ROLES);
   if (isStaffViewer) {
     return list;
   }
 
-  if (role === 'student' || role === 'guardian') {
+  const canViewAllStudents = hasRoleMatch(params.user, STUDENT_ATTENDANCE_WRITE_ROLES);
+  const isLearner = hasRoleMatch(params.user, ['student', 'guardian']);
+
+  if (!canViewAllStudents && isLearner) {
     const allowed = params.allowedStudentIds || new Set<string>();
     if (allowed.size === 0) return [];
     return list.filter((a: any) => {
@@ -386,13 +390,13 @@ export function filterAttendanceRecordsForCaller(
     });
   }
 
-  // Ordinary teacher / librarian / hostel_super / exam_controller / admission_officer:
-  // Student attendance + ONLY their own personal teacher/staff attendance
   const selfIds = params.allowedSelfEmployeeIds || new Set<string>();
   return list.filter((a: any) => {
     const meta = a?.metaPayload || {};
     const pType = String(a?.person_type || meta.person_type || 'student').toLowerCase();
-    if (pType === 'student') return true;
+    if (pType === 'student') {
+      return canViewAllStudents;
+    }
     const pid = String(
       a?.person_id ||
         a?.teacher_id ||

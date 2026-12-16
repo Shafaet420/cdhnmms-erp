@@ -1,14 +1,44 @@
 import type { Request, Response, NextFunction } from 'express';
 import { isTrustProxyEnabled } from '../server/domainService.ts';
 
-interface RateLimitRecord {
+export interface RateLimitRecord {
   count: number;
   resetTime: number;
+}
+
+/**
+ * Pluggable rate-limit backing store interface so multi-instance deployments
+ * can swap in a shared Redis/PostgreSQL store without changing route middlewares.
+ */
+export interface RateLimitStore {
+  increment(key: string, windowMs: number): RateLimitRecord;
 }
 
 const ipRequestMap = new Map<string, RateLimitRecord>();
 const loginAttemptMap = new Map<string, { attempts: number; lockUntil: number }>();
 const MAX_RATE_LIMIT_ENTRIES = 10000;
+
+let activeRateLimitStore: RateLimitStore = {
+  increment(key: string, windowMs: number): RateLimitRecord {
+    const now = Date.now();
+    if (!ipRequestMap.has(key)) {
+      pruneMapIfFull(ipRequestMap);
+    }
+    const record = ipRequestMap.get(key) || { count: 0, resetTime: now + windowMs };
+    if (now > record.resetTime) {
+      record.count = 1;
+      record.resetTime = now + windowMs;
+    } else {
+      record.count += 1;
+    }
+    ipRequestMap.set(key, record);
+    return record;
+  },
+};
+
+export function setRateLimitStore(customStore: RateLimitStore): void {
+  activeRateLimitStore = customStore;
+}
 
 function pruneMapIfFull<K, V extends { resetTime?: number; lockUntil?: number; attempts?: number }>(
   map: Map<K, V>,
@@ -83,20 +113,7 @@ export function rateLimiter(
     const ip = extractClientIp(req);
     const key = `${bucketId}::${ip}`;
     const now = Date.now();
-
-    if (!ipRequestMap.has(key)) {
-      pruneMapIfFull(ipRequestMap);
-    }
-    const record = ipRequestMap.get(key) || { count: 0, resetTime: now + windowMs };
-
-    if (now > record.resetTime) {
-      record.count = 1;
-      record.resetTime = now + windowMs;
-    } else {
-      record.count += 1;
-    }
-
-    ipRequestMap.set(key, record);
+    const record = activeRateLimitStore.increment(key, windowMs);
 
     res.setHeader('X-RateLimit-Limit', maxRequests);
     res.setHeader('X-RateLimit-Remaining', Math.max(0, maxRequests - record.count));
@@ -411,5 +428,35 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), payment=(), camera=(self)');
+
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || '').toLowerCase();
+  if (forwardedProto.includes('https') || req.secure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+
+  const isProd = process.env.NODE_ENV === 'production';
+  const scriptSrc = isProd
+    ? "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com"
+    : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com";
+
+  // Balanced CSP compatible with Vite SPA, Tailwind, Google Fonts, Firebase Auth/Firestore, PWA SW, and embedded previews
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "form-action 'self'",
+      scriptSrc,
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob: https:",
+      "media-src 'self' data: blob: https:",
+      "connect-src 'self' https: wss:",
+      "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.facebook.com",
+      "worker-src 'self' blob:",
+    ].join('; ')
+  );
+
   next();
 }

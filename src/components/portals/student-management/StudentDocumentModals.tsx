@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, FileCheck2, Printer, QrCode, X } from 'lucide-react';
-import { Institution, Student } from '../../../types';
+import { Institution, IssuedDocument, Student } from '../../../types';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
 import { printElement } from '../../../utils/printUtils';
+import { getLocalIsoDate } from '../../../utils/deletePermissions';
 import { getDefaultStudentPhoto, getStudentUnpaidDues } from './studentManagementHelpers';
 
 interface StudentDocumentModalsProps {
@@ -16,6 +17,7 @@ interface StudentDocumentModalsProps {
   showIdCardModal: boolean;
   setShowIdCardModal: (open: boolean) => void;
   viewingTCStudent: Student | null;
+  viewingTCDoc?: IssuedDocument | null;
   setViewingTCStudent: (std: Student | null) => void;
   tcConfirmTarget: Student | null;
   setTcConfirmTarget: (std: Student | null) => void;
@@ -38,6 +40,7 @@ export const StudentDocumentModals: React.FC<StudentDocumentModalsProps> = ({
   showIdCardModal,
   setShowIdCardModal,
   viewingTCStudent,
+  viewingTCDoc,
   setViewingTCStudent,
   tcConfirmTarget,
   setTcConfirmTarget,
@@ -299,8 +302,11 @@ export const StudentDocumentModals: React.FC<StudentDocumentModalsProps> = ({
                         institution.address_bn ||
                         institution.address ||
                         'প্রযোজ্য নয়',
+                      serial_no: viewingTCDoc?.serial_no,
+                      qr_token: viewingTCDoc?.qr_token,
+                      signed_token: viewingTCDoc?.meta_payload?.signed_token || viewingTCDoc?.qr_token,
                       mobile: viewingTCStudent.guardian_mobile || viewingTCStudent.mobile,
-                      issue_date: new Date().toISOString().split('T')[0],
+                      issue_date: viewingTCDoc?.issue_date || getLocalIsoDate(),
                       meta_payload: {
                         reason: tcReason.trim() || 'অভিভাবকের আবেদনক্রমে',
                         conduct: 'উত্তম ও চরিত্রবান',

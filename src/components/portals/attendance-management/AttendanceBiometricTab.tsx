@@ -46,6 +46,7 @@ interface AttendanceBiometricTabProps {
   setPunchSearchTerm: (val: string) => void;
   isPunchingAnimation: boolean;
   onDevicePunch: (person: any, type: 'student' | 'teacher' | 'staff', method: 'Card' | 'Fingerprint') => void;
+  onServerSync?: () => Promise<boolean>;
   playBiometricBeep: (type?: 'success' | 'alert') => void;
   showToast: (msg: string, type?: any) => void;
 }
@@ -79,19 +80,17 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
   setPunchSearchTerm,
   isPunchingAnimation,
   onDevicePunch,
+  onServerSync,
   playBiometricBeep,
   showToast,
 }) => {
   const { smsQueue } = useERP();
-  const syncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  React.useEffect(() => {
-    return () => {
-      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-    };
-  }, []);
+  const activeInstId = institution.id || 'inst-001';
 
   const punchNotifications = portalNotifications.filter(
-    (n) => n.type === 'attendance_punch' || n.type === 'attendance_absent'
+    (n) =>
+      (n.type === 'attendance_punch' || n.type === 'attendance_absent') &&
+      (!n.institution_id || n.institution_id === activeInstId)
   );
 
   return (
@@ -123,21 +122,38 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
             </label>
           </div>
           <button
-            onClick={() => {
+            type="button"
+            onClick={async () => {
+              if (isSyncing) return;
+              if (typeof window !== 'undefined' && !navigator.onLine) {
+                playBiometricBeep('alert');
+                showToast('ইন্টারনেট সংযোগ বিচ্ছিন্ন থাকায় সার্ভার সিঙ্ক করা যায়নি।', 'warning');
+                return;
+              }
               setIsSyncing(true);
-              playBiometricBeep('success');
-              if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-              syncTimerRef.current = setTimeout(() => {
+              try {
+                const synced = onServerSync ? await onServerSync() : false;
+                if (!synced) {
+                  playBiometricBeep('alert');
+                  showToast('সার্ভার থেকে উপস্থিতি সিঙ্ক করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।', 'warning');
+                  return;
+                }
+                const syncStamp = new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+                playBiometricBeep('success');
+                setDevices((prev) => prev.map((d) => ({ ...d, lastSync: syncStamp })));
+                showToast('সার্ভার থেকে সর্বশেষ উপস্থিতি ডেটা সফলভাবে সিঙ্ক করা হয়েছে।', 'success');
+              } catch {
+                playBiometricBeep('alert');
+                showToast('সার্ভার থেকে উপস্থিতি সিঙ্ক করা যায়নি।', 'error');
+              } finally {
                 setIsSyncing(false);
-                setDevices((prev) => prev.map((d) => ({ ...d, lastSync: 'Just now' })));
-                showToast('ডিভাইস থেকে উপস্থিতি ডেটা সিঙ্ক করা হয়েছে।', 'success');
-              }, 1200);
+              }
             }}
             disabled={isSyncing}
-            className="px-4 py-2 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 font-bold text-sm rounded-xl hover:bg-indigo-100 transition-colors flex items-center gap-2 border border-indigo-200 dark:border-indigo-800 disabled:opacity-50"
+            className="px-4 py-2 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 font-bold text-sm rounded-xl hover:bg-indigo-100 transition-colors flex items-center gap-2 border border-indigo-200 dark:border-indigo-800 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw size={16} className={isSyncing ? 'animate-spin' : ''} />{' '}
-            {isSyncing ? 'সিঙ্ক হচ্ছে...' : 'ম্যানুয়াল সিঙ্ক'}
+            {isSyncing ? 'সিঙ্ক হচ্ছে...' : 'সার্ভার সিঙ্ক'}
           </button>
           <button
             onClick={() => setShowAddDevice(true)}
@@ -257,7 +273,7 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
             </h3>
           </div>
           <span className="text-xs text-slate-500">
-            মোট সংরক্ষিত নোটিফিকেশন: {portalNotifications.length} টি
+            মোট পাঞ্চ ও হাজিরা লগ: {punchNotifications.length} টি
           </span>
         </div>
 
@@ -353,10 +369,21 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
                               </span>
                             );
                           }
+                          if (notif.type === 'attendance_punch') {
+                            return (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                পোর্টাল-অনলি
+                              </span>
+                            );
+                          }
                           const phone = String(notif.recipient_mobile || '').replace(/\D/g, '');
+                          const notifDate = String(notif.meta?.date || notif.created_at || '').slice(0, 10);
                           const matchedSms = (smsQueue || []).find(
                             (s) =>
                               s.template_type === 'Attendance' &&
+                              (!notif.institution_id || !s.institution_id || s.institution_id === notif.institution_id) &&
+                              Boolean(notifDate) &&
+                              String(s.sent_at || '').slice(0, 10) === notifDate &&
                               ((phone && String(s.recipient_mobile || '').replace(/\D/g, '').endsWith(phone.slice(-10))) ||
                                 (notif.recipient_name && s.recipient_name === notif.recipient_name))
                           );
@@ -438,13 +465,24 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
             </div>
             <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-700 flex justify-between items-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
               <button
+                type="button"
                 onClick={() => {
-                  playBiometricBeep('success');
-                  showToast(`ডিভাইস '${dev.name}' (${dev.ip}) সক্রিয় ও অনলাইন রয়েছে।`, 'info');
+                  const ipValid = isValidIPv4(dev.ip);
+                  const portValid = isValidPort(dev.port);
+                  if (ipValid && portValid) {
+                    playBiometricBeep('success');
+                    showToast(
+                      `ডিভাইস '${dev.name}' (${dev.ip}:${dev.port}) কনফিগারেশন বৈধ আছে। স্থানীয় ব্রাউজারে সংরক্ষিত — বাস্তব LAN হার্ডওয়্যার পিং লোকাল এজেন্টের মাধ্যমে সম্পন্ন হয়।`,
+                      'info'
+                    );
+                  } else {
+                    playBiometricBeep('alert');
+                    showToast(`ডিভাইস '${dev.name}' এর IP বা পোর্ট কনফিগারেশন অবৈধ।`, 'error');
+                  }
                 }}
                 className="text-xs font-bold text-indigo-600 hover:text-indigo-700 cursor-pointer"
               >
-                সংযোগ টেস্ট
+                কনফিগ যাচাই
               </button>
               <button
                 onClick={() => {

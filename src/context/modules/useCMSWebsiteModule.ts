@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { fetchSettingsBundle, fetchWithAuthRetry } from '../../utils/safeStorage';
 import { Institution, UserRole, PortalNotification } from '../../types';
 import { AddAuditLogFn } from './types';
@@ -79,7 +79,24 @@ export function useCMSWebsiteModule({
   const { setAllNewsEvents } = eventsMod;
   const { setAllGalleryAlbums, setAllVideoGallery, setAllDownloads } = mediaMod;
 
-  // Fetch CMS notices, events, and media for the active tenant via consolidated settings bundle
+  const [publicStatsByTenant, setPublicStatsByTenant] = useState<
+    Record<
+      string,
+      {
+        totalStudents: number;
+        activeTeachers: number;
+        publishedExamPassRate: number | null;
+        evaluatedStudentsCount: number;
+      }
+    >
+  >({});
+
+  const publicStats = useMemo(() => {
+    const currentInstId = activeInstitutionId || institution.id || 'inst-001';
+    return publicStatsByTenant[currentInstId] || null;
+  }, [publicStatsByTenant, activeInstitutionId, institution.id]);
+
+  // Fetch CMS notices, events, media, and privacy-safe publicStats via consolidated settings bundle
   useEffect(() => {
     let isMounted = true;
     const currentInstId = activeInstitutionId || institution.id || 'inst-001';
@@ -88,6 +105,22 @@ export function useCMSWebsiteModule({
       .then((bundleJson) => {
         if (!isMounted || !bundleJson?.success || !bundleJson?.data) return;
         const bundle = bundleJson.data;
+
+        if (bundle.publicStats && typeof bundle.publicStats === 'object') {
+          setPublicStatsByTenant((prev) => ({
+            ...prev,
+            [currentInstId]: {
+              totalStudents: Number(bundle.publicStats.totalStudents ?? 0),
+              activeTeachers: Number(bundle.publicStats.activeTeachers ?? 0),
+              publishedExamPassRate:
+                bundle.publicStats.publishedExamPassRate === null ||
+                bundle.publicStats.publishedExamPassRate === undefined
+                  ? null
+                  : Number(bundle.publicStats.publishedExamPassRate),
+              evaluatedStudentsCount: Number(bundle.publicStats.evaluatedStudentsCount ?? 0),
+            },
+          }));
+        }
 
         if (Array.isArray(bundle.cmsNotices)) {
           setAllNotices((prev) => {
@@ -201,5 +234,6 @@ export function useCMSWebsiteModule({
     ...noticesMod,
     ...eventsMod,
     ...mediaMod,
+    publicStats,
   };
 }

@@ -19,6 +19,7 @@ import {
   resolveAuthorizedTenantId,
   resolveCallerMessagingIds,
   resolveCallerStudentIds,
+  resolveEffectiveLearnerRole,
   isSafeMediaUrl,
 } from '../serverHelpers.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
@@ -33,6 +34,7 @@ import {
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import { getInstitutions } from '../../db/institutions.ts';
 import { getStudents } from '../../db/students.ts';
+import { getTeachers, getStaff } from '../../db/teachers.ts';
 import { dispatchLiveWhatsAppCloud, normalizeWhatsAppE164 } from '../messagingProviders.ts';
 
 function last10Digits(raw?: unknown): string {
@@ -216,7 +218,8 @@ export function registerMessagingRoutes(app: Express) {
       }
 
       return res.status(200).json({ success: true });
-    } catch {
+    } catch (err: any) {
+      console.error('[whatsapp-webhook] Inbound processing error:', err?.message || err);
       return res.status(200).json({ success: true });
     }
   });
@@ -536,7 +539,13 @@ export function registerMessagingRoutes(app: Express) {
 
       const allowedIds =
         !isAdminUser && authUser?.uid
-          ? Array.from(await resolveCallerMessagingIds(tenantId, String(authUser.uid), String(role || '')))
+          ? Array.from(
+              await resolveCallerMessagingIds(
+                tenantId,
+                String(authUser.uid),
+                resolveEffectiveLearnerRole(authUser) || String(role || '')
+              )
+            )
           : req.query.user_id
           ? [String(req.query.user_id).slice(0, 120)]
           : undefined;
@@ -578,7 +587,13 @@ export function registerMessagingRoutes(app: Express) {
 
       const allowedIds =
         !isAdminUser && authUser?.uid
-          ? Array.from(await resolveCallerMessagingIds(tenantId, String(authUser.uid), String(role || '')))
+          ? Array.from(
+              await resolveCallerMessagingIds(
+                tenantId,
+                String(authUser.uid),
+                resolveEffectiveLearnerRole(authUser) || String(role || '')
+              )
+            )
           : req.query.user_id
           ? [String(req.query.user_id).slice(0, 120)]
           : undefined;
@@ -632,28 +647,96 @@ export function registerMessagingRoutes(app: Express) {
           authRoles.some((r) => ADMIN_INSTITUTION_ROLES.includes(String(r)))
         )
       );
+      const isLearnerSender =
+        !isAdminSender &&
+        (callerRoleLower === 'student' ||
+          callerRoleLower === 'guardian' ||
+          authRoles.includes('student') ||
+          authRoles.includes('guardian'));
+      const requestedConvId = body.conversation_id
+        ? String(body.conversation_id).trim().slice(0, 180)
+        : undefined;
+
       if (authUser && !isAdminSender) {
+        const effectiveRole = resolveEffectiveLearnerRole(authUser) || String(authUser.role || '');
         const allowedSenderIds = await resolveCallerMessagingIds(
           authorizedTenantId,
           String(authUser.uid || ''),
-          String(authUser.role || '')
+          effectiveRole
         );
         if (!allowedSenderIds.has(sender_id)) {
           return res.status(403).json({
             success: false,
-            error: 'Forbidden: প্রেরকের পরিচয় সেশনের সাথে মিলছে না (Sender spoofing blocked)',
+            error: 'Forbidden: প্রেরকের পরিচয় সেশনের সাথে মিলছে না',
           });
         }
-        if ((callerRoleLower === 'student' || callerRoleLower === 'guardian') && student_id) {
+        if (isLearnerSender) {
+          if (!student_id) {
+            return res.status(400).json({
+              success: false,
+              error: 'বার্তা পাঠাতে সংশ্লিষ্ট শিক্ষার্থীর পরিচয় (student_id) প্রদান বাধ্যতামূলক।',
+            });
+          }
           const allowedStudentIds = await resolveCallerStudentIds(
             authorizedTenantId,
-            String(authUser.uid || '')
+            String(authUser.uid || ''),
+            effectiveRole
           );
           if (!allowedStudentIds.has(student_id)) {
             return res.status(403).json({
               success: false,
               error: 'Forbidden: কেবল নিজস্ব বা সংযুক্ত শিক্ষার্থীর বিষয়েই বার্তা পাঠানো যাবে।',
             });
+          }
+          // Verify receiver belongs to an active teacher or staff member of this institution
+          const [tenantTeachers, tenantStaff] = await Promise.all([
+            getTeachers(authorizedTenantId),
+            getStaff(authorizedTenantId),
+          ]);
+          const validEducatorIds = new Set<string>();
+          for (const t of tenantTeachers || []) {
+            const st = String(t?.status || t?.metaPayload?.status || 'active').toLowerCase();
+            if (st === 'inactive' || st === 'resigned') continue;
+            [t.id, t.teacher_id, t.teacherId, t.metaPayload?.id, t.metaPayload?.teacher_id]
+              .filter(Boolean)
+              .map(String)
+              .forEach((idVal) => validEducatorIds.add(idVal));
+          }
+          for (const stf of tenantStaff || []) {
+            const st = String(stf?.status || stf?.metaPayload?.status || 'active').toLowerCase();
+            if (st === 'inactive' || st === 'resigned') continue;
+            [stf.id, stf.staff_id, stf.staffId, stf.employee_id, stf.metaPayload?.id, stf.metaPayload?.staff_id]
+              .filter(Boolean)
+              .map(String)
+              .forEach((idVal) => validEducatorIds.add(idVal));
+          }
+          if (!validEducatorIds.has(receiver_id)) {
+            return res.status(403).json({
+              success: false,
+              error: 'Forbidden: শিক্ষার্থী ও অভিভাবক কেবল নিজ প্রতিষ্ঠানের সক্রিয় শিক্ষক বা স্টাফকে বার্তা পাঠাতে পারবেন।',
+            });
+          }
+        }
+
+        // Prevent injecting messages into another user's existing conversation thread
+        if (requestedConvId) {
+          const existingThreadMsgs = await getTenantMessages(authorizedTenantId, {
+            conversationId: requestedConvId,
+            userRole: 'super_admin',
+          });
+          if (existingThreadMsgs.length > 0) {
+            const isExistingParticipant = existingThreadMsgs.some(
+              (m) =>
+                allowedSenderIds.has(String(m.sender_id || '')) ||
+                allowedSenderIds.has(String(m.receiver_id || '')) ||
+                Boolean(m.student_id && allowedSenderIds.has(String(m.student_id)))
+            );
+            if (!isExistingParticipant) {
+              return res.status(403).json({
+                success: false,
+                error: 'Forbidden: এই কথোপকথন থ্রেডে বার্তা পাঠানোর অনুমতি আপনার নেই।',
+              });
+            }
           }
         }
       }
@@ -668,7 +751,9 @@ export function registerMessagingRoutes(app: Express) {
       const safeSenderName = isAdminSender
         ? String(body.sender_name || (authUser as any)?.name || 'প্রেরক').trim().slice(0, 120)
         : String((authUser as any)?.name || body.sender_name || 'প্রেরক').trim().slice(0, 120);
-      const safeReceiverRole = ALLOWED_MESSAGE_ROLES.has(String(body.receiver_role || ''))
+      const safeReceiverRole = isLearnerSender
+        ? 'teacher'
+        : ALLOWED_MESSAGE_ROLES.has(String(body.receiver_role || ''))
         ? String(body.receiver_role)
         : 'guardian';
 
@@ -694,12 +779,14 @@ export function registerMessagingRoutes(app: Express) {
         subject: body.subject ? String(body.subject).trim().slice(0, 160) : undefined,
         message_text,
         attachment_url: safeAttachmentUrl,
-        attachment_name: body.attachment_name ? String(body.attachment_name).trim().slice(0, 160) : undefined,
+        attachment_name: safeAttachmentUrl && body.attachment_name ? String(body.attachment_name).trim().slice(0, 160) : undefined,
         attachment_type:
-          body.attachment_type && ['image', 'pdf', 'audio', 'file'].includes(String(body.attachment_type))
+          safeAttachmentUrl &&
+          body.attachment_type &&
+          ['image', 'pdf', 'audio', 'file'].includes(String(body.attachment_type))
             ? body.attachment_type
             : undefined,
-        conversation_id: body.conversation_id ? String(body.conversation_id).trim().slice(0, 180) : undefined,
+        conversation_id: requestedConvId,
       });
 
       res.status(201).json({ success: true, data: msg });
@@ -734,7 +821,7 @@ export function registerMessagingRoutes(app: Express) {
         const resolvedSet = await resolveCallerMessagingIds(
           tenantId,
           String(authUser.uid || ''),
-          String(authUser.role || '')
+          resolveEffectiveLearnerRole(authUser) || String(authUser.role || '')
         );
         if (!resolvedSet.has(user_id)) {
           return res.status(403).json({

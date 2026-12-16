@@ -1,6 +1,4 @@
 import express, { type Express } from 'express';
-import fs from 'fs';
-import path from 'path';
 import {
   verifyTenantGuard,
   requireRoles,
@@ -10,7 +8,10 @@ import {
   ACADEMIC_WRITE_ROLES,
   type AuthRequest,
 } from '../../middleware/auth.ts';
-import { extractSessionCookie } from '../../middleware/authCrypto.ts';
+import {
+  extractSessionCookie,
+  isSafeCookieMutationRequest,
+} from '../../middleware/authCrypto.ts';
 import {
   getStudentPerformances,
   createStudentPerformance,
@@ -23,13 +24,17 @@ import { extractClientIp, verifyVideoMagicBytes } from '../../middleware/securit
 import {
   ADMIN_INSTITUTION_ROLES,
   resolveAuthorizedTenantId,
-  resolveCallerStudentIds,
   isSafeMediaUrl,
 } from '../serverHelpers.ts';
 import { getStudents } from '../../db/students.ts';
 import { toSafeClientError } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
+import {
+  putPerformanceVideoObject,
+  streamPerformanceVideoObject,
+  deletePerformanceVideoObject,
+} from '../performanceMediaStorage.ts';
 
 const PERF_DANGEROUS_KEYS = new Set([
   '__proto__',
@@ -148,13 +153,8 @@ export function registerPerformancesRoutes(app: Express) {
       );
 
       if (isSameTenantLearner) {
-        const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
         const scoped = (list || [])
-          .filter((item: any) => {
-            if (isPublicApprovedPerformance(item)) return true;
-            const linkedIds = Array.isArray(item.student_ids) ? item.student_ids : [];
-            return linkedIds.some((sid: any) => allowedIds.has(String(sid)));
-          })
+          .filter(isPublicApprovedPerformance)
           .map((item: any) => sanitizePerformanceForViewer(item, callerUid, true));
         return res.json({ success: true, data: scoped });
       }
@@ -347,7 +347,15 @@ export function registerPerformancesRoutes(app: Express) {
   app.delete('/api/student-performances/:id', verifyTenantGuard, requireRoles(ADMIN_INSTITUTION_ROLES), async (req: AuthRequest, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req);
+      const existingList = await getStudentPerformances(tenantId);
+      const targetPerf = (existingList || []).find((p: any) => p?.id === req.params.id);
       await deleteStudentPerformance(req.params.id, tenantId);
+      if (targetPerf && typeof targetPerf.media_url === 'string') {
+        const mediaMatch = targetPerf.media_url.trim().match(/^\/api\/media\/performances\/([^/?#]+)\/([^/?#]+)/);
+        if (mediaMatch) {
+          void deletePerformanceVideoObject(decodeURIComponent(mediaMatch[1]), decodeURIComponent(mediaMatch[2]));
+        }
+      }
       await appendServerAuditLog(req, {
         institution_id: tenantId,
         action_type: 'DELETE',
@@ -397,27 +405,21 @@ export function registerPerformancesRoutes(app: Express) {
         }
 
         const safeTenantDir = tenantId.replace(/[^a-zA-Z0-9_-]/g, '') || 'inst-001';
-        const baseUploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
-        const perfDir = path.resolve(baseUploadsDir, safeTenantDir, 'performances');
-        if (!perfDir.startsWith(baseUploadsDir + path.sep)) {
-          return res.status(400).json({ success: false, error: 'Invalid tenant storage path' });
-        }
-
-        await fs.promises.mkdir(perfDir, { recursive: true });
         const randSuffix = Math.random().toString(36).slice(2, 8);
         const fileName = `perf_${Date.now()}_${randSuffix}.${detected.ext}`;
-        const fullFilePath = path.resolve(perfDir, fileName);
-        if (!fullFilePath.startsWith(perfDir + path.sep)) {
-          return res.status(400).json({ success: false, error: 'Invalid file destination path' });
-        }
 
-        await fs.promises.writeFile(fullFilePath, rawBody);
+        const stored = await putPerformanceVideoObject({
+          tenantDir: safeTenantDir,
+          fileName,
+          buffer: rawBody,
+          contentType: detected.mime,
+        });
         await appendServerAuditLog(req, {
           institution_id: tenantId,
           action_type: 'CREATE',
           module: 'STUDENT_PERFORMANCE',
           target_id: fileName,
-          details: `পারফরম্যান্স ভিডিও আপলোড (${Math.round(rawBody.length / 1024)} KB)`,
+          details: `পারফরম্যান্স ভিডিও আপলোড (${Math.round(rawBody.length / 1024)} KB, storage: ${stored.storage})`,
         });
 
         const publicStreamUrl = `/api/media/performances/${encodeURIComponent(safeTenantDir)}/${encodeURIComponent(fileName)}`;
@@ -428,6 +430,7 @@ export function registerPerformancesRoutes(app: Express) {
             mimeType: detected.mime,
             sizeBytes: rawBody.length,
             fileName,
+            storage: stored.storage,
           },
         });
       } catch (error: any) {
@@ -446,12 +449,6 @@ export function registerPerformancesRoutes(app: Express) {
       }
 
       const tenantId = resolveInstitutionStringId(rawTenant);
-      const baseUploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
-      const perfDir = path.resolve(baseUploadsDir, rawTenant, 'performances');
-      const targetFile = path.resolve(perfDir, rawFile);
-      if (!perfDir.startsWith(baseUploadsDir + path.sep) || !targetFile.startsWith(perfDir + path.sep)) {
-        return res.status(403).json({ success: false, error: 'Forbidden' });
-      }
 
       // Authorize against persisted performance metadata: public only if explicitly public & approved
       const tenantPerfs = await getStudentPerformances(tenantId);
@@ -486,7 +483,6 @@ export function registerPerformancesRoutes(app: Express) {
             ? [callerRole]
             : []
           : [];
-        const callerUid = String(verifiedSession?.uid || '');
 
         const isAuthorizedStaff = Boolean(
           verifiedSession &&
@@ -496,75 +492,18 @@ export function registerPerformancesRoutes(app: Express) {
               resolveInstitutionStringId(verifiedSession.institution_id) === tenantId)
         );
 
-        let isAuthorizedLearner = false;
-        if (
-          !isAuthorizedStaff &&
-          verifiedSession &&
-          callerUid &&
-          matchedPerf &&
-          callerRoles.some((r) => r === 'student' || r === 'guardian') &&
-          resolveInstitutionStringId(verifiedSession.institution_id || tenantId) === tenantId
-        ) {
-          const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
-          const linkedIds = Array.isArray(matchedPerf.student_ids) ? matchedPerf.student_ids : [];
-          isAuthorizedLearner = linkedIds.some((sid: any) => allowedIds.has(String(sid)));
-        }
-
-        if (!isAuthorizedStaff && !isAuthorizedLearner) {
+        if (!isAuthorizedStaff) {
           return res.status(403).json({ success: false, error: 'এই মিডিয়া ফাইলটি দেখার অনুমতি নেই।' });
         }
       }
 
-      if (!fs.existsSync(targetFile)) {
-        return res.status(404).json({ success: false, error: 'ভিডিও ফাইলটি খুঁজে পাওয়া যায়নি।' });
-      }
-
-      const stat = await fs.promises.stat(targetFile);
-      const fileSize = stat.size;
-      const lower = rawFile.toLowerCase();
-      const contentType = lower.endsWith('.webm')
-        ? 'video/webm'
-        : lower.endsWith('.mov')
-        ? 'video/quicktime'
-        : 'video/mp4';
-
-      const rangeHeader = req.headers.range;
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', isPublicStream ? 'public, max-age=86400' : 'private, no-store');
-
-      if (rangeHeader) {
-        const parts = rangeHeader.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
-        const end = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 2 * 1024 * 1024 - 1, fileSize - 1);
-        if (Number.isNaN(start) || start < 0 || start >= fileSize || end >= fileSize || start > end) {
-          res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
-          return res.end();
-        }
-        const chunkSize = end - start + 1;
-        res.writeHead(206, {
-          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-          'Accept-Ranges': 'bytes',
-          'Content-Length': chunkSize,
-          'Content-Type': contentType,
-        });
-        const stream = fs.createReadStream(targetFile, { start, end });
-        stream.on('error', () => {
-          if (!res.headersSent) res.status(500).end();
-        });
-        return stream.pipe(res);
-      }
-
-      res.writeHead(200, {
-        'Content-Length': fileSize,
-        'Content-Type': contentType,
-        'Accept-Ranges': 'bytes',
+      await streamPerformanceVideoObject({
+        tenantDir: rawTenant,
+        fileName: rawFile,
+        req,
+        res,
+        isPublicStream,
       });
-      const stream = fs.createReadStream(targetFile);
-      stream.on('error', () => {
-        if (!res.headersSent) res.status(500).end();
-      });
-      return stream.pipe(res);
     } catch (error: any) {
       if (!res.headersSent) {
         res.status(500).json({ success: false, error: toSafeClientError(error, 'ভিডিও স্ট্রিমিংয়ে সমস্যা হয়েছে।') });
@@ -575,7 +514,15 @@ export function registerPerformancesRoutes(app: Express) {
   app.post('/api/student-performances/:id/like', async (req, res) => {
     try {
       const tenantId = resolveInstitutionStringId(extractTenantId(req) || 'inst-001');
-      const sessionToken = String(req.headers['x-session-token'] || extractSessionCookie(req) || '');
+      const headerSessionToken = req.headers['x-session-token'] as string | undefined;
+      const cookieSessionToken = extractSessionCookie(req);
+      if (!headerSessionToken && cookieSessionToken && !isSafeCookieMutationRequest(req)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Cross-site cookie mutation blocked',
+        });
+      }
+      const sessionToken = String(headerSessionToken || cookieSessionToken || '');
       const verifiedSession = verifyServerSessionToken(sessionToken);
       const callerRole = String(verifiedSession?.role || '');
       const callerRoles: string[] = verifiedSession
@@ -585,7 +532,6 @@ export function registerPerformancesRoutes(app: Express) {
           ? [callerRole]
           : []
         : [];
-      const callerUid = String(verifiedSession?.uid || '');
 
       const list = await getStudentPerformances(tenantId);
       const target = (list || []).find((p: any) => p.id === req.params.id);
@@ -606,12 +552,8 @@ export function registerPerformancesRoutes(app: Express) {
           verifiedSession?.is_super_admin ||
             callerRoles.some((r) => ADMIN_INSTITUTION_ROLES.includes(r) || ACADEMIC_WRITE_ROLES.includes(r))
         );
-        if (!isStaffMember && callerRoles.some((r) => r === 'student' || r === 'guardian')) {
-          const allowedIds = await resolveCallerStudentIds(tenantId, callerUid);
-          const linkedIds = Array.isArray(target.student_ids) ? target.student_ids : [];
-          if (!linkedIds.some((sid: any) => allowedIds.has(String(sid)))) {
-            return res.status(403).json({ success: false, error: 'এই পারফরম্যান্সে অ্যাক্সেসের অনুমতি নেই।' });
-          }
+        if (!isStaffMember) {
+          return res.status(403).json({ success: false, error: 'এই পারফরম্যান্সটি এখনো পাবলিক অনুমোদিত নয়।' });
         }
       }
 

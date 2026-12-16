@@ -379,7 +379,7 @@ export const useTenantActions = ({
     if (isSuperAdminUser) {
       headers['x-is-superadmin'] = 'true';
     }
-    fetch('/api/institutions', { headers })
+    fetch('/api/institutions', { credentials: 'same-origin', headers })
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data) && data.data.length > 0) {
@@ -602,6 +602,7 @@ export const useTenantActions = ({
     };
     delete deltaPayload._tenant_settings_sync;
     delete deltaPayload._website_config_sync;
+    delete deltaPayload._global_messaging_control_sync;
     delete deltaPayload.domain;
     delete deltaPayload.subdomain;
     delete deltaPayload.custom_domains;

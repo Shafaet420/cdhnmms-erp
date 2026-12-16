@@ -77,16 +77,21 @@ export const TeacherGuardianChatHub: React.FC<TeacherGuardianChatHubProps> = ({
   );
 
   const isTeacherOrAdmin = useMemo(() => {
-    if (defaultRecipientRole === 'guardian') return true;
-    if (defaultRecipientRole === 'teacher') return false;
     const role = (currentUserRole || '').toLowerCase();
-    return (
+    const isStaffSession =
       role === 'teacher' ||
       role === 'principal' ||
       role === 'vice_principal' ||
       role === 'institution_admin' ||
-      role === 'super_admin'
-    );
+      role === 'super_admin' ||
+      role.endsWith('_admin') ||
+      role === 'office_staff' ||
+      role === 'academic_admin';
+    if (isStaffSession) return true;
+    if (role === 'student' || role === 'guardian') return false;
+    if (defaultRecipientRole === 'guardian') return true;
+    if (defaultRecipientRole === 'teacher') return false;
+    return false;
   }, [defaultRecipientRole, currentUserRole]);
 
   const isAuthenticatedChatUser = Boolean(
@@ -135,10 +140,10 @@ export const TeacherGuardianChatHub: React.FC<TeacherGuardianChatHubProps> = ({
     if (!isTeacherOrAdmin && resolvedGuardianStudent) {
       setNewChatStudentId(resolvedGuardianStudent.id);
     }
-    if (!isTeacherOrAdmin && !newChatTeacherId && teachers.length > 0) {
-      setNewChatTeacherId(teachers[0].teacher_id || teachers[0].id);
+    if (!isTeacherOrAdmin && !newChatTeacherId && activeTeachers.length > 0) {
+      setNewChatTeacherId(activeTeachers[0].teacher_id || activeTeachers[0].id);
     }
-  }, [isTeacherOrAdmin, resolvedGuardianStudent, teachers, showNewChatModal]);
+  }, [isTeacherOrAdmin, resolvedGuardianStudent, activeTeachers, newChatTeacherId, showNewChatModal]);
 
   const fetchConversations = async (silent = false) => {
     if (!isAuthenticatedChatUser || !currentUserId || !institution?.id) return;
@@ -212,7 +217,12 @@ export const TeacherGuardianChatHub: React.FC<TeacherGuardianChatHubProps> = ({
             (a, b) => (new Date(a.created_at).getTime() || 0) - (new Date(b.created_at).getTime() || 0)
           );
           setActiveMessages(sorted);
-          markThreadAsRead(convId);
+          const hasUnreadIncoming = sorted.some(
+            (m: DirectMessage) => !m.is_read && String(m.sender_id || '') !== String(currentUserId)
+          );
+          if (hasUnreadIncoming) {
+            markThreadAsRead(convId);
+          }
         }
       }
     } catch (err) {
@@ -260,11 +270,12 @@ export const TeacherGuardianChatHub: React.FC<TeacherGuardianChatHubProps> = ({
   const filteredConversations = useMemo(() => {
     return conversations.filter((c) => {
       if (!isTeacherOrAdmin && resolvedGuardianStudent) {
-        const matchesStudent =
-          c.student_id === resolvedGuardianStudent.id ||
-          c.student_id === resolvedGuardianStudent.student_id ||
-          c.guardian_id === currentUserId ||
-          (resolvedGuardianStudent.guardian_id && c.guardian_id === resolvedGuardianStudent.guardian_id);
+        const hasSpecificStudent = Boolean(c.student_id && c.student_id.trim());
+        const matchesStudent = hasSpecificStudent
+          ? c.student_id === resolvedGuardianStudent.id ||
+            c.student_id === resolvedGuardianStudent.student_id
+          : c.guardian_id === currentUserId ||
+            Boolean(resolvedGuardianStudent.guardian_id && c.guardian_id === resolvedGuardianStudent.guardian_id);
         if (!matchesStudent) return false;
       }
       if (filterTab === 'unread' && c.unread_count === 0) return false;
@@ -305,6 +316,20 @@ export const TeacherGuardianChatHub: React.FC<TeacherGuardianChatHubProps> = ({
     teachers,
     guardians,
   ]);
+
+  useEffect(() => {
+    if (isTeacherOrAdmin) return;
+    const stillVisible =
+      activeConversationId &&
+      filteredConversations.some((c) => c.conversation_id === activeConversationId);
+    if (!stillVisible) {
+      const nextConvId = filteredConversations[0]?.conversation_id || null;
+      setActiveConversationId(nextConvId);
+      if (!nextConvId) {
+        setActiveMessages([]);
+      }
+    }
+  }, [isTeacherOrAdmin, filteredConversations, activeConversationId]);
 
   const modalFilteredStudents = useMemo(() => {
     if (!isTeacherOrAdmin) return authorizedGuardianStudents;
@@ -349,9 +374,7 @@ export const TeacherGuardianChatHub: React.FC<TeacherGuardianChatHubProps> = ({
       student_roll: activeThread.student_roll,
       class_name: activeThread.class_name,
       subject: activeThread.last_message?.subject || 'শ্রেণি ও শিক্ষার্থী বিষয়ক',
-      message_text: messageText,
-      attachment_type: audioSimulation ? 'audio' : undefined,
-      attachment_name: audioSimulation ? 'কণ্ঠবার্তা / অডিও নোট' : undefined,
+      message_text: audioSimulation ? `[ভয়েস নোট] ${messageText}` : messageText,
     };
 
     const optimisticMsg: DirectMessage = {
@@ -455,7 +478,20 @@ export const TeacherGuardianChatHub: React.FC<TeacherGuardianChatHubProps> = ({
     const receiverName = isTeacherSender ? guardianName : teacherObj?.name_bn || 'শ্রেণি শিক্ষক';
     const receiverRole = isTeacherSender ? 'guardian' : 'teacher';
 
-    const convId = `conv_${[senderId, receiverId].sort().join('_')}_${studentObj?.student_id || 'std'}`;
+    const canonicalStudentId = studentObj?.student_id || studentObj?.id || 'std';
+    const canonicalTeacherId = isTeacherSender
+      ? teacherObj?.teacher_id || teacherObj?.id || senderId
+      : receiverId;
+    const existingMatchingThread = conversations.find(
+      (c) =>
+        (c.student_id === studentObj?.student_id || c.student_id === studentObj?.id) &&
+        (c.teacher_id === canonicalTeacherId ||
+          (teacherObj?.id && c.teacher_id === teacherObj.id) ||
+          (teacherObj?.teacher_id && c.teacher_id === teacherObj.teacher_id))
+    );
+    const convId =
+      existingMatchingThread?.conversation_id ||
+      `conv_${canonicalTeacherId}_${canonicalStudentId}`;
     const defaultSubject = isTeacherSender ? 'পড়া ও ডায়েরি রিপোর্ট' : 'পড়া ও ডায়েরি সংক্রান্ত জিজ্ঞাসা';
 
     const payload: Partial<DirectMessage> = {

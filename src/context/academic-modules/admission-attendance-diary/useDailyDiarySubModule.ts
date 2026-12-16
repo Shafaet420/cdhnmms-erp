@@ -213,7 +213,8 @@ export function useDailyDiarySubModule({
       is_completed?: boolean;
       remarks?: string;
     },
-    rollbackState: () => void
+    rollbackState: () => void,
+    onSuccess?: () => void
   ) => {
     fetchWithAuthRetry(
       '/api/settings/diary-interaction',
@@ -238,6 +239,7 @@ export function useDailyDiarySubModule({
         if (json?.success && Array.isArray(json?.data?.dailyDiaries)) {
           mergeServerDiaries(json.data.dailyDiaries, targetInstId);
         }
+        onSuccess?.();
       })
       .catch((err) => {
         console.warn('Diary interaction sync fallback:', err);
@@ -284,13 +286,15 @@ export function useDailyDiarySubModule({
       },
       () => {
         setDailyDiaries((prev) => prev.map((d) => (d.id === id ? previousEntry : d)));
+      },
+      () => {
+        showToast(
+          is_completed
+            ? 'হোমওয়ার্ক সম্পন্ন হিসেবে চিহ্নিত করা হয়েছে! মাশাআল্লাহ।'
+            : 'হোমওয়ার্ক স্ট্যাটাস পরিবর্তন করা হয়েছে।',
+          is_completed ? 'success' : 'info'
+        );
       }
-    );
-    showToast(
-      is_completed
-        ? 'হোমওয়ার্ক সম্পন্ন হিসেবে চিহ্নিত করা হয়েছে! মাশাআল্লাহ।'
-        : 'হোমওয়ার্ক স্ট্যাটাস পরিবর্তন করা হয়েছে।',
-      is_completed ? 'success' : 'info'
     );
   };
 
@@ -336,9 +340,11 @@ export function useDailyDiarySubModule({
       },
       () => {
         setDailyDiaries((prev) => prev.map((d) => (d.id === id ? previousEntry : d)));
+      },
+      () => {
+        showToast('অভিভাবক হিসেবে ডাইরী স্বাক্ষর ও মন্তব্য সংরক্ষিত হয়েছে।', 'success');
       }
     );
-    showToast('অভিভাবক হিসেবে ডাইরী স্বাক্ষর ও মন্তব্য সংরক্ষিত হয়েছে।', 'success');
   };
 
   const batchSignDiary = (classId: string, date: string, remarks?: string, studentId?: string) => {
@@ -397,9 +403,11 @@ export function useDailyDiarySubModule({
         setDailyDiaries((prev) =>
           prev.map((d) => affectedSnapshots.get(d.id) ?? d)
         );
+      },
+      () => {
+        showToast('আজকের শ্রেণির সকল বিষয়ের ডাইরী এক ক্লিকে স্বাক্ষর সম্পন্ন হয়েছে!', 'success');
       }
     );
-    showToast('আজকের শ্রেণির সকল বিষয়ের ডাইরী এক ক্লিকে স্বাক্ষর সম্পন্ন হয়েছে!', 'success');
   };
 
   return {
