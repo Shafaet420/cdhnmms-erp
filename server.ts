@@ -246,7 +246,10 @@ async function startServer() {
   const distIndexHtml = path.join(distPath, 'index.html');
   const hasBuiltDist = fs.existsSync(distIndexHtml);
   const useStaticDist =
-    hasBuiltDist && (process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE));
+    hasBuiltDist &&
+    (process.env.NODE_ENV === 'production' ||
+      Boolean(process.env.K_SERVICE) ||
+      Boolean(process.env.PASSENGER_APP_ENV));
 
   if (!useStaticDist) {
     const { createServer: createViteServer } = await import('vite');
