@@ -286,6 +286,8 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
         'secondary_color',
         'accent_color',
         'id_card_template',
+        'teacher_id_card_template',
+        'staff_id_card_template',
         'id_card_use_brand_colors',
         'current_session',
         'hijri_session',
@@ -407,7 +409,11 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
           continue;
         }
 
-        if (key === 'id_card_template') {
+        if (
+          key === 'id_card_template' ||
+          key === 'teacher_id_card_template' ||
+          key === 'staff_id_card_template'
+        ) {
           const validTemplates = new Set([
             'emerald_arch',
             'golden_crescent',
@@ -681,6 +687,16 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       ]);
       const requestedIdTpl = typeof raw.id_card_template === 'string' ? raw.id_card_template.trim() : '';
       payload.id_card_template = validIdTemplates.has(requestedIdTpl) ? requestedIdTpl : 'emerald_arch';
+      const requestedTeacherTpl =
+        typeof raw.teacher_id_card_template === 'string' ? raw.teacher_id_card_template.trim() : '';
+      if (validIdTemplates.has(requestedTeacherTpl)) {
+        payload.teacher_id_card_template = requestedTeacherTpl;
+      }
+      const requestedStaffTpl =
+        typeof raw.staff_id_card_template === 'string' ? raw.staff_id_card_template.trim() : '';
+      if (validIdTemplates.has(requestedStaffTpl)) {
+        payload.staff_id_card_template = requestedStaffTpl;
+      }
       payload.id_card_use_brand_colors = Boolean(raw.id_card_use_brand_colors);
       if (raw.ai_quota_limit !== undefined && Number.isFinite(Number(raw.ai_quota_limit))) {
         payload.ai_quota_limit = Math.max(0, Math.min(10_000_000, Math.round(Number(raw.ai_quota_limit))));

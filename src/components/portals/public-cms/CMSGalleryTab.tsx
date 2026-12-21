@@ -10,6 +10,7 @@ import {
 import { CMSGalleryAlbum, Institution } from '../../../types';
 import { optimizeCmsImageToDataUrl } from '../../../utils/fileCompression';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CMSGalleryTabProps {
   institution: Institution;
@@ -30,22 +31,13 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
   deleteGalleryAlbum,
   showToast,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [albumForm, setAlbumForm] = useState({
     title: '',
     category: (isMadrasa ? 'Quran Recitation' : 'Campus') as CMSGalleryAlbum['category'],
     date: new Date().toISOString().split('T')[0],
-    cover_image: isMadrasa
-      ? 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=800&auto=format&fit=crop&q=80'
-      : 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=800&auto=format&fit=crop&q=80',
-    images: isMadrasa
-      ? [
-          'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=800&auto=format&fit=crop&q=80',
-          'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&auto=format&fit=crop&q=80',
-        ]
-      : [
-          'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=800&auto=format&fit=crop&q=80',
-          'https://images.unsplash.com/photo-1523050854058-8df90110c9f1?w=800&auto=format&fit=crop&q=80',
-        ],
+    cover_image: '',
+    images: [] as string[],
   });
   const [newImageUrl, setNewImageUrl] = useState('');
   const [editingAlbumId, setEditingAlbumId] = useState<string | null>(null);
@@ -56,9 +48,6 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
       setAlbumForm((prev) => ({
         ...prev,
         category: (isMadrasa ? 'Quran Recitation' : 'Campus') as CMSGalleryAlbum['category'],
-        cover_image: isMadrasa
-          ? 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=800&auto=format&fit=crop&q=80'
-          : 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=800&auto=format&fit=crop&q=80',
       }));
     }
   }, [institution.id, isMadrasa, editingAlbumId]);
@@ -151,7 +140,7 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
     }));
   };
 
-  const handleSaveAlbum = (e: React.FormEvent) => {
+  const handleSaveAlbum = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!albumForm.title.trim()) {
       showToast('অনুগ্রহ করে অ্যালবামের শিরোনাম লিখুন', 'warning');
@@ -169,34 +158,34 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
       return;
     }
 
-    if (editingAlbumId) {
-      updateGalleryAlbum(editingAlbumId, {
-        title: albumForm.title.trim(),
-        category: albumForm.category,
-        date: albumForm.date,
-        cover_image: albumForm.cover_image || albumForm.images[0],
-        images: albumForm.images,
-      });
-      setEditingAlbumId(null);
-    } else {
-      addGalleryAlbum({
-        institution_id: institution.id,
-        title: albumForm.title.trim(),
-        category: albumForm.category,
-        date: albumForm.date,
-        cover_image: albumForm.cover_image || albumForm.images[0],
-        images: albumForm.images,
-      });
-    }
+    await runWithLock(async () => {
+      if (editingAlbumId) {
+        await updateGalleryAlbum(editingAlbumId, {
+          title: albumForm.title.trim(),
+          category: albumForm.category,
+          date: albumForm.date,
+          cover_image: albumForm.cover_image || albumForm.images[0],
+          images: albumForm.images,
+        });
+        setEditingAlbumId(null);
+      } else {
+        await addGalleryAlbum({
+          institution_id: institution.id,
+          title: albumForm.title.trim(),
+          category: albumForm.category,
+          date: albumForm.date,
+          cover_image: albumForm.cover_image || albumForm.images[0],
+          images: albumForm.images,
+        });
+      }
 
-    setAlbumForm({
-      title: '',
-      category: isMadrasa ? 'Quran Recitation' : 'Campus',
-      date: new Date().toISOString().split('T')[0],
-      cover_image: isMadrasa
-        ? 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=800&auto=format&fit=crop&q=80'
-        : 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=800&auto=format&fit=crop&q=80',
-      images: [],
+      setAlbumForm({
+        title: '',
+        category: isMadrasa ? 'Quran Recitation' : 'Campus',
+        date: new Date().toISOString().split('T')[0],
+        cover_image: '',
+        images: [],
+      });
     });
   };
 
@@ -229,9 +218,7 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
                   title: '',
                   category: isMadrasa ? 'Quran Recitation' : 'Campus',
                   date: new Date().toISOString().split('T')[0],
-                  cover_image: isMadrasa
-                    ? 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=800&auto=format&fit=crop&q=80'
-                    : 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=800&auto=format&fit=crop&q=80',
+                  cover_image: '',
                   images: [],
                 });
               }}
@@ -242,7 +229,7 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
           )}
         </div>
 
-        <form onSubmit={handleSaveAlbum} className="space-y-4 text-xs">
+        <form noValidate onSubmit={handleSaveAlbum} className="space-y-4 text-xs">
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
               অ্যালবামের শিরোনাম (বাংলা) <span className="text-rose-500">*</span>
@@ -366,13 +353,13 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
             )}
           </div>
 
-          <button
-            type="submit"
-            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md transition-all flex items-center justify-center gap-2 text-sm"
-          >
-            <Save className="w-4 h-4" />
-            <span>{editingAlbumId ? 'অ্যালবাম আপডেট করুন' : 'ফটো অ্যালবাম পাবলিশ করুন'}</span>
-          </button>
+          <ActionSubmitButton
+            isSubmitting={isSubmitting}
+            label={editingAlbumId ? 'অ্যালবাম আপডেট করুন' : 'ফটো অ্যালবাম পাবলিশ করুন'}
+            loadingLabel={editingAlbumId ? 'আপডেট হচ্ছে...' : 'প্রকাশ হচ্ছে...'}
+            icon={<Save className="w-4 h-4" />}
+            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md text-sm"
+          />
         </form>
       </div>
 
@@ -389,12 +376,16 @@ export const CMSGalleryTab: React.FC<CMSGalleryTabProps> = ({
               key={album.id}
               className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900 shadow-xs flex flex-col justify-between"
             >
-              <div className="relative h-36 bg-slate-100 dark:bg-slate-800">
-                <img
-                  src={album.cover_image}
-                  alt={album.title}
-                  className="w-full h-full object-cover"
-                />
+              <div className="relative h-36 bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+                {album.cover_image ? (
+                  <img
+                    src={album.cover_image}
+                    alt={album.title}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <ImageIcon className="w-8 h-8 text-slate-400" />
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent flex flex-col justify-end p-3 text-white">
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white w-fit mb-1">
                     {album.category}

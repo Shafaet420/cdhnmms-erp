@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, BookMarked, Plus, X } from 'lucide-react';
 import { Institution, Student, Teacher } from '../../../types';
 import { BookItem, InventoryItem, IssuedBookRecord, RequisitionRecord } from './futureModulesHelpers';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 export const IssueBookModal: React.FC<{
   book: BookItem | null;
@@ -11,7 +12,7 @@ export const IssueBookModal: React.FC<{
   dueDate: string;
   setDueDate: (val: string) => void;
   onClose: () => void;
-  onIssue: (book: BookItem, record: IssuedBookRecord, studentName: string) => void;
+  onIssue: (book: BookItem, record: IssuedBookRecord, studentName: string) => void | Promise<void>;
 }> = ({
   book,
   students,
@@ -22,6 +23,8 @@ export const IssueBookModal: React.FC<{
   onClose,
   onIssue,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   if (!book) return null;
 
   return (
@@ -32,7 +35,7 @@ export const IssueBookModal: React.FC<{
             <BookMarked className="w-4 h-4 text-emerald-600" />
             <span>বই ইস্যু করুন (Book Issue)</span>
           </h3>
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100">
+          <button type="button" disabled={isSubmitting} onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100 disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -76,33 +79,37 @@ export const IssueBookModal: React.FC<{
           <div className="flex justify-end gap-2 pt-3 border-t">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
+            <ActionSubmitButton
               type="button"
+              isSubmitting={isSubmitting}
+              label="ইস্যু নিশ্চিত করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
               onClick={() => {
-                const std = students.find((s) => s.id === selectedStudentId) || students[0];
-                if (!std) return;
-                const newIssue: IssuedBookRecord = {
-                  id: `ISS-${Date.now().toString().slice(-4)}`,
-                  bookId: book.id,
-                  bookTitle: book.title,
-                  studentId: std.student_id || std.id,
-                  studentName: std.name_bn,
-                  rollNo: std.roll_no || '০১',
-                  issueDate: new Date().toISOString().split('T')[0],
-                  dueDate,
-                  status: 'Issued',
-                };
-                onIssue(book, newIssue, std.name_bn);
+                void runWithLock(() => {
+                  const std = students.find((s) => s.id === selectedStudentId) || students[0];
+                  if (!std) return;
+                  const newIssue: IssuedBookRecord = {
+                    id: `ISS-${Date.now().toString().slice(-4)}`,
+                    bookId: book.id,
+                    bookTitle: book.title,
+                    studentId: std.student_id || std.id,
+                    studentName: std.name_bn,
+                    rollNo: std.roll_no || '০১',
+                    issueDate: new Date().toISOString().split('T')[0],
+                    dueDate,
+                    status: 'Issued',
+                  };
+                  return onIssue(book, newIssue, std.name_bn);
+                });
               }}
               className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold shadow-xs cursor-pointer"
-            >
-              ইস্যু নিশ্চিত করুন
-            </button>
+            />
           </div>
         </div>
       </div>
@@ -115,8 +122,9 @@ export const AddBookModal: React.FC<{
   isMadrasa: boolean;
   existingCount: number;
   onClose: () => void;
-  onAddBook: (book: BookItem) => void;
+  onAddBook: (book: BookItem) => void | Promise<void>;
 }> = ({ isOpen, isMadrasa, existingCount, onClose, onAddBook }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [newBookTitle, setNewBookTitle] = useState('');
   const [newBookAuthor, setNewBookAuthor] = useState('');
   const [newBookCategory, setNewBookCategory] = useState('প্রাথমিক পাঠ্য');
@@ -133,28 +141,30 @@ export const AddBookModal: React.FC<{
             <Plus className="w-4 h-4 text-emerald-600" />
             <span>নতুন বই ক্যাটালগে যুক্ত করুন</span>
           </h3>
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100">
+          <button type="button" disabled={isSubmitting} onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100 disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             if (!newBookTitle.trim()) return;
-            const newB: BookItem = {
-              id: `BK-00${existingCount + 1}`,
-              title: newBookTitle.trim(),
-              author: newBookAuthor.trim() || 'অজ্ঞাত লেখক',
-              category: newBookCategory,
-              isbn: `978-984-06-${Math.floor(1000 + Math.random() * 9000)}-${existingCount}`,
-              totalCopies: Number(newBookCopies) || 10,
-              availableCopies: Number(newBookCopies) || 10,
-              shelfNo: newBookShelf || 'A-01',
-            };
-            onAddBook(newB);
-            setNewBookTitle('');
-            setNewBookAuthor('');
+            await runWithLock(async () => {
+              const newB: BookItem = {
+                id: `BK-00${existingCount + 1}`,
+                title: newBookTitle.trim(),
+                author: newBookAuthor.trim() || 'অজ্ঞাত লেখক',
+                category: newBookCategory,
+                isbn: `978-984-06-${Math.floor(1000 + Math.random() * 9000)}-${existingCount}`,
+                totalCopies: Number(newBookCopies) || 10,
+                availableCopies: Number(newBookCopies) || 10,
+                shelfNo: newBookShelf || 'A-01',
+              };
+              await onAddBook(newB);
+              setNewBookTitle('');
+              setNewBookAuthor('');
+            });
           }}
           className="space-y-3 text-xs"
         >
@@ -233,17 +243,18 @@ export const AddBookModal: React.FC<{
           <div className="flex justify-end gap-2 pt-3 border-t">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="সংরক্ষণ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
               className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold shadow-xs cursor-pointer"
-            >
-              সংরক্ষণ করুন
-            </button>
+            />
           </div>
         </form>
       </div>
@@ -256,8 +267,9 @@ export const AddInventoryModal: React.FC<{
   existingCount: number;
   defaultVendor: string;
   onClose: () => void;
-  onAddInventory: (item: InventoryItem) => void;
+  onAddInventory: (item: InventoryItem) => void | Promise<void>;
 }> = ({ isOpen, existingCount, defaultVendor, onClose, onAddInventory }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [newInvName, setNewInvName] = useState('');
   const [newInvCategory, setNewInvCategory] = useState('আসবাবপত্র');
   const [newInvQty, setNewInvQty] = useState(10);
@@ -275,28 +287,30 @@ export const AddInventoryModal: React.FC<{
             <Plus className="w-4 h-4 text-emerald-600" />
             <span>নতুন প্রাতিষ্ঠানিক মালামাল এন্ট্রি</span>
           </h3>
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100">
+          <button type="button" disabled={isSubmitting} onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100 disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             if (!newInvName.trim()) return;
-            const newInv: InventoryItem = {
-              id: `INV-${100 + existingCount + 1}`,
-              name: newInvName.trim(),
-              category: newInvCategory,
-              quantity: Number(newInvQty) || 1,
-              unit: newInvUnit,
-              unitPrice: Number(newInvPrice) || 0,
-              vendor: newInvVendor.trim() || 'লোকাল সাপ্লায়ার',
-              lastUpdated: new Date().toISOString().split('T')[0],
-              status: 'In Stock',
-            };
-            onAddInventory(newInv);
-            setNewInvName('');
+            await runWithLock(async () => {
+              const newInv: InventoryItem = {
+                id: `INV-${100 + existingCount + 1}`,
+                name: newInvName.trim(),
+                category: newInvCategory,
+                quantity: Number(newInvQty) || 1,
+                unit: newInvUnit,
+                unitPrice: Number(newInvPrice) || 0,
+                vendor: newInvVendor.trim() || 'লোকাল সাপ্লায়ার',
+                lastUpdated: new Date().toISOString().split('T')[0],
+                status: 'In Stock',
+              };
+              await onAddInventory(newInv);
+              setNewInvName('');
+            });
           }}
           className="space-y-3 text-xs"
         >
@@ -372,17 +386,18 @@ export const AddInventoryModal: React.FC<{
           <div className="flex justify-end gap-2 pt-3 border-t">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="সংরক্ষণ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
               className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold shadow-xs cursor-pointer"
-            >
-              সংরক্ষণ করুন
-            </button>
+            />
           </div>
         </form>
       </div>
@@ -398,7 +413,7 @@ export const InventoryRequisitionModal: React.FC<{
   institution: Institution;
   firstTeacher?: Teacher;
   onClose: () => void;
-  onSubmitRequisition: (req: RequisitionRecord) => void;
+  onSubmitRequisition: (req: RequisitionRecord) => void | Promise<void>;
 }> = ({
   isOpen,
   isMadrasa,
@@ -409,6 +424,7 @@ export const InventoryRequisitionModal: React.FC<{
   onClose,
   onSubmitRequisition,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [reqItemId, setReqItemId] = useState(inventory[1]?.id || inventory[0]?.id || 'INV-102');
   const [reqQty, setReqQty] = useState(1);
   const [reqPurpose, setReqPurpose] = useState('');
@@ -423,28 +439,30 @@ export const InventoryRequisitionModal: React.FC<{
             <ArrowRight className="w-4 h-4 text-amber-600" />
             <span>মালামাল রিকুইজিশন চাহিদাপত্র প্রেরণ</span>
           </h3>
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100">
+          <button type="button" disabled={isSubmitting} onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100 disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             const item = inventory.find((i) => i.id === reqItemId) || inventory[0];
             if (!item) return;
-            const newReq: RequisitionRecord = {
-              id: `REQ-0${requisitionsCount + 1}`,
-              itemId: item.id,
-              itemName: item.name,
-              quantity: reqQty,
-              requestedBy: `${firstTeacher?.name_bn || institution.principal_name || 'সিনিয়র শিক্ষক'} (শিক্ষক)`,
-              purpose: reqPurpose.trim() || 'শ্রেণিকক্ষের নিয়মিত পাঠদান ও কার্যক্রমের প্রয়োজনে',
-              status: 'Pending',
-              date: new Date().toISOString().split('T')[0],
-            };
-            onSubmitRequisition(newReq);
-            setReqPurpose('');
+            await runWithLock(async () => {
+              const newReq: RequisitionRecord = {
+                id: `REQ-0${requisitionsCount + 1}`,
+                itemId: item.id,
+                itemName: item.name,
+                quantity: reqQty,
+                requestedBy: `${firstTeacher?.name_bn || institution.principal_name || 'সিনিয়র শিক্ষক'} (শিক্ষক)`,
+                purpose: reqPurpose.trim() || 'শ্রেণিকক্ষের নিয়মিত পাঠদান ও কার্যক্রমের প্রয়োজনে',
+                status: 'Pending',
+                date: new Date().toISOString().split('T')[0],
+              };
+              await onSubmitRequisition(newReq);
+              setReqPurpose('');
+            });
           }}
           className="space-y-3 text-xs"
         >
@@ -494,17 +512,18 @@ export const InventoryRequisitionModal: React.FC<{
           <div className="flex justify-end gap-2 pt-3 border-t">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+              className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="রিকুইজিশন দাখিল করুন"
+              loadingLabel="দাখিল হচ্ছে..."
               className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-xs cursor-pointer"
-            >
-              রিকুইজিশন দাখিল করুন
-            </button>
+            />
           </div>
         </form>
       </div>

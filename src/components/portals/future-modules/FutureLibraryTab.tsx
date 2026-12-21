@@ -93,38 +93,64 @@ export const FutureLibraryTab: React.FC<FutureLibraryTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredBooks.map((b) => (
-                <tr key={b.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-750 transition-colors">
-                  <td className="px-4 py-3 font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                    {b.id}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-bold text-slate-900 dark:text-white">{b.title}</div>
-                    <div className="text-[11px] text-slate-500">{b.author}</div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
-                      {b.category}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-center font-bold text-slate-700 dark:text-slate-300">
-                    {b.shelfNo}
-                  </td>
-                  <td className="px-4 py-3 text-center">
-                    <span className="font-bold text-slate-900 dark:text-white">{b.availableCopies}</span>
-                    <span className="text-slate-400 text-[11px]"> / {b.totalCopies}</span>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      disabled={b.availableCopies <= 0}
-                      onClick={() => onSelectBookForIssue(b)}
-                      className="px-3 py-1 bg-emerald-50 dark:bg-emerald-950 hover:bg-emerald-700 hover:text-white text-emerald-700 dark:text-emerald-300 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-40"
-                    >
-                      {b.availableCopies > 0 ? 'বই ইস্যু করুন' : 'মওজুদ নেই'}
-                    </button>
+              {filteredBooks.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    <div className="flex flex-col items-center gap-2">
+                      <BookMarked className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                      <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        {books.length === 0
+                          ? 'লাইব্রেরি ক্যাটালগে এখনো কোনো বই যুক্ত করা হয়নি।'
+                          : 'আপনার অনুসন্ধানের সাথে মিলে এমন কোনো বই পাওয়া যায়নি।'}
+                      </p>
+                      {books.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={onOpenAddBook}
+                          className="mt-1 inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>প্রথম বই যুক্ত করুন</span>
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredBooks.map((b) => (
+                  <tr key={b.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-750 transition-colors">
+                    <td className="px-4 py-3 font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                      {b.id}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-bold text-slate-900 dark:text-white">{b.title}</div>
+                      <div className="text-[11px] text-slate-500">{b.author}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+                        {b.category}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-center font-bold text-slate-700 dark:text-slate-300">
+                      {b.shelfNo}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <span className="font-bold text-slate-900 dark:text-white">{b.availableCopies}</span>
+                      <span className="text-slate-400 text-[11px]"> / {b.totalCopies}</span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        disabled={b.availableCopies <= 0}
+                        onClick={() => onSelectBookForIssue(b)}
+                        className="px-3 py-1 bg-emerald-50 dark:bg-emerald-950 hover:bg-emerald-700 hover:text-white text-emerald-700 dark:text-emerald-300 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-40"
+                      >
+                        {b.availableCopies > 0 ? 'বই ইস্যু করুন' : 'মওজুদ নেই'}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -154,51 +180,60 @@ export const FutureLibraryTab: React.FC<FutureLibraryTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {issuedBooks.map((iss) => (
-                <tr key={iss.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-750 transition-colors">
-                  <td className="px-4 py-3 font-mono font-bold text-slate-600 dark:text-slate-400">
-                    {iss.id}
-                  </td>
-                  <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">
-                    {iss.bookTitle}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-bold text-slate-800 dark:text-slate-200">{iss.studentName}</div>
-                    <div className="text-[11px] text-slate-500">রোল: {iss.rollNo}</div>
-                  </td>
-                  <td className="px-4 py-3 text-center font-mono text-slate-600 dark:text-slate-400">
-                    {iss.issueDate}
-                  </td>
-                  <td className="px-4 py-3 text-center font-mono font-bold text-rose-600">
-                    {iss.dueDate}
-                  </td>
-                  <td className="px-4 py-3 text-center">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        iss.status === 'Issued'
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                      }`}
-                    >
-                      {iss.status === 'Issued' ? 'ইস্যুকৃত' : 'ফেরত প্রাপ্ত'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    {iss.status === 'Issued' ? (
-                      <button
-                        onClick={() => onReturnBook(iss)}
-                        className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition-all cursor-pointer shadow-xs"
-                      >
-                        ফেরত গ্রহণ
-                      </button>
-                    ) : (
-                      <span className="text-[11px] text-emerald-600 font-bold flex items-center justify-end gap-1">
-                        <Check className="w-3.5 h-3.5" /> ফেরত সম্পন্ন
-                      </span>
-                    )}
+              {issuedBooks.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500 text-xs">
+                    এখনো কোনো বই শিক্ষার্থীকে ইস্যু করা হয়নি।
                   </td>
                 </tr>
-              ))}
+              ) : (
+                issuedBooks.map((iss) => (
+                  <tr key={iss.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-750 transition-colors">
+                    <td className="px-4 py-3 font-mono font-bold text-slate-600 dark:text-slate-400">
+                      {iss.id}
+                    </td>
+                    <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">
+                      {iss.bookTitle}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-bold text-slate-800 dark:text-slate-200">{iss.studentName}</div>
+                      <div className="text-[11px] text-slate-500">রোল: {iss.rollNo}</div>
+                    </td>
+                    <td className="px-4 py-3 text-center font-mono text-slate-600 dark:text-slate-400">
+                      {iss.issueDate}
+                    </td>
+                    <td className="px-4 py-3 text-center font-mono font-bold text-rose-600">
+                      {iss.dueDate}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          iss.status === 'Issued'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                        }`}
+                      >
+                        {iss.status === 'Issued' ? 'ইস্যুকৃত' : 'ফেরত প্রাপ্ত'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {iss.status === 'Issued' ? (
+                        <button
+                          type="button"
+                          onClick={() => onReturnBook(iss)}
+                          className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition-all cursor-pointer shadow-xs"
+                        >
+                          ফেরত গ্রহণ
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-emerald-600 font-bold flex items-center justify-end gap-1">
+                          <Check className="w-3.5 h-3.5" /> ফেরত সম্পন্ন
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { BookOpen, X } from 'lucide-react';
 import { AcademicClass } from '../../../types';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface AddDiaryEntryModalProps {
   isOpen: boolean;
@@ -27,7 +28,7 @@ interface AddDiaryEntryModalProps {
   newTeacherNote: string;
   setNewTeacherNote: (val: string) => void;
   onClose: () => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent) => void | Promise<void>;
 }
 
 export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
@@ -57,7 +58,14 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
   onClose,
   onSubmit,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   if (!canAddOrEditDiary || !isOpen) return null;
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runWithLock(() => onSubmit(e));
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -70,14 +78,16 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
             </h4>
           </div>
           <button
+            type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400"
+            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 disabled:opacity-50"
           >
             <X size={18} />
           </button>
         </div>
 
-        <form onSubmit={onSubmit} className="space-y-3.5 text-xs">
+        <form onSubmit={handleFormSubmit} className="space-y-3.5 text-xs">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">শ্রেণি</label>
@@ -206,17 +216,18 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-700">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl"
+              className="px-4 py-2 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="ডাইরী প্রকাশ করুন"
+              loadingLabel="প্রকাশ হচ্ছে..."
               className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-xs"
-            >
-              ডাইরী প্রকাশ করুন
-            </button>
+            />
           </div>
         </form>
       </div>

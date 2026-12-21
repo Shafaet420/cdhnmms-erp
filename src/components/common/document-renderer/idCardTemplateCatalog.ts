@@ -3,14 +3,17 @@ import { isSafeHexColor } from '../../../utils/urlSanitizer';
 
 export type IdCardOrientation = 'vertical' | 'horizontal';
 export type IdCardRoleKind = 'student' | 'teacher' | 'staff';
+export type IslamicPatternKind = 'girih' | 'ottoman' | 'mashrabiya';
 
 export interface IdCardPalette {
   primary: string;
   secondary: string;
   accent: string;
+  goldFoil: string;
   headerStart: string;
   headerEnd: string;
   surfaceTint: string;
+  paperBg: string;
   badgeBg: string;
   badgeText: string;
   borderTint: string;
@@ -21,6 +24,7 @@ export interface IdCardTemplateMeta {
   name_bn: string;
   name_en: string;
   orientation: IdCardOrientation;
+  patternKind: IslamicPatternKind;
   category_bn: string;
   description_bn: string;
   swatches: [string, string, string];
@@ -30,122 +34,140 @@ export interface IdCardTemplateMeta {
 export const ID_CARD_TEMPLATES: IdCardTemplateMeta[] = [
   {
     id: 'emerald_arch',
-    name_bn: 'রয়েল এমারেল্ড আর্চ',
-    name_en: 'Royal Emerald Arch',
+    name_bn: 'রয়েল এমারেল্ড মিহরাব',
+    name_en: 'Royal Emerald Mihrab',
     orientation: 'vertical',
+    patternKind: 'girih',
     category_bn: 'নূরানী ও হিফজ মাদ্রাসা',
-    description_bn: 'গভীর এমারেল্ড-টিল গ্রেডিয়েন্ট, সাদা আর্চ হেডার ও সোনালি ব্যাজ',
-    swatches: ['#047857', '#0f766e', '#f59e0b'],
+    description_bn: 'গভীর পান্না-সবুজ গিরিহ তারকা হেডার, সোনালি দ্বিস্তরীয় মিহরাব ফ্রেম ও রুব এল হিজব ওয়াটারমার্ক',
+    swatches: ['#065f46', '#044e3b', '#d4a017'],
     palette: {
-      primary: '#047857',
-      secondary: '#064e3b',
-      accent: '#f59e0b',
-      headerStart: '#047857',
-      headerEnd: '#115e59',
+      primary: '#065f46',
+      secondary: '#022c22',
+      accent: '#d4a017',
+      goldFoil: '#e5b84b',
+      headerStart: '#065f46',
+      headerEnd: '#043927',
       surfaceTint: '#ecfdf5',
-      badgeBg: '#f59e0b',
-      badgeText: '#451a03',
+      paperBg: '#fdfcf8',
+      badgeBg: '#d4a017',
+      badgeText: '#1c1402',
       borderTint: '#a7f3d0',
     },
   },
   {
     id: 'golden_crescent',
-    name_bn: 'গোল্ডেন ক্রিসেন্ট হেরিটেজ',
-    name_en: 'Golden Crescent Heritage',
+    name_bn: 'আল-আন্দালুস গোল্ডেন গিরিহ',
+    name_en: 'Al-Andalus Golden Girih',
     orientation: 'vertical',
+    patternKind: 'ottoman',
     category_bn: 'কওমি ও আলিয়া মাদ্রাসা',
-    description_bn: 'পান্না-সবুজ ও সোনালি ওয়েভ হেডার, জ্যামিতিক ফ্রেম ও আইভরি বডি',
-    swatches: ['#065f46', '#b45309', '#f59e0b'],
+    description_bn: 'আর্কাইভাল আইভরি ক্যানভাস, এমারেল্ড-গোল্ড খিলান ক্রেস্ট, ১২-কোণা তারকা ও কর্নার ফ্লোরিশ',
+    swatches: ['#064e3b', '#b45309', '#e5b84b'],
     palette: {
-      primary: '#065f46',
-      secondary: '#78350f',
-      accent: '#d97706',
+      primary: '#064e3b',
+      secondary: '#451a03',
+      accent: '#c28518',
+      goldFoil: '#e2b548',
       headerStart: '#064e3b',
-      headerEnd: '#b45309',
-      surfaceTint: '#fffbeb',
-      badgeBg: '#d97706',
+      headerEnd: '#78350f',
+      surfaceTint: '#fcf7ea',
+      paperBg: '#fbf8f1',
+      badgeBg: '#b45309',
       badgeText: '#ffffff',
-      borderTint: '#fde68a',
+      borderTint: '#e7d29d',
     },
   },
   {
     id: 'sunset_coral',
-    name_bn: 'সানসেট কোরাল মডার্ন',
-    name_en: 'Sunset Coral Modern',
+    name_bn: 'কর্ডোবা রুবি ও গোল্ড আর্চ',
+    name_en: 'Cordoba Ruby & Gold Arch',
     orientation: 'vertical',
-    category_bn: 'আধুনিক স্কুল ও কিন্ডারগার্টেন',
-    description_bn: 'উজ্জ্বল কোরাল-রোজ ও ট্যাঞ্জারিন ওয়েভ হেডার, রঙিন ফটো রিং',
-    swatches: ['#e11d48', '#f97316', '#facc15'],
+    patternKind: 'mashrabiya',
+    category_bn: 'ইসলামিক একাডেমি ও স্কুল',
+    description_bn: 'রাজকীয় বারগান্ডি-রুবি ও অ্যান্টিক গোল্ড মাশরাবিয়া জালি, মিহরাব খিলান ও পরিষ্কার তথ্য গ্রিড',
+    swatches: ['#881337', '#b45309', '#f59e0b'],
     palette: {
-      primary: '#e11d48',
-      secondary: '#9f1239',
-      accent: '#f97316',
-      headerStart: '#e11d48',
-      headerEnd: '#f97316',
-      surfaceTint: '#fff1f2',
-      badgeBg: '#e11d48',
+      primary: '#881337',
+      secondary: '#4c0519',
+      accent: '#d97706',
+      goldFoil: '#f3c155',
+      headerStart: '#9f1239',
+      headerEnd: '#581122',
+      surfaceTint: '#fdf2f4',
+      paperBg: '#fffdfa',
+      badgeBg: '#b45309',
       badgeText: '#ffffff',
-      borderTint: '#fecdd3',
+      borderTint: '#f5c7d0',
     },
   },
   {
     id: 'sapphire_sky',
-    name_bn: 'সফায়ার স্কাই ডায়নামিক',
-    name_en: 'Sapphire Sky Dynamic',
+    name_bn: 'অটোমান ল্যাপিস ও গোল্ড',
+    name_en: 'Ottoman Lapis & Gold',
     orientation: 'vertical',
-    category_bn: 'জেনারেল স্কুল ও ক্যাডেট',
-    description_bn: 'কোবাল্ট-ব্লু ও সায়ান অ্যাঙ্গেল্ড হেডার, পরিষ্কার আধুনিক তথ্য কার্ড',
-    swatches: ['#1d4ed8', '#0284c7', '#06b6d4'],
+    patternKind: 'ottoman',
+    category_bn: 'ক্যাডেট, স্কুল ও কলেজ',
+    description_bn: 'গভীর অটোমান ল্যাপিস-নেভি, সোনালি ১২-কোণা তারকা জালি ও আধুনিক উচ্চ-কন্ট্রাস্ট একাডেমিক কার্ড',
+    swatches: ['#1e3a8a', '#0f172a', '#d4a017'],
     palette: {
-      primary: '#1d4ed8',
-      secondary: '#1e3a8a',
-      accent: '#06b6d4',
-      headerStart: '#1d4ed8',
-      headerEnd: '#0284c7',
-      surfaceTint: '#eff6ff',
-      badgeBg: '#0284c7',
+      primary: '#1e3a8a',
+      secondary: '#0f172a',
+      accent: '#d4a017',
+      goldFoil: '#eab949',
+      headerStart: '#1e3a8a',
+      headerEnd: '#0f1f4b',
+      surfaceTint: '#eff4fc',
+      paperBg: '#fcfdff',
+      badgeBg: '#1e3a8a',
       badgeText: '#ffffff',
-      borderTint: '#bfdbfe',
+      borderTint: '#c4d7f5',
     },
   },
   {
     id: 'aurora_landscape',
-    name_bn: 'অরোরা ল্যান্ডস্কেপ প্রো',
-    name_en: 'Aurora Landscape Pro',
+    name_bn: 'সামারকন্দ ফিরোজা ল্যান্ডস্কেপ',
+    name_en: 'Samarkand Turquoise Landscape',
     orientation: 'horizontal',
-    category_bn: 'স্মার্ট স্কুল, কলেজ ও পলিটেকনিক',
-    description_bn: 'চওড়া ল্যান্ডস্কেপ কার্ড, ভায়োলেট-ইন্ডিগো-টিল অরোরা ব্যানার',
-    swatches: ['#4f46e5', '#7c3aed', '#0d9488'],
+    patternKind: 'girih',
+    category_bn: 'স্মার্ট মাদ্রাসা, স্কুল ও কলেজ',
+    description_bn: 'চওড়া ল্যান্ডস্কেপ কার্ড, ফিরোজা-ল্যাপিস গিরিহ ব্যানার, রুব এল হিজব সিল ও মাশরাবিয়া বর্ডার',
+    swatches: ['#0f766e', '#1e3a8a', '#d4a017'],
     palette: {
-      primary: '#4f46e5',
-      secondary: '#312e81',
-      accent: '#0d9488',
-      headerStart: '#4f46e5',
-      headerEnd: '#0d9488',
-      surfaceTint: '#eef2ff',
-      badgeBg: '#4f46e5',
+      primary: '#0f766e',
+      secondary: '#134e4a',
+      accent: '#d4a017',
+      goldFoil: '#eab949',
+      headerStart: '#1e3a8a',
+      headerEnd: '#0f766e',
+      surfaceTint: '#eef8f7',
+      paperBg: '#fdfefe',
+      badgeBg: '#0f766e',
       badgeText: '#ffffff',
-      borderTint: '#c7d2fe',
+      borderTint: '#b9e2dd',
     },
   },
   {
     id: 'solar_ribbon',
-    name_bn: 'সোলার গোল্ড রিবন',
-    name_en: 'Solar Gold Ribbon',
+    name_bn: 'মদিনা গোল্ডেন রিবন',
+    name_en: 'Madina Golden Ribbon',
     orientation: 'horizontal',
+    patternKind: 'mashrabiya',
     category_bn: 'মাদ্রাসা ও উচ্চ মাধ্যমিক',
-    description_bn: 'চওড়া ল্যান্ডস্কেপ কার্ড, রুবি-ক্রিমসন ও গোল্ড সাইড রিবন স্টাইল',
-    swatches: ['#be123c', '#d97706', '#fbbf24'],
+    description_bn: 'চওড়া আইভরি কার্ড, বাম পাশে গোল্ড-এমবসড মাশরাবিয়া সাইড রিবন ও সিকিউরিটি জ্যামিতিক ফুটার',
+    swatches: ['#065f46', '#92400e', '#eab308'],
     palette: {
-      primary: '#be123c',
-      secondary: '#881337',
-      accent: '#d97706',
-      headerStart: '#be123c',
-      headerEnd: '#d97706',
-      surfaceTint: '#fef2f2',
-      badgeBg: '#d97706',
+      primary: '#065f46',
+      secondary: '#052e16',
+      accent: '#b45309',
+      goldFoil: '#e5b84b',
+      headerStart: '#065f46',
+      headerEnd: '#064e3b',
+      surfaceTint: '#faf6ec',
+      paperBg: '#fffdf8',
+      badgeBg: '#b45309',
       badgeText: '#ffffff',
-      borderTint: '#fecdd3',
+      borderTint: '#e5d3a4',
     },
   },
 ];
@@ -163,6 +185,29 @@ export function resolveIdCardTemplateId(raw?: string | null): IdCardTemplateId {
     return raw as IdCardTemplateId;
   }
   return 'emerald_arch';
+}
+
+export function resolveRoleIdCardTemplateId(
+  documentType: string,
+  institution?: Partial<Institution> | null,
+  templateOverride?: string | null
+): IdCardTemplateId {
+  if (templateOverride) {
+    return resolveIdCardTemplateId(templateOverride);
+  }
+  if (documentType === 'Teacher ID Card') {
+    return resolveIdCardTemplateId(
+      institution?.teacher_id_card_template || institution?.id_card_template
+    );
+  }
+  if (documentType === 'Staff ID Card') {
+    return resolveIdCardTemplateId(
+      institution?.staff_id_card_template ||
+        institution?.teacher_id_card_template ||
+        institution?.id_card_template
+    );
+  }
+  return resolveIdCardTemplateId(institution?.id_card_template);
 }
 
 export function getIdCardTemplateMeta(raw?: string | null): IdCardTemplateMeta {
@@ -237,12 +282,14 @@ export function resolveIdCardPalette(
     primary: brandPrimary,
     secondary: brandSecondary,
     accent: brandAccent,
+    goldFoil: brandAccent,
     headerStart: brandPrimary,
     headerEnd: brandSecondary,
-    surfaceTint: hexToRgba(brandPrimary, 0.08),
+    surfaceTint: hexToRgba(brandPrimary, 0.07),
+    paperBg: meta.palette.paperBg,
     badgeBg: brandAccent,
     badgeText: getReadableTextOnHex(brandAccent),
-    borderTint: hexToRgba(brandPrimary, 0.25),
+    borderTint: hexToRgba(brandPrimary, 0.24),
   };
 }
 

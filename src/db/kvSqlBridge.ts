@@ -1,23 +1,45 @@
-import { createPool, isSqlAvailable, isSqlConfigured } from './index.ts';
+import { createPool, isSqlAvailable, isSqlConfigured, isSqlConnectionError } from './index.ts';
 
 let kvTableReady = false;
+let kvTableCheckErrorLogged = false;
 
-async function ensureKvTable(): Promise<boolean> {
+export async function ensureKvTableReady(): Promise<boolean> {
   if (!isSqlConfigured || !isSqlAvailable()) return false;
   if (kvTableReady) return true;
+  const pool = createPool();
+  if (!pool) return false;
   try {
-    const pool = createPool();
-    if (!pool) return false;
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS app_kv_store (
-        store_key TEXT PRIMARY KEY,
-        payload JSONB NOT NULL,
-        updated_at TIMESTAMP DEFAULT NOW()
-      );
-    `);
+    // Check read access first so non-admin DB users (without CREATE privilege on public schema) succeed
+    await pool.query('SELECT 1 FROM app_kv_store LIMIT 1');
     kvTableReady = true;
+    kvTableCheckErrorLogged = false;
     return true;
-  } catch {
+  } catch (probeErr: any) {
+    // Only attempt DDL fallback when the table genuinely does not exist (PostgreSQL 42P01)
+    if (probeErr?.code === '42P01') {
+      try {
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS app_kv_store (
+            store_key TEXT PRIMARY KEY,
+            payload JSONB NOT NULL,
+            updated_at TIMESTAMP DEFAULT NOW()
+          );
+        `);
+        kvTableReady = true;
+        kvTableCheckErrorLogged = false;
+        return true;
+      } catch (ddlErr: any) {
+        if (!kvTableCheckErrorLogged) {
+          kvTableCheckErrorLogged = true;
+          console.warn('[kvSqlBridge] app_kv_store missing and DDL fallback unavailable:', ddlErr?.code || ddlErr?.message);
+        }
+        return false;
+      }
+    }
+    if (!kvTableCheckErrorLogged) {
+      kvTableCheckErrorLogged = true;
+      console.warn('[kvSqlBridge] app_kv_store probe failed:', probeErr?.code || probeErr?.message);
+    }
     return false;
   }
 }
@@ -28,7 +50,7 @@ async function ensureKvTable(): Promise<boolean> {
  */
 export async function readSqlKvJson<T = unknown>(storeKey: string): Promise<T | null> {
   try {
-    const ready = await ensureKvTable();
+    const ready = await ensureKvTableReady();
     if (!ready) return null;
     const pool = createPool();
     if (!pool) return null;
@@ -46,11 +68,22 @@ export async function readSqlKvJson<T = unknown>(storeKey: string): Promise<T | 
 /**
  * Atomically upserts a JSON payload into PostgreSQL app_kv_store (parameterized query).
  * Safe no-op when PostgreSQL is not configured or temporarily unavailable.
+ * When `options.throwOnSqlError` is true, non-connection SQL write errors are logged and rethrown.
  */
-export async function writeSqlKvJson(storeKey: string, payload: unknown): Promise<boolean> {
+export async function writeSqlKvJson(
+  storeKey: string,
+  payload: unknown,
+  options?: { throwOnSqlError?: boolean }
+): Promise<boolean> {
   try {
-    const ready = await ensureKvTable();
-    if (!ready) return false;
+    if (!isSqlConfigured || !isSqlAvailable()) return false;
+    const ready = await ensureKvTableReady();
+    if (!ready) {
+      if (options?.throwOnSqlError) {
+        throw new Error(`app_kv_store unavailable for key "${storeKey}"`);
+      }
+      return false;
+    }
     const pool = createPool();
     if (!pool) return false;
     await pool.query(
@@ -61,7 +94,11 @@ export async function writeSqlKvJson(storeKey: string, payload: unknown): Promis
       [storeKey, JSON.stringify(payload)]
     );
     return true;
-  } catch {
+  } catch (err: any) {
+    console.error(`[kvSqlBridge] Failed to write "${storeKey}":`, err?.code || err?.message || err);
+    if (options?.throwOnSqlError && !isSqlConnectionError(err)) {
+      throw err;
+    }
     return false;
   }
 }

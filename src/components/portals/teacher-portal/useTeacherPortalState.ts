@@ -117,9 +117,9 @@ export function useTeacherPortalState() {
     (a) => String(a.status || '').toLowerCase() === 'leave'
   ).length;
 
-  const handleUpdateTeacherPhoto = (nextPhotoUrl: string) => {
-    if (!teacher) return;
-    updateTeacher(teacher.id, { photo_url: nextPhotoUrl.trim() });
+  const handleUpdateTeacherPhoto = async (nextPhotoUrl: string) => {
+    if (!teacher) return false;
+    return await updateTeacher(teacher.id, { photo_url: nextPhotoUrl.trim() });
   };
 
   return {

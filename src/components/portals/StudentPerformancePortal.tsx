@@ -9,7 +9,7 @@ import {
   validateVideoFileWithMagicBytes,
 } from '../../utils/fileCompression';
 import { isSafeClientUrl } from '../../utils/urlSanitizer';
-import { extractYouTubeId, getSamplePresets } from './student-performance/studentPerformanceHelpers';
+import { extractYouTubeId } from './student-performance/studentPerformanceHelpers';
 import { PerformanceHeaderAndFilters } from './student-performance/PerformanceHeaderAndFilters';
 import { PerformanceGalleryGrid } from './student-performance/PerformanceGalleryGrid';
 import { PerformanceUploadModal } from './student-performance/PerformanceUploadModal';
@@ -243,8 +243,8 @@ export const StudentPerformancePortal: React.FC = () => {
     setFormTitle('');
     setFormCategory(isMadrasa ? 'Qiraat' : 'Academic');
     setFormMediaType('photo');
-    setFormMediaUrl('https://images.unsplash.com/photo-1585036156171-384164a8c675?w=1000&auto=format&fit=crop&q=80');
-    setFormThumbnailUrl('https://images.unsplash.com/photo-1585036156171-384164a8c675?w=500&auto=format&fit=crop&q=80');
+    setFormMediaUrl('');
+    setFormThumbnailUrl('');
     setFormDate(new Date().toISOString().split('T')[0]);
     setFormBadge('Outstanding');
     setFormScore('95');
@@ -452,8 +452,6 @@ export const StudentPerformancePortal: React.FC = () => {
     return list;
   }, [students, formClassId, studentSearchInForm]);
 
-  const samplePresets = useMemo(() => getSamplePresets(isMadrasa), [isMadrasa]);
-
   return (
     <div className="space-y-6 font-bangla animate-in fade-in duration-300">
       <PerformanceHeaderAndFilters
@@ -502,7 +500,6 @@ export const StudentPerformancePortal: React.FC = () => {
         isMadrasa={isMadrasa}
         classes={classes}
         studentsForModal={studentsForModal}
-        samplePresets={samplePresets}
         formClassId={formClassId}
         setFormClassId={setFormClassId}
         formStudentIds={formStudentIds}

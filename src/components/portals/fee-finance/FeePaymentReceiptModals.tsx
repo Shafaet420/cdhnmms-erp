@@ -10,6 +10,7 @@ import {
   getInvoiceDueAmount,
   isInvoiceCancelled,
 } from './feeFinanceHelpers';
+import { ActionSubmitButton } from '../../common/SubmitActionControls';
 
 interface FeePaymentReceiptModalsProps {
   institution: any;
@@ -266,8 +267,10 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
                 <span>বকেয়া ফি আদায় (Collect Remaining Due)</span>
               </h3>
               <button
+                type="button"
+                disabled={isSubmittingPayment}
                 onClick={() => setCollectingDueInvoice(null)}
-                className="p-1 rounded-lg text-amber-100 hover:bg-white/10 cursor-pointer"
+                className="p-1 rounded-lg text-amber-100 hover:bg-white/10 cursor-pointer disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -340,19 +343,20 @@ export const FeePaymentReceiptModals: React.FC<FeePaymentReceiptModalsProps> = (
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
+                  disabled={isSubmittingPayment}
                   onClick={() => setCollectingDueInvoice(null)}
-                  className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                  className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer disabled:opacity-50"
                 >
                   বাতিল
                 </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingPayment || duePaymentAmount <= 0}
-                  className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>{isSubmittingPayment ? 'প্রসেস হচ্ছে...' : 'আদায় সম্পন্ন করুন'}</span>
-                </button>
+                <ActionSubmitButton
+                  isSubmitting={isSubmittingPayment}
+                  disabled={duePaymentAmount <= 0}
+                  label="আদায় সম্পন্ন করুন"
+                  loadingLabel="প্রসেস হচ্ছে..."
+                  icon={<Check className="w-4 h-4" />}
+                  className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold shadow-sm cursor-pointer"
+                />
               </div>
             </form>
           </div>

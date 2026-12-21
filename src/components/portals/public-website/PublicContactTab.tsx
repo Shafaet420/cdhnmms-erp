@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Clock, Mail, MapPin, Phone } from 'lucide-react';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface PublicContactTabProps {
   institution: any;
@@ -19,7 +20,7 @@ export const PublicContactTab: React.FC<PublicContactTabProps> = ({
   showToast,
 }) => {
   const [inquiryForm, setInquiryForm] = useState({ name: '', mobile: '', subject: '', message: '' });
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isSubmitting, runWithLock } = useSubmitLock();
 
   const handleInquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,42 +34,41 @@ export const PublicContactTab: React.FC<PublicContactTabProps> = ({
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      const res = await fetch('/api/public/inquiries', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-institution-id': institution?.id || 'inst-001',
-        },
-        body: JSON.stringify({ name, mobile, subject, message }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        showToast(json?.error || json?.message || 'বার্তা পাঠানো যায়নি। অনুগ্রহ করে তথ্য যাচাই করুন।', 'error');
-        return;
-      }
-
-      if (addPortalNotification) {
-        addPortalNotification({
-          institution_id: institution?.id || 'inst-001',
-          title: `ওয়েবসাইট অনুসন্ধান: ${subject}`,
-          message: `প্রেরক: ${name} (${mobile}) — ${message}`,
-          category: 'general',
-          target_portal: 'admin',
-          target_roles: ['super_admin', 'principal', 'admission_officer'],
+    await runWithLock(async () => {
+      try {
+        const res = await fetch('/api/public/inquiries', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-institution-id': institution?.id || 'inst-001',
+          },
+          body: JSON.stringify({ name, mobile, subject, message }),
         });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(json?.error || json?.message || 'বার্তা পাঠানো যায়নি। অনুগ্রহ করে তথ্য যাচাই করুন।', 'error');
+          return;
+        }
+
+        if (addPortalNotification) {
+          addPortalNotification({
+            institution_id: institution?.id || 'inst-001',
+            title: `ওয়েবসাইট অনুসন্ধান: ${subject}`,
+            message: `প্রেরক: ${name} (${mobile}) — ${message}`,
+            category: 'general',
+            target_portal: 'admin',
+            target_roles: ['super_admin', 'principal', 'admission_officer'],
+          });
+        }
+        setInquiryForm({ name: '', mobile: '', subject: '', message: '' });
+        showToast(
+          json?.message || 'আপনার বার্তাটি সফলভাবে প্রতিষ্ঠানের দপ্তরে পাঠানো হয়েছে। আমরা শীঘ্রই যোগাযোগ করব।',
+          'success'
+        );
+      } catch {
+        showToast('সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।', 'error');
       }
-      setInquiryForm({ name: '', mobile: '', subject: '', message: '' });
-      showToast(
-        json?.message || 'আপনার বার্তাটি সফলভাবে প্রতিষ্ঠানের দপ্তরে পাঠানো হয়েছে। আমরা শীঘ্রই যোগাযোগ করব।',
-        'success'
-      );
-    } catch {
-      showToast('সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।', 'error');
-    } finally {
-      setIsSubmitting(false);
-    }
+    });
   };
 
   return (
@@ -194,13 +194,12 @@ export const PublicContactTab: React.FC<PublicContactTabProps> = ({
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="px-6 py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-70 text-white rounded-xl font-bold transition-colors shadow-xs cursor-pointer"
-            >
-              {isSubmitting ? 'বার্তা পাঠানো হচ্ছে...' : 'বার্তা পাঠান (Send Message)'}
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="বার্তা পাঠান (Send Message)"
+              loadingLabel="বার্তা পাঠানো হচ্ছে..."
+              className="px-6 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold shadow-xs cursor-pointer"
+            />
           </form>
         </div>
       </div>

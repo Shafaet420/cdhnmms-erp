@@ -36,8 +36,10 @@ export const QuestionPaperPrintPreview: React.FC<QuestionPaperPrintPreviewProps>
 
         <div className="flex items-center gap-2">
           <button
+            type="button"
+            disabled={!currentPaper}
             onClick={() => setShowAnswerKey(!showAnswerKey)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
               showAnswerKey
                 ? 'bg-emerald-600 text-white border-emerald-600'
                 : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
@@ -48,12 +50,14 @@ export const QuestionPaperPrintPreview: React.FC<QuestionPaperPrintPreviewProps>
           </button>
 
           <button
+            type="button"
+            disabled={!currentPaper}
             onClick={() => {
-              if (printRef.current) {
-                printElement(printRef.current, `${currentPaper?.title || 'Question-Paper'}`);
+              if (printRef.current && currentPaper) {
+                printElement(printRef.current, `${currentPaper.title || 'Question-Paper'}`);
               }
             }}
-            className="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1.5 cursor-pointer transition-all"
+            className="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Printer className="w-3.5 h-3.5" />
             প্রিন্ট / PDF ডাউনলোড
@@ -62,7 +66,19 @@ export const QuestionPaperPrintPreview: React.FC<QuestionPaperPrintPreviewProps>
       </div>
 
       {/* Authentic Printable Question Paper Layout */}
-      {currentPaper && (
+      {!currentPaper ? (
+        <div className="bg-white dark:bg-slate-800 p-12 rounded-2xl border border-slate-200 dark:border-slate-700 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-purple-50 dark:bg-purple-950/50 text-purple-600 flex items-center justify-center mx-auto">
+            <FileText className="w-6 h-6" />
+          </div>
+          <h4 className="font-bold text-slate-900 dark:text-white text-sm">
+            এখনো কোনো প্রশ্নপত্র তৈরি বা নির্বাচন করা হয়নি
+          </h4>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+            বাম পাশের কনফিগারেশন থেকে শ্রেণি, বিষয় ও ফরম্যাট নির্বাচন করে সরাসরি <strong>Gemini AI</strong> দিয়ে নতুন প্রশ্নপত্র তৈরি করুন অথবা আপনার প্রতিষ্ঠানের <strong>প্রশ্নব্যাংক</strong> থেকে প্রশ্নপত্র সংকলন করুন।
+          </p>
+        </div>
+      ) : (
         <div
           ref={printRef}
           className="bg-white text-slate-900 p-8 sm:p-12 rounded-2xl border border-slate-300 shadow-md font-sans text-sm print:m-0 print:p-6 print:border-none print:shadow-none print:w-full"

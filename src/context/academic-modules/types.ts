@@ -33,11 +33,11 @@ export interface AcademicPeopleModuleType {
     payload: { reason: string; unpaidDueAmount: number; acknowledgedDues: boolean }
   ) => Promise<boolean>;
   deleteStudent: (id: string, reason?: string) => Promise<boolean> | boolean;
-  addTeacher: (data: any) => any;
-  updateTeacher: (id: string, updated: any) => void;
+  addTeacher: (data: any) => Promise<Teacher | null> | Teacher | null;
+  updateTeacher: (id: string, updated: any) => Promise<boolean> | boolean;
   deleteTeacher: (id: string, reason?: string) => Promise<boolean> | boolean;
-  addStaff: (data: any) => any;
-  updateStaff: (id: string, updated: any) => void;
+  addStaff: (data: any) => Promise<Staff | null> | Staff | null;
+  updateStaff: (id: string, updated: any) => Promise<boolean> | boolean;
   deleteStaff: (id: string, reason?: string) => Promise<boolean> | boolean;
 }
 

@@ -2,6 +2,7 @@ import type { Express } from 'express';
 import {
   verifyTenantGuard,
   requireRoles,
+  ensureAuthStoresHydrated,
   verifyServerSessionToken,
   CMS_WRITE_ROLES,
   type AuthRequest,
@@ -428,6 +429,7 @@ export function registerCmsRoutes(app: Express) {
 
   app.get('/api/website-config/all', async (req, res) => {
     try {
+      await ensureAuthStoresHydrated();
       const sessionToken = String(req.headers['x-session-token'] || extractSessionCookie(req) || '');
       const verifiedSession = verifyServerSessionToken(sessionToken);
       const hasValidSuperSession = Boolean(

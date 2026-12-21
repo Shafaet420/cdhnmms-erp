@@ -69,7 +69,11 @@ export const HeaderSecurityModal: React.FC<HeaderSecurityModalProps> = ({
                 disabled={!isSupported}
                 onChange={async (e) => {
                   if (e.target.checked) {
-                    const res = await registerBiometrics(userId || 'demo');
+                    if (!userId) {
+                      showToast('বায়োমেট্রিক নিবন্ধনের জন্য অনুগ্রহ করে পুনরায় লগইন করুন।', 'warning');
+                      return;
+                    }
+                    const res = await registerBiometrics(userId);
                     if (res.success) {
                       showToast(res.message, 'success');
                     } else {

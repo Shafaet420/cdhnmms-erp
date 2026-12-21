@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Institution, PayrollRecord, Staff, Teacher } from '../../../types';
-import { Plus, X } from 'lucide-react';
+import { Plus, Save, X } from 'lucide-react';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CustomPayrollEntryModalProps {
   institution: Institution;
@@ -9,7 +10,7 @@ interface CustomPayrollEntryModalProps {
   currentYear: number;
   teachers: Teacher[];
   staffList: Staff[];
-  onAddPayrollRecord: (record: Omit<PayrollRecord, 'id' | 'payslip_no'>) => PayrollRecord | void;
+  onAddPayrollRecord: (record: Omit<PayrollRecord, 'id' | 'payslip_no'>) => Promise<PayrollRecord | void> | PayrollRecord | void;
   showToast: (msg: string, type?: any) => void;
   onClose: () => void;
 }
@@ -65,8 +66,11 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
     (Number(customForm.attendance_deduction) || 0) -
     (Number(customForm.provident_fund) || 0);
 
-  const handleSaveCustom = (e: React.FormEvent) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
+  const handleSaveCustom = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const teacher = teachers.find((t) => t.teacher_id === customForm.person_id);
     const staff = staffList.find((s) => s.employee_id === customForm.person_id);
     const person = teacher || staff;
@@ -94,31 +98,33 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
       return;
     }
 
-    const created = onAddPayrollRecord({
-      institution_id: institution.id,
-      person_id: customForm.person_id,
-      person_name: person.name_bn,
-      person_type: teacher ? 'teacher' : 'staff',
-      designation: person.designation,
-      month: customForm.month,
-      year: currentYear,
-      basic_salary: Number(customForm.basic_salary),
-      housing_allowance: Number(customForm.housing_allowance),
-      medical_allowance: Number(customForm.medical_allowance),
-      special_bonus: Number(customForm.special_bonus),
-      attendance_deduction: Number(customForm.attendance_deduction),
-      advance_deduction: 0,
-      provident_fund: Number(customForm.provident_fund),
-      net_salary: computedNetSalary,
-      payment_method: 'Cash',
-      payment_date: '',
-      status: 'Pending',
-      remarks: customForm.remarks || `${customForm.month} এর কাস্টম বেতন এন্ট্রি`,
-    });
+    await runWithLock(async () => {
+      const created = await onAddPayrollRecord({
+        institution_id: institution.id,
+        person_id: customForm.person_id,
+        person_name: person.name_bn,
+        person_type: teacher ? 'teacher' : 'staff',
+        designation: person.designation,
+        month: customForm.month,
+        year: currentYear,
+        basic_salary: Number(customForm.basic_salary),
+        housing_allowance: Number(customForm.housing_allowance),
+        medical_allowance: Number(customForm.medical_allowance),
+        special_bonus: Number(customForm.special_bonus),
+        attendance_deduction: Number(customForm.attendance_deduction),
+        advance_deduction: 0,
+        provident_fund: Number(customForm.provident_fund),
+        net_salary: computedNetSalary,
+        payment_method: 'Cash',
+        payment_date: '',
+        status: 'Pending',
+        remarks: customForm.remarks || `${customForm.month} এর কাস্টম বেতন এন্ট্রি`,
+      });
 
-    if (!created || (created as PayrollRecord).id) {
-      onClose();
-    }
+      if (!created || (created as PayrollRecord).id) {
+        onClose();
+      }
+    });
   };
 
   return (
@@ -130,14 +136,16 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
             কাস্টম বেতন এন্ট্রি যুক্ত করুন
           </h3>
           <button
+            type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-full"
+            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-full disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSaveCustom} className="space-y-3 text-xs">
+        <form noValidate onSubmit={handleSaveCustom} className="space-y-3 text-xs">
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
               শিক্ষক / কর্মকর্তা নির্বাচন করুন:
@@ -323,18 +331,20 @@ export const CustomPayrollEntryModal: React.FC<CustomPayrollEntryModalProps> = (
           <div className="flex gap-2 pt-2">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer"
+              className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
               disabled={computedNetSalary <= 0}
-              className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
-            >
-              সংরক্ষণ করুন
-            </button>
+              label="সংরক্ষণ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Save className="w-3.5 h-3.5" />}
+              className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+            />
           </div>
         </form>
       </div>

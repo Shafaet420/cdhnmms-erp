@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { AcademicClass, Exam, Teacher } from '../../../types';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 export interface SeatingRoomConfigRow {
   room_no: string;
@@ -24,7 +25,7 @@ interface ExamSeatingGeneratorModalProps {
   setRoomsConfig: React.Dispatch<React.SetStateAction<SeatingRoomConfigRow[]>>;
   onAddRoomRow: () => void;
   onRemoveRoomRow: (index: number) => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -45,6 +46,13 @@ export const ExamSeatingGeneratorModal: React.FC<ExamSeatingGeneratorModalProps>
   onSubmit,
   onClose,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runWithLock(() => onSubmit(e));
+  };
+
   const totalConfiguredSeats = roomsConfig.reduce(
     (sum, r) => sum + Math.max(1, Number(r.benches) || 1) * Math.max(1, Number(r.per_bench) || 2),
     0
@@ -75,14 +83,16 @@ export const ExamSeatingGeneratorModal: React.FC<ExamSeatingGeneratorModalProps>
             </h3>
           </div>
           <button
+            type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-full"
+            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-full disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={onSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleFormSubmit} className="space-y-4 text-xs">
           {/* Exam */}
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -274,17 +284,18 @@ export const ExamSeatingGeneratorModal: React.FC<ExamSeatingGeneratorModalProps>
           <div className="flex gap-2 pt-2">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold"
+              className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
-              className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-xs transition-colors"
-            >
-              সিটিং প্ল্যান তৈরি করুন
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="সিটিং প্ল্যান তৈরি করুন"
+              loadingLabel="তৈরি হচ্ছে..."
+              className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-xs"
+            />
           </div>
         </form>
       </div>

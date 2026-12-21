@@ -1,7 +1,9 @@
+import crypto from 'crypto';
 import type { Express } from 'express';
 import {
   verifyTenantGuard,
   requireRoles,
+  ensureAuthStoresHydrated,
   verifyServerSessionToken,
   ACADEMIC_WRITE_ROLES,
   FINANCE_WRITE_ROLES,
@@ -373,6 +375,7 @@ export function registerSettingsBundleRoutes(app: Express) {
   // -------------------------------------------------------------
   app.get('/api/settings/bundle', async (req, res) => {
     try {
+      await ensureAuthStoresHydrated();
       const tenantId = resolveInstitutionStringId(extractTenantId(req) || 'inst-001');
       const bundle = await getTenantSettingsBundle(tenantId);
 
@@ -1133,18 +1136,26 @@ export function registerSettingsBundleRoutes(app: Express) {
       if (body.hmac_secret_salt !== undefined) {
         const salt = typeof body.hmac_secret_salt === 'string' ? body.hmac_secret_salt.trim() : '';
         if (salt === DEFAULT_INSTITUTION_HMAC_SALT) {
-          return res.status(400).json({
-            success: false,
-            error: 'পাবলিক ডিফল্ট HMAC সল্ট ব্যবহার করা যাবে না। অনুগ্রহ করে নতুন র‍্যান্ডম কী জেনারেট করুন।',
-          });
-        }
-        if (salt && (salt.length < 16 || salt.length > 128 || /\s/.test(salt))) {
+          const existingBundle = await getTenantSettingsBundle(tenantId);
+          const currentStoredSalt = String(existingBundle?.securitySettings?.hmac_secret_salt || '').trim();
+          if (!currentStoredSalt || currentStoredSalt === DEFAULT_INSTITUTION_HMAC_SALT) {
+            // Seamlessly upgrade legacy default seed salt to a tenant-unique CSPRNG salt
+            // instead of blocking unrelated security policy saves with 400.
+            securityUpdate.hmac_secret_salt = crypto.randomBytes(24).toString('hex');
+          } else {
+            return res.status(400).json({
+              success: false,
+              error: 'পাবলিক ডিফল্ট HMAC সল্ট ব্যবহার করা যাবে না। অনুগ্রহ করে নতুন র‍্যান্ডম কী জেনারেট করুন।',
+            });
+          }
+        } else if (salt && (salt.length < 16 || salt.length > 128 || /\s/.test(salt))) {
           return res.status(400).json({
             success: false,
             error: 'HMAC সিক্রেট কী ১৬ থেকে ১২৮ অক্ষরের মধ্যে হতে হবে এবং স্পেস থাকতে পারবে না।',
           });
+        } else if (salt) {
+          securityUpdate.hmac_secret_salt = salt;
         }
-        if (salt) securityUpdate.hmac_secret_salt = salt;
       }
 
       if (body.maintenance_mode !== undefined) {

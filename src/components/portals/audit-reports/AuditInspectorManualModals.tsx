@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { AuditLog, Institution, LogSeverity } from '../../../types';
 import { getSeverityBadge, ManualAuditFormState } from './auditReportHelpers';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface AuditLogInspectorModalProps {
   inspectingLog: AuditLog | null;
@@ -222,7 +223,7 @@ interface ManualAuditEntryModalProps {
   manualForm: ManualAuditFormState;
   setManualForm: (form: ManualAuditFormState) => void;
   onClose: () => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent) => void | Promise<void>;
 }
 
 export const ManualAuditEntryModal: React.FC<ManualAuditEntryModalProps> = ({
@@ -232,7 +233,14 @@ export const ManualAuditEntryModal: React.FC<ManualAuditEntryModalProps> = ({
   onClose,
   onSubmit,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   if (!isOpen) return null;
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runWithLock(() => onSubmit(e));
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
@@ -245,14 +253,16 @@ export const ManualAuditEntryModal: React.FC<ManualAuditEntryModalProps> = ({
             </h3>
           </div>
           <button
+            type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={onSubmit} className="p-5 space-y-4 text-xs">
+        <form onSubmit={handleFormSubmit} className="p-5 space-y-4 text-xs">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">মডিউল</label>
@@ -329,18 +339,19 @@ export const ManualAuditEntryModal: React.FC<ManualAuditEntryModalProps> = ({
           <div className="p-4 border-t border-slate-200 dark:border-slate-700 flex justify-end gap-2 bg-slate-50 dark:bg-slate-900 -mx-5 -mb-5 mt-4">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-800 dark:text-white cursor-pointer"
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-800 dark:text-white cursor-pointer disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm cursor-pointer flex items-center gap-1.5"
-            >
-              <Check className="w-4 h-4" />
-              লগে সংরক্ষণ করুন
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="লগে সংরক্ষণ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Check className="w-4 h-4" />}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm cursor-pointer"
+            />
           </div>
         </form>
       </div>

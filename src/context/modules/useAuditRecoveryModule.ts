@@ -490,7 +490,7 @@ export const useAuditRecoveryModule = ({
               let allOk = true;
               for (const diaryEntry of diaryItems) {
                 if (!diaryEntry) continue;
-                const dRes = await postJson('/api/settings/diary', {
+                const dRes = await postJson('/api/settings/daily-diaries', {
                   ...diaryEntry,
                   institution_id: diaryEntry.institution_id || itemInstId,
                 }, 'POST');

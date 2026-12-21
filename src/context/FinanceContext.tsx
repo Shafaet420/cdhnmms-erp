@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useMemo } from '
 import { FeeStructure, FeeInvoice, AccountingTransaction, PayrollRecord } from '../types';
 import { initialFeeStructures, initialInvoices, initialTransactions, initialPayrollRecords } from '../mock/initialData';
 import { useERP } from './ERPContext';
-import { safeStorage, fetchSettingsBundle, fetchWithAuthRetry } from '../utils/safeStorage';
+import { safeStorage, fetchSettingsBundle, fetchWithAuthRetry, isValidSessionMarker } from '../utils/safeStorage';
 import { getLocalIsoDate, hasFinanceWriteAuthority, hasSensitiveHrAuthority } from '../utils/deletePermissions';
 
 interface FinanceContextType {
@@ -65,7 +65,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return initialFeeStructures;
   });
 
-  const hasValidSession = Boolean(currentSessionId && currentSessionId.startsWith('cdh_sess.v1.'));
+  const hasValidSession = Boolean(currentUserDetails?.id && isValidSessionMarker(currentSessionId));
 
   const [invoices, setInvoices] = useState<FeeInvoice[]>(() => {
     if (!hasValidSession) return [];

@@ -196,7 +196,7 @@ export const SettingsHeaderAndTabNav: React.FC<SettingsHeaderAndTabNavProps> = (
               এই লিংকে প্রবেশ করলে অভিভাবক ও দর্শনার্থীরা সরাসরি আপনার প্রতিষ্ঠানের অফিসিয়াল ওয়েবসাইট দেখতে পাবেন এবং অনুমোদিত শিক্ষক, শিক্ষার্থী ও কর্মকর্তাবৃন্দ নিজ নিজ পোর্টালে লগইন করতে পারবেন।
             </p>
             <div className="pt-2 flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-mono bg-emerald-950/90 text-amber-300 px-3 py-1.5 rounded-xl border border-emerald-700 font-bold select-all truncate max-w-full">
+              <span className="text-[11px] font-mono bg-emerald-950/90 text-amber-300 px-3 py-1.5 rounded-xl border border-emerald-700 font-bold select-text truncate max-w-full">
                 {getPublicLink ? getPublicLink(institution.id) : `/#/inst/${institution.id}`}
               </span>
               {(institution.domain || institution.subdomain) && (

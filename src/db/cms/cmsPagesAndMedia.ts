@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry } from '../index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from '../index.ts';
 import { websitePages } from '../schema.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from '../tenant.ts';
 import { cmsMemory, savePersistedCMSMediaAsync, savePersistedCMSPagesAsync } from './cmsStoreAndNormalizers.ts';
@@ -50,6 +50,7 @@ export async function createPage(data: any) {
     content: data.content,
   };
 
+  const prevPages = [...cmsMemory.pages];
   const existingIdx = cmsMemory.pages.findIndex(
     p =>
       ((p.institution_id || 'inst-001') === instStringId || p.institutionId === instNumericId) &&
@@ -99,7 +100,11 @@ export async function createPage(data: any) {
         .returning();
     });
     return result[0] || newP;
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.pages.create', err, async () => {
+      cmsMemory.pages = prevPages;
+      await savePersistedCMSPagesAsync();
+    });
     return newP;
   }
 }
@@ -108,6 +113,7 @@ export async function deletePage(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevPages = [...cmsMemory.pages];
   cmsMemory.pages = cmsMemory.pages.filter(p => {
     const isMatch = p.id === id || String(p.id) === String(id) || p.slug === id;
     if (!isMatch) return true;
@@ -133,7 +139,11 @@ export async function deletePage(id: string, tenantId?: string | number) {
       }
     });
     return { success: true };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.pages.delete', err, async () => {
+      cmsMemory.pages = prevPages;
+      await savePersistedCMSPagesAsync();
+    });
     return { success: true };
   }
 }

@@ -114,6 +114,8 @@ export interface Institution {
   secondary_color: string;
   accent_color: string;
   id_card_template?: IdCardTemplateId;
+  teacher_id_card_template?: IdCardTemplateId;
+  staff_id_card_template?: IdCardTemplateId;
   id_card_use_brand_colors?: boolean;
   subdomain?: string;
   domain?: string;
@@ -156,6 +158,7 @@ export interface WebsiteConfig {
   principal_message_bn?: string;
   principal_message_en?: string;
   office_hours_bn?: string;
+  updated_at?: string;
 }
 
 export interface User {

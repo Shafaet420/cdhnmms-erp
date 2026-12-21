@@ -331,7 +331,7 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
                         </span>
                       </td>
                       <td className="p-3 text-slate-500 font-mono text-[11px]">
-                        {notif.meta?.device_name || 'মেইন গেট ZKTeco'}
+                        {notif.meta?.device_name || 'লাইভ টার্মিনাল'}
                       </td>
                       <td className="p-3 text-center">
                         <span
@@ -424,6 +424,26 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
       </div>
 
       {/* Configured Devices Grid */}
+      {devices.length === 0 ? (
+        <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-8 rounded-2xl text-center space-y-3">
+          <div className="w-12 h-12 mx-auto rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 flex items-center justify-center">
+            <Fingerprint className="w-6 h-6" />
+          </div>
+          <h3 className="font-bold text-slate-900 dark:text-white text-sm">
+            এখনো কোনো বায়োমেট্রিক ডিভাইস যুক্ত করা হয়নি
+          </h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            আপনার প্রতিষ্ঠানের ফিঙ্গারপ্রিন্ট বা RFID হাজিরা মেশিনের নাম, আইপি এবং পোর্ট যুক্ত করে সংরক্ষণ করুন।
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowAddDevice(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer"
+          >
+            <Plus size={14} /> নতুন ডিভাইস যুক্ত করুন
+          </button>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {devices.map((dev) => (
           <div
@@ -497,6 +517,7 @@ export const AttendanceBiometricTab: React.FC<AttendanceBiometricTabProps> = ({
           </div>
         ))}
       </div>
+      )}
     </div>
   );
 };

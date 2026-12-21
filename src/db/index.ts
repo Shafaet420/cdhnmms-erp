@@ -121,6 +121,64 @@ if (isSqlConfigured && pool) {
     });
 }
 
+export function isSqlConnectionError(err: any): boolean {
+  const msg = String(err?.message || err?.cause?.message || err || '');
+  return (
+    msg.includes('SQL_COOLDOWN_ACTIVE') ||
+    msg.includes('Connection terminated') ||
+    msg.includes('timeout') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('ECONNREFUSED') ||
+    msg.includes('EPIPE') ||
+    msg.includes('Connection closed') ||
+    msg.includes('Client has encountered a connection error') ||
+    err?.code === 'ECONNRESET' ||
+    err?.code === 'ECONNREFUSED' ||
+    err?.code === 'ETIMEDOUT' ||
+    err?.code === 'ENOTFOUND' ||
+    err?.code === '57P01' ||
+    err?.code === '57P03' ||
+    err?.code === '08001' ||
+    err?.code === '08006'
+  );
+}
+
+/**
+ * Logs SQL write errors and rethrows non-connection errors (constraint/type/schema bugs)
+ * so the API never falsely returns 200 OK while PostgreSQL rejected the write (preventing split-brain).
+ * Allows graceful disk/memory fallback only when PostgreSQL is genuinely unreachable.
+ */
+export function handleSqlWriteError(context: string, err: any): void {
+  const detail = err?.code || err?.message || String(err);
+  console.error(`[DB:${context}] SQL write failed:`, detail);
+  if (!isSqlConnectionError(err)) {
+    throw err;
+  }
+}
+
+/**
+ * Same as handleSqlWriteError, plus invokes an async/sync rollback callback before rethrowing
+ * non-connection SQL errors so in-memory/disk caches stay consistent with PostgreSQL.
+ */
+export async function handleSqlWriteErrorWithRollback(
+  context: string,
+  err: any,
+  rollback?: () => void | Promise<void>
+): Promise<void> {
+  const detail = err?.code || err?.message || String(err);
+  console.error(`[DB:${context}] SQL write failed:`, detail);
+  if (!isSqlConnectionError(err)) {
+    if (rollback) {
+      try {
+        await rollback();
+      } catch (rbErr: any) {
+        console.error(`[DB:${context}] Memory rollback failed:`, rbErr?.message || rbErr);
+      }
+    }
+    throw err;
+  }
+}
+
 /**
  * Executes a database operation with bounded retry and circuit-breaker cooldown
  * on transient connection drops or timeouts (Supabase pooler / cPanel / Cloud SQL safe).
@@ -138,25 +196,7 @@ export async function withDbRetry<T = any>(queryFn: () => Promise<T>, maxRetries
       return result;
     } catch (err: any) {
       lastError = err;
-      const msg = String(err?.message || err?.cause?.message || err || '');
-      const isConnectionIssue =
-        msg.includes('Connection terminated') ||
-        msg.includes('timeout') ||
-        msg.includes('ECONNRESET') ||
-        msg.includes('ECONNREFUSED') ||
-        msg.includes('EPIPE') ||
-        msg.includes('Connection closed') ||
-        msg.includes('Client has encountered a connection error') ||
-        err?.code === 'ECONNRESET' ||
-        err?.code === 'ECONNREFUSED' ||
-        err?.code === 'ETIMEDOUT' ||
-        err?.code === 'ENOTFOUND' ||
-        err?.code === '57P01' ||
-        err?.code === '57P03' ||
-        err?.code === '08001' ||
-        err?.code === '08006';
-
-      if (!isConnectionIssue) {
+      if (!isSqlConnectionError(err)) {
         throw err;
       }
 

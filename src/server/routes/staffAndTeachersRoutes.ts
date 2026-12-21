@@ -96,6 +96,60 @@ function isCallerSelfEmployeeRecord(req: AuthRequest, record: any): boolean {
   return recordIds.some((id) => callerIds.has(id));
 }
 
+function stripUnchangedRoleAndStatusFields(existing: any, body: any) {
+  const sanitized: Record<string, any> =
+    body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : {};
+  const existingRole = String(existing?.role || existing?.metaPayload?.role || '').trim();
+  const rawExistingRoles = [
+    ...(Array.isArray(existing?.roles) ? existing.roles : []),
+    ...(Array.isArray(existing?.metaPayload?.roles) ? existing.metaPayload.roles : []),
+  ]
+    .filter(Boolean)
+    .map((r) => String(r).trim());
+  const existingRolesSorted = Array.from(
+    new Set(rawExistingRoles.length > 0 ? rawExistingRoles : existingRole ? [existingRole] : [])
+  ).sort();
+  const existingStatus = String(existing?.status || existing?.metaPayload?.status || 'active')
+    .trim()
+    .toLowerCase();
+
+  let roleChanged = false;
+  let statusChanged = false;
+
+  if (sanitized.role !== undefined) {
+    if (String(sanitized.role || '').trim() === existingRole) {
+      delete sanitized.role;
+    } else {
+      roleChanged = true;
+    }
+  }
+  if (sanitized.roles !== undefined) {
+    if (Array.isArray(sanitized.roles)) {
+      const incomingSorted = Array.from(
+        new Set(sanitized.roles.filter(Boolean).map((r: any) => String(r).trim()))
+      ).sort();
+      const sameLength = incomingSorted.length === existingRolesSorted.length;
+      const sameItems = sameLength && incomingSorted.every((r, idx) => r === existingRolesSorted[idx]);
+      if (sameItems) {
+        delete sanitized.roles;
+      } else {
+        roleChanged = true;
+      }
+    } else {
+      roleChanged = true;
+    }
+  }
+  if (sanitized.status !== undefined) {
+    if (String(sanitized.status || '').trim().toLowerCase() === existingStatus) {
+      delete sanitized.status;
+    } else {
+      statusChanged = true;
+    }
+  }
+
+  return { sanitized, roleChanged, statusChanged };
+}
+
 export function registerStaffAndTeachersRoutes(app: Express) {
   // Teachers Routes (Protected by verifyTenantGuard)
   app.get('/api/teachers', verifyTenantGuard, async (req: AuthRequest, res) => {
@@ -235,10 +289,14 @@ export function registerStaffAndTeachersRoutes(app: Express) {
       const targetIsTopAdmin = existingTeacherRoles.some(
         (r) => r === 'super_admin' || r === 'institution_admin' || r === 'principal'
       );
+      const { sanitized: diffedBody, roleChanged, statusChanged } = stripUnchangedRoleAndStatusFields(
+        existing,
+        req.body
+      );
       if (
         targetIsTopAdmin &&
         !hasDeleteAuthoritySession(req.user) &&
-        (req.body?.role !== undefined || req.body?.roles !== undefined || req.body?.status !== undefined)
+        (roleChanged || statusChanged)
       ) {
         return res.status(403).json({
           success: false,
@@ -246,7 +304,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         });
       }
 
-      const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);
+      const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, diffedBody);
       const validation = validateAndNormalizeEmployeeInput(restrictedBody, 'teacher', 'update', {
         allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
         allowRoleChanges: canEditEmployeeRoles(req),
@@ -258,6 +316,12 @@ export function registerStaffAndTeachersRoutes(app: Express) {
       }
 
       const t = await updateTeacher(targetId, validation.data, tenantId);
+      if (!t) {
+        return res.status(404).json({
+          success: false,
+          error: 'শিক্ষকের প্রোফাইল ডাটাবেসে হালনাগাদ করা সম্ভব হয়নি।',
+        });
+      }
       await syncPrincipalAfterTeacherMutation(tenantId, t, {
         photoExplicitlyUpdated: Object.prototype.hasOwnProperty.call(validation.data, 'photo_url'),
         allowRoleSync: canEditEmployeeRoles(req) && hasDeleteAuthoritySession(req.user),
@@ -471,10 +535,14 @@ export function registerStaffAndTeachersRoutes(app: Express) {
       const targetStaffIsTopAdmin = existingStaffRoles.some(
         (r) => r === 'super_admin' || r === 'institution_admin' || r === 'principal'
       );
+      const { sanitized: diffedBody, roleChanged, statusChanged } = stripUnchangedRoleAndStatusFields(
+        existing,
+        req.body
+      );
       if (
         targetStaffIsTopAdmin &&
         !hasDeleteAuthoritySession(req.user) &&
-        (req.body?.role !== undefined || req.body?.roles !== undefined || req.body?.status !== undefined)
+        (roleChanged || statusChanged)
       ) {
         return res.status(403).json({
           success: false,
@@ -482,7 +550,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         });
       }
 
-      const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, req.body);
+      const restrictedBody = sanitizeRestrictedProfileUpdateBody(req, diffedBody);
       const validation = validateAndNormalizeEmployeeInput(restrictedBody, 'staff', 'update', {
         allowSensitiveHrFields: canViewOrEditSensitiveHr(req),
         allowRoleChanges: canEditEmployeeRoles(req),
@@ -494,6 +562,12 @@ export function registerStaffAndTeachersRoutes(app: Express) {
       }
 
       const s = await updateStaff(targetId, validation.data, tenantId);
+      if (!s) {
+        return res.status(404).json({
+          success: false,
+          error: 'কর্মকর্তা/স্টাফের প্রোফাইল ডাটাবেসে হালনাগাদ করা সম্ভব হয়নি।',
+        });
+      }
 
       await appendServerAuditLog(req, {
         institution_id: tenantId,

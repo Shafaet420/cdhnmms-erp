@@ -56,16 +56,21 @@ export function usePeopleAcademicModule(params: UsePeopleAcademicParams) {
           if (prev.some((s) => s.id === item.item_data.id)) return prev;
           return [item.item_data, ...prev];
         });
+        const restoredStudentPayload = {
+          ...item.item_data,
+          ...(typeof item.item_data.photo_url === 'string' &&
+          item.item_data.photo_url.trim().toLowerCase().startsWith('data:image/svg')
+            ? { photo_url: '' }
+            : {}),
+          institution_id: targetInstId,
+          _preserve_student_id: true,
+        };
         fetchWithAuthRetry(
           '/api/students',
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ...item.item_data,
-              institution_id: targetInstId,
-              _preserve_student_id: true,
-            }),
+            body: JSON.stringify(restoredStudentPayload),
           },
           targetInstId
         ).catch((err) => console.warn('API sync fallback:', err));
@@ -130,12 +135,19 @@ export function usePeopleAcademicModule(params: UsePeopleAcademicParams) {
             prev.map((s) => {
               if (s.id === id || s.student_id === displayId) {
                 const updated = { ...s, login_disabled: false };
+                const syncBody: Record<string, any> = { ...updated };
+                if (
+                  typeof syncBody.photo_url === 'string' &&
+                  syncBody.photo_url.trim().toLowerCase().startsWith('data:image/svg')
+                ) {
+                  delete syncBody.photo_url;
+                }
                 fetchWithAuthRetry(
                   `/api/students/${encodeURIComponent(s.id)}`,
                   {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(updated),
+                    body: JSON.stringify(syncBody),
                   },
                   targetInstId
                 ).catch(() => {});

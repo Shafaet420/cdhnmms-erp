@@ -154,8 +154,13 @@ export function useStudentsSubModule({
     }
 
     const { _auto_roll, ...cleanStudentData } = data;
+    const rawCreatePhoto = String(cleanStudentData.photo_url || '').trim();
+    const safeCreatePhoto = rawCreatePhoto.toLowerCase().startsWith('data:image/svg')
+      ? ''
+      : cleanStudentData.photo_url;
     const newStudent: Student = {
       ...cleanStudentData,
+      photo_url: safeCreatePhoto,
       id: cleanStudentData.id || `std-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       institution_id: targetInst,
       student_id,
@@ -283,6 +288,17 @@ export function useStudentsSubModule({
     if (!target) return false;
     if (!checkTenantAccess(target.institution_id, 'সম্পাদনা')) return false;
     const updatedStd = { ...target, ...updated, updated_at: new Date().toISOString() };
+    const apiPayload: Record<string, any> = {
+      ...updated,
+      institution_id: updatedStd.institution_id || currentInstId,
+    };
+    if (
+      apiPayload.photo_url !== undefined &&
+      (apiPayload.photo_url === target.photo_url ||
+        String(apiPayload.photo_url).trim().toLowerCase().startsWith('data:image/svg'))
+    ) {
+      delete apiPayload.photo_url;
+    }
     const online = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
 
     if (online) {
@@ -292,7 +308,7 @@ export function useStudentsSubModule({
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(updatedStd),
+            body: JSON.stringify(apiPayload),
           },
           updatedStd.institution_id || currentInstId
         );

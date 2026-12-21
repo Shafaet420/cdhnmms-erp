@@ -111,6 +111,26 @@ if (typeof window !== 'undefined') {
       return _defaultText || '';
     };
   } catch {}
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloadingForSwUpdate = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloadingForSwUpdate) return;
+        try {
+          if (window.sessionStorage?.getItem('cdhnms_sw_reloaded') === '1') return;
+          window.sessionStorage?.setItem('cdhnms_sw_reloaded', '1');
+        } catch {}
+        reloadingForSwUpdate = true;
+        window.location.reload();
+      });
+      window.setTimeout(() => {
+        try {
+          window.sessionStorage?.removeItem('cdhnms_sw_reloaded');
+        } catch {}
+      }, 15000);
+    }
+  } catch {}
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

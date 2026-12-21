@@ -43,9 +43,21 @@ export async function mutateTenantSettingsAtomic<T = TenantSettingsRecord>(
       institution_id: instId,
       updated_at: new Date().toISOString(),
     };
+    const hadPrevRecord = Object.prototype.hasOwnProperty.call(memoryTenantSettings, instId);
+    const prevRecord = memoryTenantSettings[instId];
     memoryTenantSettings[instId] = updated;
     await savePersistedSettingsAsync(memoryTenantSettings);
-    await syncSettingsToInstitutionMeta(instId, updated);
+    try {
+      await syncSettingsToInstitutionMeta(instId, updated);
+    } catch (err) {
+      if (hadPrevRecord) {
+        memoryTenantSettings[instId] = prevRecord;
+      } else {
+        delete memoryTenantSettings[instId];
+      }
+      await savePersistedSettingsAsync(memoryTenantSettings);
+      throw err;
+    }
     return {
       updated,
       result: (outcome.result !== undefined ? outcome.result : (updated as unknown as T)),

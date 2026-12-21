@@ -2,6 +2,7 @@ import React from 'react';
 import { Megaphone, Sparkles, Share2, Send, X } from 'lucide-react';
 import { Institution } from '../../../types';
 import { NoticeFormErrors, NoticeFormState, NoticePreset } from './universalNoticeHelpers';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CreateNoticeModalProps {
   isOpen: boolean;
@@ -15,7 +16,7 @@ interface CreateNoticeModalProps {
   noticePresets: NoticePreset[];
   applyPreset: (preset: NoticePreset) => void;
   onClose: () => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent) => void | Promise<void>;
 }
 
 export const CreateNoticeModal: React.FC<CreateNoticeModalProps> = ({
@@ -32,7 +33,14 @@ export const CreateNoticeModal: React.FC<CreateNoticeModalProps> = ({
   onClose,
   onSubmit,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   if (!canManageNotices || !isOpen) return null;
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runWithLock(() => onSubmit(e));
+  };
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto flex items-start sm:items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm">
@@ -54,15 +62,16 @@ export const CreateNoticeModal: React.FC<CreateNoticeModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+            className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors disabled:opacity-50"
           >
             <X size={20} />
           </button>
         </div>
 
         {/* Modal Scrollable Body */}
-        <form noValidate onSubmit={onSubmit} className="flex flex-col flex-1 overflow-hidden min-h-0">
+        <form noValidate onSubmit={handleFormSubmit} className="flex flex-col flex-1 overflow-hidden min-h-0">
           <div className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs flex-1">
             {/* Notice Memo & Title - Most Prominent at Top */}
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 space-y-3">
@@ -325,18 +334,19 @@ export const CreateNoticeModal: React.FC<CreateNoticeModalProps> = ({
             <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={onClose}
-                className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
               >
                 বাতিল
               </button>
-              <button
-                type="submit"
-                className="flex-1 sm:flex-initial px-6 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black shadow-md flex items-center justify-center gap-2"
-              >
-                <Send size={15} />
-                <span>সার্বজনীনভাবে প্রকাশ ও প্রচার করুন</span>
-              </button>
+              <ActionSubmitButton
+                isSubmitting={isSubmitting}
+                label="সার্বজনীনভাবে প্রকাশ ও প্রচার করুন"
+                loadingLabel="প্রকাশ হচ্ছে..."
+                icon={<Send size={15} />}
+                className="flex-1 sm:flex-initial px-6 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black shadow-md"
+              />
             </div>
           </div>
         </form>

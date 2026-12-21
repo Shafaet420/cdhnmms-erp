@@ -4,6 +4,7 @@ import { initialWebsiteConfig, initialInstitutions } from '../mock/initialData.t
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
 import { getInstitutionRawById, getInstitutionsRaw, updateInstitutionDb } from './institutions.ts';
 import { withKeyLock } from '../server/concurrencyLock.ts';
+import { handleSqlWriteErrorWithRollback } from './index.ts';
 
 const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'website_configs_db.json');
 
@@ -245,12 +246,21 @@ export async function updateWebsiteConfigDb(tenantId: string | number, updated: 
       updated_at: new Date().toISOString(),
     };
 
+    const hadPrevConfig = Object.prototype.hasOwnProperty.call(memoryWebsiteConfigs, instId);
+    const prevConfig = memoryWebsiteConfigs[instId];
     memoryWebsiteConfigs[instId] = merged;
     await savePersistedWebsiteConfigsAsync(memoryWebsiteConfigs);
     try {
       await updateInstitutionDb(instId, { _website_config_sync: merged });
-    } catch {
-      // Ignore SQL metadata sync error
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('websiteConfig.sync', err, async () => {
+        if (hadPrevConfig) {
+          memoryWebsiteConfigs[instId] = prevConfig;
+        } else {
+          delete memoryWebsiteConfigs[instId];
+        }
+        await savePersistedWebsiteConfigsAsync(memoryWebsiteConfigs);
+      });
     }
     return merged;
   });

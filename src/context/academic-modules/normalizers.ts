@@ -57,7 +57,9 @@ export const normalizeStudent = (raw: any): Student => {
     gender === 'Female'
       ? 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80'
       : 'https://images.unsplash.com/photo-1543332164-6e82f355badc?w=200&auto=format&fit=crop&q=80';
-  const photoUrl = raw.photo_url || meta.photo_url || raw.photoUrl || defaultAvatar;
+  const rawPhoto = String(raw.photo_url || meta.photo_url || raw.photoUrl || '').trim();
+  const photoUrl =
+    rawPhoto && !rawPhoto.toLowerCase().startsWith('data:image/svg') ? rawPhoto : defaultAvatar;
 
   let guardianId = raw.guardian_id || meta.guardian_id;
   if (

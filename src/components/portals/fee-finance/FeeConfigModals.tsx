@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Check, Tag, X } from 'lucide-react';
 import { FeeStructure } from '../../../types';
 import { EmployeeAvatar } from '../../common/EmployeeAvatar';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface FeeConfigModalsProps {
   currentInstId: string;
@@ -11,12 +12,12 @@ interface FeeConfigModalsProps {
   isFeeModalOpen: boolean;
   setIsFeeModalOpen: (open: boolean) => void;
   editingFeeStructure: FeeStructure | null;
-  addFeeStructure: (payload: any) => void;
-  updateFeeStructure: (id: string, payload: any) => void;
+  addFeeStructure: (payload: any) => Promise<any> | any;
+  updateFeeStructure: (id: string, payload: any) => Promise<any> | any;
   isScholarshipModalOpen: boolean;
   setIsScholarshipModalOpen: (open: boolean) => void;
   scholarshipStudent: any;
-  updateStudent: (id: string, payload: any) => void;
+  updateStudent: (id: string, payload: any) => Promise<boolean> | boolean | void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
@@ -87,8 +88,12 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
     }
   }, [isScholarshipModalOpen, scholarshipStudent]);
 
-  const handleSaveFeeStructure = (e: React.FormEvent) => {
+  const { isSubmitting: isSavingFee, runWithLock: runFeeLock } = useSubmitLock();
+  const { isSubmitting: isSavingScholarship, runWithLock: runScholarshipLock } = useSubmitLock();
+
+  const handleSaveFeeStructure = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingFee) return;
     const trimmedName = feeFormNameBn.trim();
     if (!trimmedName) {
       showToast('অনুগ্রহ করে ফি এর নাম লিখুন।', 'error');
@@ -119,35 +124,37 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
       return;
     }
 
-    if (editingFeeStructure) {
-      updateFeeStructure(editingFeeStructure.id, {
-        fee_name_bn: trimmedName,
-        amount: amt,
-        fee_type: feeFormType,
-        frequency: feeFormFrequency,
-        department_id: feeFormDept,
-        class_id: effectiveClassId,
-        description: feeFormDescription.trim(),
-      });
-    } else {
-      addFeeStructure({
-        institution_id: currentInstId,
-        fee_name_bn: trimmedName,
-        amount: amt,
-        fee_type: feeFormType,
-        frequency: feeFormFrequency,
-        department_id: feeFormDept,
-        class_id: effectiveClassId,
-        description: feeFormDescription.trim(),
-        is_active: true,
-      });
-    }
-    setIsFeeModalOpen(false);
+    await runFeeLock(async () => {
+      if (editingFeeStructure) {
+        await updateFeeStructure(editingFeeStructure.id, {
+          fee_name_bn: trimmedName,
+          amount: amt,
+          fee_type: feeFormType,
+          frequency: feeFormFrequency,
+          department_id: feeFormDept,
+          class_id: effectiveClassId,
+          description: feeFormDescription.trim(),
+        });
+      } else {
+        await addFeeStructure({
+          institution_id: currentInstId,
+          fee_name_bn: trimmedName,
+          amount: amt,
+          fee_type: feeFormType,
+          frequency: feeFormFrequency,
+          department_id: feeFormDept,
+          class_id: effectiveClassId,
+          description: feeFormDescription.trim(),
+          is_active: true,
+        });
+      }
+      setIsFeeModalOpen(false);
+    });
   };
 
-  const handleSaveScholarship = (e: React.FormEvent) => {
+  const handleSaveScholarship = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!scholarshipStudent) return;
+    if (isSavingScholarship || !scholarshipStudent) return;
 
     const pct = Number(scholarshipPercent) || 0;
     const amt = Number(scholarshipAmount) || 0;
@@ -161,14 +168,17 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
       return;
     }
 
-    updateStudent(scholarshipStudent.id, {
-      discount_type: scholarshipType as any,
-      discount_amount: scholarshipType === 'None' || scholarshipType === 'Percentage' ? 0 : amt,
-      scholarship_percentage: scholarshipType === 'Percentage' ? pct : 0,
-      special_waiver_remarks: scholarshipType === 'None' ? '' : scholarshipRemarks.trim(),
+    await runScholarshipLock(async () => {
+      const ok = await updateStudent(scholarshipStudent.id, {
+        discount_type: scholarshipType as any,
+        discount_amount: scholarshipType === 'None' || scholarshipType === 'Percentage' ? 0 : amt,
+        scholarship_percentage: scholarshipType === 'Percentage' ? pct : 0,
+        special_waiver_remarks: scholarshipType === 'None' ? '' : scholarshipRemarks.trim(),
+      });
+      if (ok !== false) {
+        setIsScholarshipModalOpen(false);
+      }
     });
-
-    setIsScholarshipModalOpen(false);
   };
 
   return (
@@ -322,18 +332,19 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
                 <button
                   type="button"
+                  disabled={isSavingFee}
                   onClick={() => setIsFeeModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl font-bold transition-all cursor-pointer"
+                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl font-bold transition-all cursor-pointer disabled:opacity-50"
                 >
                   বাতিল
                 </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
-                >
-                  <Check size={14} />
-                  <span>{editingFeeStructure ? 'আপডেট সম্পন্ন করুন' : 'নতুন ফি সংরক্ষণ করুন'}</span>
-                </button>
+                <ActionSubmitButton
+                  isSubmitting={isSavingFee}
+                  label={editingFeeStructure ? 'আপডেট সম্পন্ন করুন' : 'নতুন ফি সংরক্ষণ করুন'}
+                  loadingLabel="সংরক্ষণ হচ্ছে..."
+                  icon={<Check size={14} />}
+                  className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold shadow-xs cursor-pointer"
+                />
               </div>
             </form>
           </div>
@@ -461,18 +472,19 @@ export const FeeConfigModals: React.FC<FeeConfigModalsProps> = ({
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
                 <button
                   type="button"
+                  disabled={isSavingScholarship}
                   onClick={() => setIsScholarshipModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl font-bold transition-all cursor-pointer"
+                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl font-bold transition-all cursor-pointer disabled:opacity-50"
                 >
                   বাতিল
                 </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-amber-700 hover:bg-amber-800 text-white rounded-xl font-bold shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
-                >
-                  <Check size={14} />
-                  <span>সংরক্ষণ ও কার্যকর করুন</span>
-                </button>
+                <ActionSubmitButton
+                  isSubmitting={isSavingScholarship}
+                  label="সংরক্ষণ ও কার্যকর করুন"
+                  loadingLabel="সংরক্ষণ হচ্ছে..."
+                  icon={<Check size={14} />}
+                  className="px-5 py-2 bg-amber-700 hover:bg-amber-800 text-white rounded-xl font-bold shadow-xs cursor-pointer"
+                />
               </div>
             </form>
           </div>

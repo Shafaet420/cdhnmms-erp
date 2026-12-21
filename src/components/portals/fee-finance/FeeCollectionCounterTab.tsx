@@ -19,6 +19,7 @@ import {
   getInvoiceDueAmount,
   isInvoicePendingVerification,
 } from './feeFinanceHelpers';
+import { ActionSubmitButton } from '../../common/SubmitActionControls';
 
 interface FeeCollectionCounterTabProps {
   institution: any;
@@ -376,18 +377,14 @@ export const FeeCollectionCounterTab: React.FC<FeeCollectionCounterTabProps> = (
               </div>
             ) : (
             <div className="flex flex-col sm:flex-row gap-2">
-              <button
-                type="submit"
-                disabled={!currentStudent || selectedGrossTotal <= 0 || isSubmittingPayment}
-                className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-50"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>
-                  {isSubmittingPayment
-                    ? 'প্রসেস হচ্ছে...'
-                    : 'ফি গ্রহণ ও ডিজিটাল মানি রিসিট জেনারেট করুন'}
-                </span>
-              </button>
+              <ActionSubmitButton
+                isSubmitting={isSubmittingPayment}
+                disabled={!currentStudent || selectedGrossTotal <= 0}
+                label="ফি গ্রহণ ও ডিজিটাল মানি রিসিট জেনারেট করুন"
+                loadingLabel="প্রসেস হচ্ছে..."
+                icon={<CheckCircle2 className="w-4 h-4" />}
+                className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md cursor-pointer"
+              />
 
               <button
                 type="button"

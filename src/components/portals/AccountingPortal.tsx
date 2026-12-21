@@ -9,6 +9,7 @@ import { AccountingVouchersTable } from './accounting/AccountingVouchersTable';
 import { AccountingBalanceSheetTab } from './accounting/AccountingBalanceSheetTab';
 import { AccountingVoucherModal } from './accounting/AccountingVoucherModal';
 import { hasFinanceWriteAuthority } from '../../utils/deletePermissions';
+import { ActionSubmitButton, useSubmitLock } from '../common/SubmitActionControls';
 
 export const AccountingPortal: React.FC = () => {
   const { showToast, institution, activeInstitutionId, currentUserDetails, currentUserRole, currentUserRoles } = useERP();
@@ -44,8 +45,12 @@ export const AccountingPortal: React.FC = () => {
     date: new Date().toISOString().split('T')[0],
   });
 
-  const handleAddVoucher = (e: React.FormEvent) => {
+  const { isSubmitting: isSavingVoucher, runWithLock: runVoucherLock } = useSubmitLock();
+  const { isSubmitting: isReversingVoucher, runWithLock: runReverseLock } = useSubmitLock();
+
+  const handleAddVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingVoucher) return;
     const amt = Number(newVoucher.amount);
     if (!newVoucher.head.trim()) {
       showToast('হিসাবের খাত প্রদান করুন।', 'warning');
@@ -56,27 +61,29 @@ export const AccountingPortal: React.FC = () => {
       return;
     }
 
-    const created = addTransaction({
-      institution_id: activeInstitutionId || institution.id || 'inst-001',
-      type: voucherType === 'income' ? 'Income' : 'Expense',
-      category_head: newVoucher.head.trim(),
-      amount: amt,
-      date: newVoucher.date || new Date().toISOString().split('T')[0],
-      description: newVoucher.description.trim() || newVoucher.head.trim(),
-      payment_method: newVoucher.payment_method || 'Cash',
-      handled_by: newVoucher.by.trim() || currentUserDetails?.name || 'হিসাবরক্ষণ শাখা',
-    });
-
-    if (created) {
-      setNewVoucher({
-        head: '',
-        amount: '',
-        description: '',
-        by: '',
-        payment_method: 'Cash',
-        date: new Date().toISOString().split('T')[0],
+    await runVoucherLock(async () => {
+      const created = await addTransaction({
+        institution_id: activeInstitutionId || institution.id || 'inst-001',
+        type: voucherType === 'income' ? 'Income' : 'Expense',
+        category_head: newVoucher.head.trim(),
+        amount: amt,
+        date: newVoucher.date || new Date().toISOString().split('T')[0],
+        description: newVoucher.description.trim() || newVoucher.head.trim(),
+        payment_method: newVoucher.payment_method || 'Cash',
+        handled_by: newVoucher.by.trim() || currentUserDetails?.name || 'হিসাবরক্ষণ শাখা',
       });
-    }
+
+      if (created) {
+        setNewVoucher({
+          head: '',
+          amount: '',
+          description: '',
+          by: '',
+          payment_method: 'Cash',
+          date: new Date().toISOString().split('T')[0],
+        });
+      }
+    });
   };
 
   const handleReverseRequest = (v: AccountingTransaction) => {
@@ -88,18 +95,20 @@ export const AccountingPortal: React.FC = () => {
     setReverseReason('');
   };
 
-  const handleConfirmReverse = (e: React.FormEvent) => {
+  const handleConfirmReverse = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!targetReverseVoucher) return;
+    if (isReversingVoucher || !targetReverseVoucher) return;
     if (!reverseReason.trim()) {
       showToast('ভাউচার রিভার্সালের সুনির্দিষ্ট কারণ লিখুন।', 'error');
       return;
     }
-    const created = reverseTransaction(targetReverseVoucher.id, reverseReason.trim());
-    if (created) {
-      setTargetReverseVoucher(null);
-      setReverseReason('');
-    }
+    await runReverseLock(async () => {
+      const created = await reverseTransaction(targetReverseVoucher.id, reverseReason.trim());
+      if (created) {
+        setTargetReverseVoucher(null);
+        setReverseReason('');
+      }
+    });
   };
 
   const currentInstId = activeInstitutionId || institution.id || 'inst-001';
@@ -247,6 +256,7 @@ export const AccountingPortal: React.FC = () => {
               newVoucher={newVoucher}
               setNewVoucher={setNewVoucher}
               onSubmit={handleAddVoucher}
+              isSubmitting={isSavingVoucher}
             />
           )}
           <AccountingVouchersTable
@@ -306,13 +316,14 @@ export const AccountingPortal: React.FC = () => {
               </h3>
               <button
                 type="button"
+                disabled={isReversingVoucher}
                 onClick={() => setTargetReverseVoucher(null)}
-                className="p-1 rounded-lg text-amber-100 hover:bg-white/10 cursor-pointer"
+                className="p-1 rounded-lg text-amber-100 hover:bg-white/10 cursor-pointer disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleConfirmReverse} className="p-5 space-y-4 text-xs">
+            <form noValidate onSubmit={handleConfirmReverse} className="p-5 space-y-4 text-xs">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1">
                 <div className="flex justify-between">
                   <span className="text-slate-500">মূল ভাউচার নং:</span>
@@ -346,17 +357,18 @@ export const AccountingPortal: React.FC = () => {
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
+                  disabled={isReversingVoucher}
                   onClick={() => setTargetReverseVoucher(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold cursor-pointer disabled:opacity-50"
                 >
                   বাতিল
                 </button>
-                <button
-                  type="submit"
+                <ActionSubmitButton
+                  isSubmitting={isReversingVoucher}
+                  label="Contra ভাউচার যুক্ত করুন"
+                  loadingLabel="সংরক্ষণ হচ্ছে..."
                   className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-bold cursor-pointer"
-                >
-                  Contra ভাউচার যুক্ত করুন
-                </button>
+                />
               </div>
             </form>
           </div>

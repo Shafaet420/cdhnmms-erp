@@ -50,7 +50,7 @@ export const BulkStudentTable: React.FC<BulkStudentTableProps> = ({
                 setBulkSelectedStudentIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
               }
             }}
-            className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white"
+            className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white select-none cursor-pointer"
           >
             {allVisibleSelected ? (
               <CheckSquare className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
@@ -77,7 +77,7 @@ export const BulkStudentTable: React.FC<BulkStudentTableProps> = ({
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
+        <table className="w-full text-left border-collapse text-xs select-none">
           <thead>
             <tr className="bg-slate-100/70 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300">
               <th className="p-3 w-10 text-center">বাছাই</th>
@@ -103,7 +103,7 @@ export const BulkStudentTable: React.FC<BulkStudentTableProps> = ({
                         setBulkSelectedStudentIds((prev) => [...prev, s.id]);
                       }
                     }}
-                    className={`cursor-pointer transition-colors ${
+                    className={`cursor-pointer select-none transition-colors ${
                       isChecked
                         ? 'bg-emerald-50/40 dark:bg-emerald-950/30 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/50'
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'

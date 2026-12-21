@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CreditCard, Check, Palette, Eye } from 'lucide-react';
+import { CreditCard, Check, Palette, Eye, GraduationCap, UserCheck, Briefcase } from 'lucide-react';
 import { IdCardTemplateId, Institution } from '../../../types';
 import { useAcademic } from '../../../context/AcademicContext';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
 import {
+  getIdCardTemplateMeta,
   ID_CARD_TEMPLATES,
   IdCardTemplateMeta,
   resolveIdCardPalette,
@@ -26,6 +27,10 @@ interface SettingsIdCardTemplateGalleryProps {
   accentColor: string;
   idCardTemplate: IdCardTemplateId;
   setIdCardTemplate: (val: IdCardTemplateId) => void;
+  teacherIdCardTemplate: IdCardTemplateId;
+  setTeacherIdCardTemplate: (val: IdCardTemplateId) => void;
+  staffIdCardTemplate: IdCardTemplateId;
+  setStaffIdCardTemplate: (val: IdCardTemplateId) => void;
   idCardUseBrandColors: boolean;
   setIdCardUseBrandColors: (val: boolean) => void;
 }
@@ -45,62 +50,78 @@ const MiniTemplateThumbnail: React.FC<{
     accentColor,
   });
 
+  const miniStarSvg = (
+    <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-25" viewBox="0 0 40 40" aria-hidden="true">
+      <polygon points="20,4 24,16 36,20 24,24 20,36 16,24 4,20 16,16" fill="none" stroke={p.goldFoil} strokeWidth="1" />
+      <rect x="11" y="11" width="18" height="18" fill="none" stroke={p.goldFoil} strokeWidth="0.7" />
+    </svg>
+  );
+
   if (tpl.orientation === 'horizontal') {
     const isRibbon = tpl.id === 'solar_ribbon';
     return (
-      <div className="w-full h-24 rounded-xl bg-slate-100 dark:bg-slate-900/70 flex items-center justify-center p-2.5">
+      <div className="w-full h-24 rounded-xl bg-slate-100 dark:bg-slate-900/70 flex items-center justify-center p-2.5 select-none">
         <div
-          className="w-36 h-[76px] rounded-lg shadow-sm border border-slate-200 overflow-hidden bg-white flex flex-col relative"
-          style={isRibbon ? { flexDirection: 'row' } : undefined}
+          className="w-36 h-[78px] rounded-lg shadow-sm border overflow-hidden flex flex-col relative"
+          style={{
+            backgroundColor: p.paperBg,
+            borderColor: `${p.goldFoil}80`,
+            flexDirection: isRibbon ? 'row' : 'column',
+          }}
         >
           {isRibbon ? (
             <>
               <div
-                className="w-10 h-full flex flex-col items-center justify-center gap-1"
-                style={{ background: `linear-gradient(180deg, ${p.headerStart}, ${p.headerEnd})` }}
+                className="w-11 h-full flex flex-col items-center justify-center gap-1 relative overflow-hidden border-r"
+                style={{
+                  background: `linear-gradient(180deg, ${p.headerStart}, ${p.headerEnd})`,
+                  borderColor: p.goldFoil,
+                }}
               >
-                <div className="w-6 h-7 rounded bg-white/95 border border-amber-300" />
-                <div className="w-5 h-1 rounded bg-amber-200/90" />
+                {miniStarSvg}
+                <div className="w-6 h-7 rounded-t-full rounded-b-xs bg-white/95 border relative z-10" style={{ borderColor: p.goldFoil }} />
+                <div className="w-5 h-1 rounded relative z-10" style={{ backgroundColor: p.goldFoil }} />
               </div>
-              <div className="flex-1 p-2 flex flex-col justify-between bg-[#fffdf9]">
+              <div className="flex-1 p-2 flex flex-col justify-between">
                 <div className="space-y-1">
                   <div className="h-1.5 w-16 rounded" style={{ backgroundColor: p.primary }} />
-                  <div className="h-1 w-10 rounded bg-slate-300" />
+                  <div className="h-1 w-10 rounded" style={{ backgroundColor: p.accent, opacity: 0.7 }} />
                 </div>
                 <div className="grid grid-cols-2 gap-1">
-                  <div className="h-3 rounded" style={{ backgroundColor: p.surfaceTint }} />
-                  <div className="h-3 rounded" style={{ backgroundColor: p.surfaceTint }} />
+                  <div className="h-3 rounded border" style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }} />
+                  <div className="h-3 rounded border" style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }} />
                 </div>
               </div>
             </>
           ) : (
             <>
               <div
-                className="h-5 w-full px-2 flex items-center justify-between"
-                style={{ background: `linear-gradient(120deg, ${p.headerStart}, ${p.headerEnd})` }}
+                className="h-5 w-full px-2 flex items-center justify-between relative overflow-hidden border-b"
+                style={{
+                  background: `linear-gradient(120deg, ${p.headerStart}, ${p.headerEnd})`,
+                  borderColor: p.goldFoil,
+                }}
               >
-                <div className="h-1.5 w-16 rounded bg-white/90" />
-                <div className="h-2 w-5 rounded-full bg-white/30" />
+                {miniStarSvg}
+                <div className="h-1.5 w-16 rounded bg-white/90 relative z-10" />
+                <div className="h-2 w-5 rounded-xs relative z-10" style={{ backgroundColor: p.goldFoil }} />
               </div>
               <div className="flex-1 p-2 flex items-center gap-2">
                 <div
-                  className="w-7 h-9 rounded-md p-0.5 shrink-0"
-                  style={{ background: `linear-gradient(135deg, ${p.headerStart}, ${p.headerEnd})` }}
+                  className="w-7 h-9 rounded-t-full rounded-b-xs p-0.5 shrink-0"
+                  style={{ background: `linear-gradient(135deg, ${p.goldFoil}, ${p.primary})` }}
                 >
-                  <div className="w-full h-full bg-white rounded-sm" />
+                  <div className="w-full h-full bg-white rounded-t-full rounded-b-2xs" />
                 </div>
                 <div className="flex-1 space-y-1">
                   <div className="h-1.5 w-14 rounded bg-slate-800" />
                   <div className="grid grid-cols-2 gap-1 pt-0.5">
-                    <div className="h-2.5 rounded" style={{ backgroundColor: p.surfaceTint }} />
-                    <div className="h-2.5 rounded" style={{ backgroundColor: p.surfaceTint }} />
+                    <div className="h-2.5 rounded border" style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }} />
+                    <div className="h-2.5 rounded border" style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }} />
                   </div>
                 </div>
               </div>
-              <div
-                className="h-1 w-full"
-                style={{ background: `linear-gradient(90deg, ${p.headerStart}, ${p.accent}, ${p.headerEnd})` }}
-              />
+              <div className="h-1.5 w-full" style={{ backgroundColor: p.headerStart, borderTop: `1px solid ${p.goldFoil}` }} />
             </>
           )}
         </div>
@@ -109,80 +130,104 @@ const MiniTemplateThumbnail: React.FC<{
   }
 
   return (
-    <div className="w-full h-24 rounded-xl bg-slate-100 dark:bg-slate-900/70 flex items-center justify-center p-2">
+    <div className="w-full h-24 rounded-xl bg-slate-100 dark:bg-slate-900/70 flex items-center justify-center p-2 select-none">
       <div
-        className="w-[62px] h-[84px] rounded-lg shadow-sm border border-slate-200 overflow-hidden relative flex flex-col items-center"
+        className="w-[62px] h-[86px] rounded-lg shadow-sm border overflow-hidden relative flex flex-col items-center"
         style={{
           background:
             tpl.id === 'emerald_arch'
               ? `linear-gradient(155deg, ${p.headerStart}, ${p.headerEnd})`
-              : tpl.id === 'golden_crescent'
-              ? '#fffdf7'
-              : '#ffffff',
+              : p.paperBg,
+          borderColor: `${p.goldFoil}90`,
         }}
       >
         {tpl.id === 'emerald_arch' ? (
           <>
-            <div className="w-full h-7 bg-white rounded-b-[50%] flex items-center justify-center">
+            {miniStarSvg}
+            <div
+              className="w-full h-7 rounded-b-[50%] flex items-center justify-center relative z-10 border-b"
+              style={{ backgroundColor: p.paperBg, borderColor: p.goldFoil }}
+            >
               <div className="w-8 h-1.5 rounded" style={{ backgroundColor: p.primary }} />
             </div>
-            <div className="w-6 h-7 -mt-2 rounded-t-full rounded-b-sm bg-white border border-emerald-200" />
-            <div className="w-10 h-1.5 rounded bg-white/90 mt-1.5" />
-            <div className="w-11 h-5 rounded bg-white/20 mt-1" />
+            <div
+              className="w-6 h-7 -mt-2 rounded-t-full rounded-b-xs bg-white border relative z-10"
+              style={{ borderColor: p.goldFoil }}
+            />
+            <div className="w-10 h-1.5 rounded bg-white/90 mt-1.5 relative z-10" />
+            <div
+              className="w-11 h-5 rounded mt-1 border relative z-10"
+              style={{ backgroundColor: 'rgba(0,0,0,0.22)', borderColor: `${p.goldFoil}60` }}
+            />
+            <div className="w-full h-1.5 mt-auto" style={{ backgroundColor: p.secondary, borderTop: `1px solid ${p.goldFoil}` }} />
           </>
         ) : tpl.id === 'golden_crescent' ? (
           <>
             <div
-              className="w-full h-7"
+              className="w-full h-7 relative overflow-hidden"
               style={{
                 background: `linear-gradient(135deg, ${p.headerStart}, ${p.headerEnd})`,
                 clipPath: 'polygon(0 0, 100% 0, 100% 72%, 50% 100%, 0 72%)',
               }}
-            />
+            >
+              {miniStarSvg}
+            </div>
             <div
-              className="w-6 h-6 -mt-3 rounded-full bg-white border-2"
-              style={{ borderColor: p.accent }}
+              className="w-6 h-6 -mt-3 rounded-full bg-white border-2 relative z-10"
+              style={{ borderColor: p.goldFoil }}
             />
             <div className="w-9 h-1.5 rounded bg-slate-800 mt-1.5" />
             <div
               className="w-11 h-5 rounded mt-1 border"
               style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }}
             />
-            <div className="w-full h-1.5 mt-auto" style={{ backgroundColor: p.accent }} />
+            <div className="w-full h-1.5 mt-auto" style={{ backgroundColor: p.primary, borderTop: `1px solid ${p.goldFoil}` }} />
           </>
         ) : tpl.id === 'sunset_coral' ? (
           <>
             <div
-              className="w-full h-7 rounded-b-xl"
-              style={{ background: `linear-gradient(125deg, ${p.headerStart}, ${p.headerEnd})` }}
-            />
+              className="w-full h-7 relative overflow-hidden border-b"
+              style={{
+                background: `linear-gradient(125deg, ${p.headerStart}, ${p.headerEnd})`,
+                borderColor: p.goldFoil,
+                clipPath: 'polygon(0 0, 100% 0, 100% 74%, 50% 100%, 0 74%)',
+              }}
+            >
+              {miniStarSvg}
+            </div>
             <div
-              className="w-6 h-7 -mt-3 rounded-md bg-white border-2"
-              style={{ borderColor: p.headerStart }}
+              className="w-6 h-7 -mt-3 rounded-t-full rounded-b-xs bg-white border-2 relative z-10"
+              style={{ borderColor: p.goldFoil }}
             />
             <div className="w-10 h-1.5 rounded bg-slate-800 mt-1" />
             <div
-              className="w-11 h-2.5 rounded mt-1"
+              className="w-11 h-2 rounded mt-1"
               style={{ background: `linear-gradient(90deg, ${p.headerStart}, ${p.headerEnd})` }}
             />
-            <div className="w-11 h-3 rounded mt-0.5" style={{ backgroundColor: p.surfaceTint }} />
+            <div className="w-11 h-3 rounded mt-0.5 border" style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }} />
+            <div className="w-full h-1.5 mt-auto" style={{ backgroundColor: p.headerEnd, borderTop: `1px solid ${p.goldFoil}` }} />
           </>
         ) : (
           <>
             <div
-              className="w-full h-7"
+              className="w-full h-7 relative overflow-hidden"
               style={{
-                background: `linear-gradient(135deg, ${p.secondary}, ${p.headerStart}, ${p.headerEnd})`,
-                clipPath: 'polygon(0 0, 100% 0, 100% 75%, 0 100%)',
+                background: `linear-gradient(140deg, ${p.headerStart}, ${p.headerEnd})`,
+                clipPath: 'polygon(0 0, 100% 0, 100% 76%, 50% 100%, 0 76%)',
               }}
+            >
+              {miniStarSvg}
+            </div>
+            <div
+              className="w-6 h-7 -mt-3 rounded-md bg-white border-2 shadow-2xs relative z-10"
+              style={{ borderColor: p.goldFoil }}
             />
-            <div className="w-6 h-7 -mt-3 rounded-md bg-white border border-sky-200 shadow-2xs" />
             <div className="w-9 h-1.5 rounded bg-slate-800 mt-1" />
             <div
               className="w-11 h-4 rounded mt-1 border"
               style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }}
             />
-            <div className="w-full h-2 mt-auto" style={{ backgroundColor: p.primary }} />
+            <div className="w-full h-1.5 mt-auto" style={{ backgroundColor: p.secondary, borderTop: `1px solid ${p.goldFoil}` }} />
           </>
         )}
       </div>
@@ -206,6 +251,10 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
   accentColor,
   idCardTemplate,
   setIdCardTemplate,
+  teacherIdCardTemplate,
+  setTeacherIdCardTemplate,
+  staffIdCardTemplate,
+  setStaffIdCardTemplate,
   idCardUseBrandColors,
   setIdCardUseBrandColors,
 }) => {
@@ -215,6 +264,30 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
     'Student ID Card'
   );
   const [photoBroken, setPhotoBroken] = useState(false);
+
+  const activeRoleTemplate: IdCardTemplateId =
+    previewRole === 'Teacher ID Card'
+      ? teacherIdCardTemplate
+      : previewRole === 'Staff ID Card'
+      ? staffIdCardTemplate
+      : idCardTemplate;
+
+  const setActiveRoleTemplate = (tplId: IdCardTemplateId) => {
+    if (previewRole === 'Teacher ID Card') {
+      setTeacherIdCardTemplate(tplId);
+    } else if (previewRole === 'Staff ID Card') {
+      setStaffIdCardTemplate(tplId);
+    } else {
+      setIdCardTemplate(tplId);
+    }
+  };
+
+  const activeRoleLabelBn =
+    previewRole === 'Teacher ID Card'
+      ? 'শিক্ষক'
+      : previewRole === 'Staff ID Card'
+      ? 'কর্মচারী'
+      : 'শিক্ষার্থী';
 
   const filteredTemplates = useMemo(() => {
     if (layoutFilter === 'all') return ID_CARD_TEMPLATES;
@@ -238,6 +311,8 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
       secondary_color: secondaryColor,
       accent_color: accentColor,
       id_card_template: idCardTemplate,
+      teacher_id_card_template: teacherIdCardTemplate,
+      staff_id_card_template: staffIdCardTemplate,
       id_card_use_brand_colors: idCardUseBrandColors,
     }),
     [
@@ -254,6 +329,8 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
       secondaryColor,
       accentColor,
       idCardTemplate,
+      teacherIdCardTemplate,
+      staffIdCardTemplate,
       idCardUseBrandColors,
     ]
   );
@@ -307,7 +384,28 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
       ? previewData.photo_url
       : '';
 
-  const activeMeta = ID_CARD_TEMPLATES.find((t) => t.id === idCardTemplate) || ID_CARD_TEMPLATES[0];
+  const activeMeta = getIdCardTemplateMeta(activeRoleTemplate);
+
+  const roleTargets = [
+    {
+      id: 'Student ID Card' as const,
+      title: 'শিক্ষার্থী আইডি কার্ড',
+      subtitle: getIdCardTemplateMeta(idCardTemplate).name_bn,
+      icon: GraduationCap,
+    },
+    {
+      id: 'Teacher ID Card' as const,
+      title: 'শিক্ষক আইডি কার্ড',
+      subtitle: getIdCardTemplateMeta(teacherIdCardTemplate).name_bn,
+      icon: UserCheck,
+    },
+    {
+      id: 'Staff ID Card' as const,
+      title: 'কর্মচারী আইডি কার্ড',
+      subtitle: getIdCardTemplateMeta(staffIdCardTemplate).name_bn,
+      icon: Briefcase,
+    },
+  ];
 
   return (
     <div className="pt-5 border-t border-slate-200 dark:border-slate-700 space-y-5">
@@ -316,10 +414,10 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
         <div>
           <h4 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
             <CreditCard className="w-4 h-4 text-emerald-600" />
-            আইডি কার্ড টেম্পলেট ডিজাইন গ্যালারি (ID Card Templates)
+            আইডি কার্ড টেম্পলেট ডিজাইন গ্যালারি (আলাদা শিক্ষার্থী, শিক্ষক ও স্টাফ ডিজাইন)
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            পছন্দের রঙিন ডিজাইন বেছে নিন — শিক্ষার্থী, শিক্ষক ও কর্মচারীর সব আইডি কার্ডে এবং বাল্ক প্রিন্টে স্বয়ংক্রিয়ভাবে প্রয়োগ হবে
+            নিচ থেকে আগে ভূমিকা (শিক্ষার্থী, শিক্ষক বা কর্মচারী) বেছে নিয়ে প্রত্যেকটির জন্য আলাদা ইসলামিক জ্যামিতিক ডিজাইন নির্ধারণ করুন
           </p>
         </div>
 
@@ -328,7 +426,7 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
           <button
             type="button"
             onClick={() => setIdCardUseBrandColors(!idCardUseBrandColors)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer select-none ${
               idCardUseBrandColors
                 ? 'bg-emerald-600 text-white border-emerald-600'
                 : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -349,7 +447,7 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
                 key={tab.id}
                 type="button"
                 onClick={() => setLayoutFilter(tab.id as 'all' | 'vertical' | 'horizontal')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer select-none ${
                   layoutFilter === tab.id
                     ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -362,16 +460,60 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
         </div>
       </div>
 
-      {/* 6 Colorful Templates Grid */}
+      {/* Independent Role Design Target Selector */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {roleTargets.map((role) => {
+          const RoleIcon = role.icon;
+          const isActive = previewRole === role.id;
+          return (
+            <button
+              key={role.id}
+              type="button"
+              onClick={() => {
+                setPreviewRole(role.id);
+                setPhotoBroken(false);
+              }}
+              className={`p-3 rounded-xl border text-left transition-all cursor-pointer select-none flex items-center gap-3 ${
+                isActive
+                  ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 ring-2 ring-emerald-500/20'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              <span
+                className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                  isActive
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <RoleIcon className="w-4 h-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{role.title}</div>
+                <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold truncate mt-0.5">
+                  ডিজাইন: {role.subtitle}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 6 Islamic Geometric Templates Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredTemplates.map((tpl) => {
-          const isSelected = idCardTemplate === tpl.id;
+          const isSelected = activeRoleTemplate === tpl.id;
+          const assignedRoles: string[] = [];
+          if (idCardTemplate === tpl.id) assignedRoles.push('শিক্ষার্থী');
+          if (teacherIdCardTemplate === tpl.id) assignedRoles.push('শিক্ষক');
+          if (staffIdCardTemplate === tpl.id) assignedRoles.push('কর্মচারী');
+
           return (
             <button
               key={tpl.id}
               type="button"
-              onClick={() => setIdCardTemplate(tpl.id)}
-              className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer flex flex-col gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              onClick={() => setActiveRoleTemplate(tpl.id)}
+              className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer select-none flex flex-col gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 isSelected
                   ? 'border-emerald-600 bg-emerald-50/40 dark:bg-emerald-950/30 ring-2 ring-emerald-500/20'
                   : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-850 hover:border-slate-300 dark:hover:border-slate-600'
@@ -408,6 +550,19 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
                 {tpl.description_bn}
               </p>
 
+              {assignedRoles.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {assignedRoles.map((roleTag) => (
+                    <span
+                      key={roleTag}
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                    >
+                      {roleTag}
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <div className="flex items-center justify-between pt-1 mt-auto">
                 <div className="flex items-center gap-1">
                   {tpl.swatches.map((hex, i) => (
@@ -419,7 +574,9 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
                   ))}
                 </div>
                 <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                  {isSelected ? 'নির্বাচিত ডিজাইন' : 'নির্বাচন করুন'}
+                  {isSelected
+                    ? `${activeRoleLabelBn}র জন্য নির্বাচিত`
+                    : `${activeRoleLabelBn}র জন্য বাছাই করুন`}
                 </span>
               </div>
             </button>
@@ -475,7 +632,7 @@ export const SettingsIdCardTemplateGallery: React.FC<SettingsIdCardTemplateGalle
             validPhotoUrl={safePreviewPhotoUrl}
             resolvedControllerSig=""
             onPhotoError={() => setPhotoBroken(true)}
-            templateOverride={idCardTemplate}
+            templateOverride={activeRoleTemplate}
             useBrandColorsOverride={idCardUseBrandColors}
             primaryColorOverride={primaryColor}
             secondaryColorOverride={secondaryColor}

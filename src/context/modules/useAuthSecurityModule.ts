@@ -6,6 +6,8 @@ import {
   invalidateSettingsBundleCache,
   fetchWithAuthRetry,
   extractNonSecretSessionMarker,
+  ensureServerSessionToken,
+  resetSessionRefreshCooldown,
 } from '../../utils/safeStorage';
 import {
   Institution,
@@ -849,6 +851,51 @@ export const useAuthSecurityModule = ({
     setCurrentView,
   ]);
 
+  // 3. Server Session Hydration & Expiry Handler (prevents zombie logged-in UI after expiry or server restart)
+  useEffect(() => {
+    if (!currentUserDetails?.id) return;
+
+    const handleSessionExpired = () => {
+      setCurrentUserDetails(null);
+      setCurrentUserRoleState('guest' as any);
+      setCurrentUserRoles([]);
+      purgeSensitiveSessionCache();
+      setCurrentSessionId(null);
+      setIsIdleWarningOpen(false);
+      setCurrentView('public_website');
+      if (institution?.id) {
+        setInstitutionUrlHash(institution.id);
+      }
+      showToast(
+        'আপনার লগইন সেশনের মেয়াদ শেষ হয়েছে। নিরাপদে তথ্য সংরক্ষণ করতে অনুগ্রহ করে পুনরায় লগইন করুন।',
+        'warning'
+      );
+    };
+
+    window.addEventListener('cdhnms_session_expired', handleSessionExpired);
+
+    const existingMemToken = safeStorage.getItem('cdhnms_current_session_token');
+    if (!existingMemToken || !existingMemToken.startsWith('cdh_sess.v1.')) {
+      const targetInst = currentUserDetails.institution_id || activeInstitutionId || institution?.id || 'inst-001';
+      void ensureServerSessionToken(targetInst, false);
+    }
+
+    return () => {
+      window.removeEventListener('cdhnms_session_expired', handleSessionExpired);
+    };
+  }, [
+    currentUserDetails?.id,
+    currentUserDetails?.institution_id,
+    activeInstitutionId,
+    institution?.id,
+    purgeSensitiveSessionCache,
+    setCurrentUserDetails,
+    setCurrentUserRoleState,
+    setCurrentUserRoles,
+    setCurrentView,
+    showToast,
+  ]);
+
   const login = async (userId: string, inputPass: string, students: any[] = [], teachers: any[] = [], staffList: any[] = []) => {
     userId = userId.trim();
     if (!userId || !inputPass) {
@@ -982,6 +1029,7 @@ export const useAuthSecurityModule = ({
       }
 
       registerSuccess();
+      resetSessionRefreshCooldown();
       const sessionMarker = extractNonSecretSessionMarker(sessionToken);
       safeStorage.removeItem('cdhnms_session_auth_proof');
       safeStorage.setItem('cdhnms_current_session_token', sessionToken);

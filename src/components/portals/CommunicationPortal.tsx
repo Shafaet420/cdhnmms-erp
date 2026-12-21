@@ -15,6 +15,7 @@ import {
 import { WhatsAppBotPortal } from './WhatsAppBotPortal';
 import { TeacherGuardianChatHub } from '../common/TeacherGuardianChatHub';
 import { AccessDeniedShield } from '../common/AccessDeniedShield';
+import { ActionSubmitButton, useSubmitLock } from '../common/SubmitActionControls';
 
 const SUB_ADMIN_ROLES = [
   'institution_admin',
@@ -68,7 +69,7 @@ export const CommunicationPortal: React.FC = () => {
   const globalSmsOn = tenantMessagingSummary?.global_sms_enabled ?? true;
   const isSmsActive = Boolean(globalSmsOn && (smsQuota?.sms_enabled ?? true));
   const totalSmsCredits = Number(smsQuota?.sms_remaining ?? 0);
-  const [isSendingBulk, setIsSendingBulk] = useState(false);
+  const { isSubmitting: isSendingBulk, runWithLock } = useSubmitLock();
 
   const activeStudents = (students || []).filter((s) => s.status !== 'transferred');
   const activeTeachers = (teachers || []).filter((t) => t.status !== 'inactive' && t.status !== 'resigned');
@@ -161,8 +162,7 @@ export const CommunicationPortal: React.FC = () => {
       return;
     }
 
-    setIsSendingBulk(true);
-    try {
+    await runWithLock(async () => {
       if (targets.length === 1) {
         const t = targets[0];
         const res = await dispatchServerSMS({
@@ -207,9 +207,7 @@ export const CommunicationPortal: React.FC = () => {
           showToast(res.error || 'বাল্ক এসএমএস পাঠানো যায়নি।', 'warning');
         }
       }
-    } finally {
-      setIsSendingBulk(false);
-    }
+    });
   };
 
   const instSmsLogs = smsLogs.filter((log: any) => !log.institution_id || log.institution_id === institution.id);
@@ -443,14 +441,14 @@ export const CommunicationPortal: React.FC = () => {
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={!isSmsActive || totalSmsCredits <= 0 || isSendingBulk}
-              className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Send className="w-4 h-4" />
-              <span>{isSendingBulk ? 'এসএমএস পাঠানো হচ্ছে...' : 'এসএমএস ব্রডকাস্ট করুন (Send Now)'}</span>
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSendingBulk}
+              disabled={!isSmsActive || totalSmsCredits <= 0}
+              label="এসএমএস ব্রডকাস্ট করুন (Send Now)"
+              loadingLabel="এসএমএস পাঠানো হচ্ছে..."
+              icon={<Send className="w-4 h-4" />}
+              className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md cursor-pointer"
+            />
           </form>
         </div>
 

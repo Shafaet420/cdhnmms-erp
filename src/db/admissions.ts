@@ -1,5 +1,5 @@
 import { and, eq, or, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteError, handleSqlWriteErrorWithRollback } from './index.ts';
 import { admissions } from './schema.ts';
 import { initialAdmissions } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
@@ -173,6 +173,7 @@ export async function createAdmission(data: any, options?: { allowOverwrite?: bo
       if (err?.code === 'DUPLICATE_ADMISSION_ID') {
         throw err;
       }
+      handleSqlWriteError('admissions.create', err);
       if (existingSameIdIdx >= 0) {
         memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
       } else {
@@ -245,6 +246,7 @@ export async function updateAdmission(id: string, data: any, tenantId?: string |
     delete safePatch.applicationNo;
     safePatch.updated_at = new Date().toISOString();
 
+    const prevAdmissions = [...memoryAdmissions];
     let updatedRecord: any = null;
     let foundInMemory = false;
     memoryAdmissions = memoryAdmissions.map(a => {
@@ -345,7 +347,13 @@ export async function updateAdmission(id: string, data: any, tenantId?: string |
           .returning();
         return rows[0] || updatedRecord;
       });
-    } catch {
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('admissions.update', err, async () => {
+        if (foundInMemory) {
+          memoryAdmissions = prevAdmissions;
+          await persistCollectionAsync('admissions', memoryAdmissions);
+        }
+      });
       return foundInMemory ? updatedRecord : null;
     }
   });
@@ -357,6 +365,7 @@ export async function deleteAdmission(id: string, tenantId?: string | number) {
   const lockKey = `admissions:${targetStringId || 'global'}`;
 
   return withKeyLock(lockKey, async () => {
+    const prevAdmissions = [...memoryAdmissions];
     memoryAdmissions = memoryAdmissions.filter(a => {
       const meta = a.metaPayload || {};
       const isMatch =
@@ -385,7 +394,11 @@ export async function deleteAdmission(id: string, tenantId?: string | number) {
         }
       });
       return { success: true };
-    } catch {
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('admissions.delete', err, async () => {
+        memoryAdmissions = prevAdmissions;
+        await persistCollectionAsync('admissions', memoryAdmissions);
+      });
       return { success: true };
     }
   });

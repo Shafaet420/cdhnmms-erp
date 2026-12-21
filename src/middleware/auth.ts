@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { extractTenantId, validateTenantAccess, resolveInstitutionStringId } from '../db/tenant.ts';
+import { isSqlAvailable } from '../db/index.ts';
 import { extractClientIp } from './security.ts';
 import { evaluateTenantAccessPolicy } from '../server/tenantPolicyGuard.ts';
 import { isAutoLogoutExemptRoles } from '../utils/deletePermissions.ts';
@@ -18,6 +19,7 @@ import {
 } from './authCrypto.ts';
 import {
   type RegisteredCustomUserRecord,
+  type PersistedActiveSessionRecord,
   loadPersistedCustomPasswordsSync,
   savePersistedCustomPasswordsAsync,
   loadPersistedCustomUsersRegistrySync,
@@ -28,6 +30,7 @@ import {
   savePersistedRevokedBeforeAsync,
   loadPersistedDeletedAccountsSync,
   savePersistedDeletedAccountsAsync,
+  savePersistedActiveSessionsToSqlAsync,
   hydrateAuthStoresFromSql,
   SEED_DEFAULT_PASSWORD_HASH,
   isDemoSeedLoginEnabled,
@@ -76,8 +79,8 @@ export interface ServerSessionRecord {
   expiresAt: number;
 }
 
-// Server-side authoritative session store & disk-persisted revocation/user maps
-const serverSessionMap = new Map<string, ServerSessionRecord>();
+// Server-side authoritative session store & persisted revocation/user maps
+const serverSessionMap = new Map<string, PersistedActiveSessionRecord>();
 const MAX_ACTIVE_SESSIONS = 10000;
 const revokedSessionIds = loadPersistedRevokedSessionsSync();
 const userRevokedBeforeMap = loadPersistedRevokedBeforeSync();
@@ -85,13 +88,57 @@ const serverCustomPasswordMap = loadPersistedCustomPasswordsSync();
 const serverCustomUserRegistry = loadPersistedCustomUsersRegistrySync();
 const deletedAccountIdentifiers = loadPersistedDeletedAccountsSync();
 
-void hydrateAuthStoresFromSql({
-  customPasswords: serverCustomPasswordMap,
-  customUsersRegistry: serverCustomUserRegistry,
-  revokedSessions: revokedSessionIds,
-  revokedBefore: userRevokedBeforeMap,
-  deletedAccounts: deletedAccountIdentifiers,
-});
+let authStoresHydratedFromSql = false;
+let authStoresHydrationInFlight: Promise<void> | null = null;
+
+function runAuthStoresHydration(): Promise<void> {
+  if (authStoresHydratedFromSql) return Promise.resolve();
+  if (authStoresHydrationInFlight) return authStoresHydrationInFlight;
+  const sqlReadyAtStart = isSqlAvailable();
+  authStoresHydrationInFlight = hydrateAuthStoresFromSql({
+    customPasswords: serverCustomPasswordMap,
+    customUsersRegistry: serverCustomUserRegistry,
+    revokedSessions: revokedSessionIds,
+    revokedBefore: userRevokedBeforeMap,
+    deletedAccounts: deletedAccountIdentifiers,
+    activeSessions: serverSessionMap,
+  })
+    .then((ok) => {
+      if (ok && sqlReadyAtStart) {
+        authStoresHydratedFromSql = true;
+      }
+    })
+    .finally(() => {
+      authStoresHydrationInFlight = null;
+    });
+  return authStoresHydrationInFlight;
+}
+
+void runAuthStoresHydration();
+
+export function ensureAuthStoresHydrated(): Promise<void> {
+  if (authStoresHydratedFromSql) return Promise.resolve();
+  if (!isSqlAvailable()) return authStoresHydrationInFlight || Promise.resolve();
+  return runAuthStoresHydration();
+}
+
+function computeSessionTokenHash(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function toPublicSessionRecord(record: PersistedActiveSessionRecord): ServerSessionRecord {
+  return {
+    sessionId: record.sessionId,
+    uid: record.uid,
+    name: record.name,
+    role: record.role,
+    roles: Array.isArray(record.roles) ? [...record.roles] : [record.role],
+    institution_id: record.institution_id,
+    is_super_admin: Boolean(record.is_super_admin),
+    issuedAt: record.issuedAt,
+    expiresAt: record.expiresAt,
+  };
+}
 
 /**
  * Immediately revokes all active server sessions belonging to a specific user ID or username
@@ -124,6 +171,7 @@ export function revokeUserSessions(uidOrUsername: string, institutionId?: string
   }
   if (revokedAny) {
     void savePersistedRevokedSessionsAsync(revokedSessionIds);
+    void savePersistedActiveSessionsToSqlAsync(serverSessionMap);
   }
 }
 
@@ -605,10 +653,15 @@ export function resolveFirebaseUserAuthority(
 // Periodic cleanup of expired sessions and expired revoked session IDs
 setInterval(() => {
   const now = Date.now();
+  let sessionsChanged = false;
   for (const [sid, record] of serverSessionMap.entries()) {
     if (record.expiresAt <= now) {
       serverSessionMap.delete(sid);
+      sessionsChanged = true;
     }
+  }
+  if (sessionsChanged) {
+    void savePersistedActiveSessionsToSqlAsync(serverSessionMap);
   }
   let revokedChanged = false;
   for (const [sid, exp] of revokedSessionIds.entries()) {
@@ -663,6 +716,39 @@ export function validateSessionEligibility(params: {
   const cleanRoles = rawRoles.filter(r => ALLOWED_SYSTEM_ROLES.has(r));
   if (cleanRoles.length === 0) {
     return { valid: false, status: 400, error: 'No valid roles specified', cleanRole: '', cleanRoles: [] };
+  }
+
+  // Fast-path: if the caller already holds a cryptographically verified, unrevoked server session
+  // for this exact UID, role, and tenant (including Firebase Auth super_admin UIDs), allow seamless refresh
+  // strictly preserving the server-signed roles without permitting any privilege escalation.
+  const verifiedExisting = verifyServerSessionToken(params.existingSessionToken);
+  if (
+    verifiedExisting &&
+    verifiedExisting.uid === cleanUid &&
+    verifiedExisting.role === cleanRole &&
+    (verifiedExisting.is_super_admin ||
+      resolveInstitutionStringId(verifiedExisting.institution_id) === cleanInst) &&
+    !isAccountDeletedInTenant(cleanUid, cleanInst)
+  ) {
+    const grantedRolesSet = new Set<string>([
+      verifiedExisting.role,
+      ...(Array.isArray(verifiedExisting.roles) ? verifiedExisting.roles : []),
+    ]);
+    const allRequestedHeld = cleanRoles.every((r) => grantedRolesSet.has(r));
+    if (allRequestedHeld || verifiedExisting.is_super_admin) {
+      const preservedRoles = Array.from(grantedRolesSet).filter((r) => ALLOWED_SYSTEM_ROLES.has(r));
+      const isExemptExisting =
+        !verifiedExisting.is_super_admin &&
+        !isProtectedRootAccountId(cleanUid) &&
+        !cleanUid.toLowerCase().startsWith('usr-admin-') &&
+        isAutoLogoutExemptRoles([verifiedExisting.role, ...preservedRoles]);
+      return {
+        valid: true,
+        cleanRole: verifiedExisting.role,
+        cleanRoles: preservedRoles.length > 0 ? preservedRoles : [verifiedExisting.role],
+        isAutoLogoutExemptSession: isExemptExisting,
+      };
+    }
   }
 
   const requestsSuperAdmin = cleanRole === 'super_admin' || cleanRoles.includes('super_admin');
@@ -1022,12 +1108,6 @@ export function issueServerSession(params: {
     expiresAt: now + sessionTtlMs,
   };
 
-  if (serverSessionMap.size >= MAX_ACTIVE_SESSIONS) {
-    const oldestKey = serverSessionMap.keys().next().value;
-    if (oldestKey) serverSessionMap.delete(oldestKey);
-  }
-  serverSessionMap.set(sessionId, session);
-
   const payloadJson = JSON.stringify(session);
   const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64url');
   const signature = crypto
@@ -1036,11 +1116,20 @@ export function issueServerSession(params: {
     .digest('hex');
 
   const token = `cdh_sess.v1.${payloadB64}.${signature}`;
+  const tokenHash = computeSessionTokenHash(token);
+
+  if (serverSessionMap.size >= MAX_ACTIVE_SESSIONS) {
+    const oldestKey = serverSessionMap.keys().next().value;
+    if (oldestKey) serverSessionMap.delete(oldestKey);
+  }
+  serverSessionMap.set(sessionId, { ...session, tokenHash });
+  void savePersistedActiveSessionsToSqlAsync(serverSessionMap);
+
   return { token, session };
 }
 
 /**
- * Verifies an HMAC-SHA256 signed session token against the server secret and session store.
+ * Verifies an HMAC-SHA256 signed session token against the server secret and persisted hashed session store.
  * Returns null if the token is missing, malformed, tampered with, expired, or revoked.
  */
 export function verifyServerSessionToken(rawToken?: string | null): ServerSessionRecord | null {
@@ -1059,69 +1148,96 @@ export function verifyServerSessionToken(rawToken?: string | null): ServerSessio
     .update(`cdh_sess.v1.${payloadB64}`)
     .digest('hex');
 
-  // Constant-time signature verification to prevent timing attacks
+  // Constant-time HMAC verification against current process key
   const providedBuf = Buffer.from(providedSig, 'utf8');
   const expectedBuf = Buffer.from(expectedSig, 'utf8');
-  if (
-    providedBuf.length !== expectedBuf.length ||
-    !crypto.timingSafeEqual(providedBuf, expectedBuf)
-  ) {
-    return null;
-  }
+  const hmacMatched =
+    providedBuf.length === expectedBuf.length &&
+    crypto.timingSafeEqual(providedBuf, expectedBuf);
 
   try {
     const decodedJson = Buffer.from(payloadB64, 'base64url').toString('utf8');
-    const parsed: ServerSessionRecord = JSON.parse(decodedJson);
-    if (!parsed || !parsed.sessionId || !parsed.uid || !parsed.role) {
+    const decodedPayload: ServerSessionRecord = JSON.parse(decodedJson);
+    if (!decodedPayload || !decodedPayload.sessionId || !decodedPayload.uid || !decodedPayload.role) {
       return null;
     }
 
-    if (isAccountDeletedInTenant(parsed.uid, parsed.institution_id)) {
-      serverSessionMap.delete(parsed.sessionId);
+    let authoritativeRecord: PersistedActiveSessionRecord;
+    if (hmacMatched) {
+      const existing = serverSessionMap.get(decodedPayload.sessionId);
+      authoritativeRecord = existing || {
+        ...decodedPayload,
+        tokenHash: computeSessionTokenHash(trimmed),
+      };
+    } else {
+      // Fallback across ephemeral key rotation / container restart:
+      // verify SHA-256 digest of the full signed token in constant time against PostgreSQL-hydrated session store
+      const stored = serverSessionMap.get(decodedPayload.sessionId);
+      if (!stored || typeof stored.tokenHash !== 'string' || !/^[a-f0-9]{64}$/i.test(stored.tokenHash)) {
+        return null;
+      }
+      const actualHashBuf = Buffer.from(computeSessionTokenHash(trimmed), 'hex');
+      const storedHashBuf = Buffer.from(stored.tokenHash, 'hex');
+      if (
+        actualHashBuf.length !== storedHashBuf.length ||
+        !crypto.timingSafeEqual(actualHashBuf, storedHashBuf)
+      ) {
+        return null;
+      }
+      authoritativeRecord = stored;
+    }
+
+    if (isAccountDeletedInTenant(authoritativeRecord.uid, authoritativeRecord.institution_id)) {
+      serverSessionMap.delete(authoritativeRecord.sessionId);
       return null;
     }
 
-    const revokedExp = revokedSessionIds.get(parsed.sessionId);
+    const revokedExp = revokedSessionIds.get(authoritativeRecord.sessionId);
     if (revokedExp !== undefined) {
       if (revokedExp <= Date.now()) {
-        revokedSessionIds.delete(parsed.sessionId);
+        revokedSessionIds.delete(authoritativeRecord.sessionId);
       }
+      serverSessionMap.delete(authoritativeRecord.sessionId);
       return null;
     }
 
     // Check persistent user-level revocation timestamps (survives server restarts)
-    const lowerUid = parsed.uid.toLowerCase();
-    const parsedInst = resolveInstitutionStringId(parsed.institution_id || 'inst-001');
+    const lowerUid = authoritativeRecord.uid.toLowerCase();
+    const parsedInst = resolveInstitutionStringId(authoritativeRecord.institution_id || 'inst-001');
     const globalRevokedBefore = userRevokedBeforeMap.get(lowerUid);
     const tenantRevokedBefore = userRevokedBeforeMap.get(`${parsedInst}::${lowerUid}`);
     const effectiveRevokedBefore = Math.max(globalRevokedBefore || 0, tenantRevokedBefore || 0);
-    if (effectiveRevokedBefore > 0 && typeof parsed.issuedAt === 'number' && parsed.issuedAt <= effectiveRevokedBefore) {
-      serverSessionMap.delete(parsed.sessionId);
+    if (
+      effectiveRevokedBefore > 0 &&
+      typeof authoritativeRecord.issuedAt === 'number' &&
+      authoritativeRecord.issuedAt <= effectiveRevokedBefore
+    ) {
+      serverSessionMap.delete(authoritativeRecord.sessionId);
       return null;
     }
 
-    if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= Date.now()) {
-      serverSessionMap.delete(parsed.sessionId);
+    if (typeof authoritativeRecord.expiresAt === 'number' && authoritativeRecord.expiresAt <= Date.now()) {
+      serverSessionMap.delete(authoritativeRecord.sessionId);
       return null;
     }
 
-    // Re-hydrate serverSessionMap if the server process restarted during active token lifetime
-    if (!serverSessionMap.has(parsed.sessionId)) {
+    // Re-hydrate serverSessionMap if HMAC verified with persistent SESSION_HMAC_SECRET
+    if (!serverSessionMap.has(authoritativeRecord.sessionId)) {
       if (serverSessionMap.size >= MAX_ACTIVE_SESSIONS) {
         const oldestKey = serverSessionMap.keys().next().value;
         if (oldestKey) serverSessionMap.delete(oldestKey);
       }
-      serverSessionMap.set(parsed.sessionId, parsed);
+      serverSessionMap.set(authoritativeRecord.sessionId, authoritativeRecord);
     }
 
-    return serverSessionMap.get(parsed.sessionId) || parsed;
+    return toPublicSessionRecord(authoritativeRecord);
   } catch {
     return null;
   }
 }
 
 /**
- * Revokes an active session token on logout and persists the revocation to disk.
+ * Revokes an active session token on logout and persists the revocation to disk and SQL.
  */
 export function revokeServerSession(rawToken?: string | null): boolean {
   const verified = verifyServerSessionToken(rawToken);
@@ -1129,6 +1245,7 @@ export function revokeServerSession(rawToken?: string | null): boolean {
   serverSessionMap.delete(verified.sessionId);
   revokedSessionIds.set(verified.sessionId, verified.expiresAt || Date.now() + SESSION_TTL_MS);
   void savePersistedRevokedSessionsAsync(revokedSessionIds);
+  void savePersistedActiveSessionsToSqlAsync(serverSessionMap);
   return true;
 }
 
@@ -1239,6 +1356,7 @@ export const requireAuth = async (
   res: Response,
   next: NextFunction
 ) => {
+  await ensureAuthStoresHydrated();
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.split('Bearer ')[1];
@@ -1296,6 +1414,7 @@ export const verifyTenantGuard = async (
   res: Response,
   next: NextFunction
 ) => {
+  await ensureAuthStoresHydrated();
   const targetTenantId = extractTenantId(req);
   const authHeader = req.headers.authorization;
   const headerSessionToken = req.headers['x-session-token'] as string | undefined;

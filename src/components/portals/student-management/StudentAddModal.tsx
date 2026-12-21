@@ -3,6 +3,7 @@ import { GraduationCap, Save, Sparkles, X } from 'lucide-react';
 import { Student } from '../../../types';
 import { computeNextRollForClass, NewStudentFormState } from './studentManagementHelpers';
 import { normalizeDigitsOnly, isValidBirthRegNo } from '../../../utils/numberValidation';
+import { ActionSubmitButton } from '../../common/SubmitActionControls';
 
 interface StudentAddModalProps {
   showAddModal: boolean;
@@ -50,8 +51,10 @@ export const StudentAddModal: React.FC<StudentAddModalProps> = ({
             <span>নতুন শিক্ষার্থী ভর্তি ও অটো ইউজার নিবন্ধন</span>
           </h3>
           <button
+            type="button"
+            disabled={isSavingStudent}
             onClick={() => setShowAddModal(false)}
-            className="p-1 rounded-lg text-emerald-100 hover:bg-white/10"
+            className="p-1 rounded-lg text-emerald-100 hover:bg-white/10 disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
@@ -302,19 +305,19 @@ export const StudentAddModal: React.FC<StudentAddModalProps> = ({
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
             <button
               type="button"
+              disabled={isSavingStudent}
               onClick={() => setShowAddModal(false)}
-              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold"
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
-              disabled={isSavingStudent}
-              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold flex items-center gap-1.5 shadow-sm"
-            >
-              <Save className="w-4 h-4" />
-              <span>{isSavingStudent ? 'সংরক্ষণ হচ্ছে...' : 'ভর্তি সম্পন্ন ও অটো ইউজার তৈরি'}</span>
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSavingStudent}
+              label="ভর্তি সম্পন্ন ও অটো ইউজার তৈরি"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Save className="w-4 h-4" />}
+              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm"
+            />
           </div>
         </form>
       </div>

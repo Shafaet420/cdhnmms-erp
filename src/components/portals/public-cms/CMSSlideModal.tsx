@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link as LinkIcon, Upload, X } from 'lucide-react';
 import { Institution } from '../../../types';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 export interface SlideFormState {
   title_bn: string;
@@ -20,7 +21,7 @@ interface CMSSlideModalProps {
   isMadrasa: boolean;
   institution: Institution;
   onFileUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -36,7 +37,14 @@ export const CMSSlideModal: React.FC<CMSSlideModalProps> = ({
   onSubmit,
   onClose,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   if (!isOpen) return null;
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runWithLock(() => onSubmit(e));
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in">
@@ -47,14 +55,16 @@ export const CMSSlideModal: React.FC<CMSSlideModalProps> = ({
             <span>{editingSlideId ? 'স্লাইড সম্পাদনা করুন' : 'নতুন স্লাইডার স্লাইড আপলোড'}</span>
           </h4>
           <button
+            type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-600"
+            className="p-1 text-slate-400 hover:text-slate-600 disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={onSubmit} className="space-y-3.5 text-xs">
+        <form noValidate onSubmit={handleFormSubmit} className="space-y-3.5 text-xs">
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
               স্লাইডের ছবি আপলোড *
@@ -83,18 +93,20 @@ export const CMSSlideModal: React.FC<CMSSlideModalProps> = ({
                 className="flex-1 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
               />
             </div>
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {sampleBannerImages.slice(0, 4).map((s, idx) => (
-                <button
-                  type="button"
-                  key={idx}
-                  onClick={() => setSlideForm({ ...slideForm, image_url: s.url })}
-                  className="px-2 py-0.5 rounded text-[10px] bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-600"
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
+            {sampleBannerImages.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {sampleBannerImages.slice(0, 4).map((s, idx) => (
+                  <button
+                    type="button"
+                    key={idx}
+                    onClick={() => setSlideForm({ ...slideForm, image_url: s.url })}
+                    className="px-2 py-0.5 rounded text-[10px] bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-600"
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {slideForm.image_url && (
               <div className="relative rounded-xl overflow-hidden h-32 border border-slate-200 dark:border-slate-700 mt-2">
@@ -183,17 +195,18 @@ export const CMSSlideModal: React.FC<CMSSlideModalProps> = ({
           <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-700">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 font-bold"
+              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 font-bold disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label={editingSlideId ? 'স্লাইড আপডেট করুন' : 'স্লাইডার-এ যোগ করুন'}
+              loadingLabel="সংরক্ষণ হচ্ছে..."
               className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs"
-            >
-              {editingSlideId ? 'স্লাইড আপডেট করুন' : 'স্লাইডার-এ যোগ করুন'}
-            </button>
+            />
           </div>
         </form>
       </div>

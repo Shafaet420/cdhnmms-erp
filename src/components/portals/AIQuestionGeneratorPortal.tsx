@@ -7,8 +7,6 @@ import { getExamPermissions } from '../../utils/examRoleGuards';
 import {
   QuestionItem,
   GeneratedPaper,
-  getInitialQuestionBank,
-  buildDefaultPaper,
   buildGeneratedPaper,
 } from './ai-question-generator/aiQuestionHelpers';
 import { QuestionGeneratorConfigPanel } from './ai-question-generator/QuestionGeneratorConfigPanel';
@@ -38,7 +36,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
 
   // Generator Config State
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(subjects[0]?.id || 'sub-01');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(subjects[0]?.id || '');
 
   useEffect(() => {
     if (classes.length > 0 && !classes.some((c) => c.id === selectedClassId)) {
@@ -57,6 +55,9 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
   const [examDuration, setExamDuration] = useState<string>('২ ঘণ্টা ৩০ মিনিট');
   const [fullMarks, setFullMarks] = useState<number>(100);
   const [subjectCode, setSubjectCode] = useState<string>(() => subjects[0]?.code || '১০১');
+  const [syllabusTopic, setSyllabusTopic] = useState<string>('');
+  const [generationMode, setGenerationMode] = useState<'gemini' | 'bank'>('gemini');
+  const [saveGeneratedToBank, setSaveGeneratedToBank] = useState<boolean>(true);
 
   useEffect(() => {
     const sub = subjects.find((s) => s.id === selectedSubjectId);
@@ -66,22 +67,13 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
   }, [selectedSubjectId, subjects]);
 
   const [paperFormat, setPaperFormat] = useState<'mixed' | 'cq_only' | 'mcq_only' | 'madrasah_special'>('mixed');
-  const [cqCount] = useState<number>(7);
-  const [cqTotalGiven] = useState<number>(11);
-  const [mcqCount] = useState<number>(30);
-  const [shortCount] = useState<number>(10);
+  const [cqCount] = useState<number>(4);
+  const [cqTotalGiven] = useState<number>(7);
+  const [mcqCount] = useState<number>(10);
+  const [shortCount] = useState<number>(4);
   const [difficultyRatio, setDifficultyRatio] = useState<'standard' | 'easy' | 'hard'>('standard');
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [showAnswerKey, setShowAnswerKey] = useState<boolean>(false);
-  const genTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (genTimerRef.current) {
-        clearTimeout(genTimerRef.current);
-      }
-    };
-  }, []);
 
   // Question Bank Filter State
   const [bankSearch, setBankSearch] = useState<string>('');
@@ -89,64 +81,39 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
   const [bankDiffFilter, setBankDiffFilter] = useState<string>('all');
   const [showAddQuestionModal, setShowAddQuestionModal] = useState<boolean>(false);
 
-  const defaultClsId = classes[0]?.id || 'cls-01';
-  const defaultSubId = subjects[0]?.id || 'sub-01';
-  const secondSubId = subjects[1]?.id || defaultSubId;
-  const thirdSubId = subjects[2]?.id || defaultSubId;
   const currentInstIdForBank = institution.id || 'inst-001';
 
-  const makeDefaultPaper = (bank: QuestionItem[]) =>
-    buildDefaultPaper({
-      bank,
-      institution,
-      sessionLabel,
-      isMadrasa,
-      firstClassName: classes[0]?.name_bn,
-      firstSubjectName: subjects[0]?.name_bn,
-      firstSubjectCode: subjects[0]?.code,
-    });
-
-  // Initial Question Bank Data (Authentic Bangladeshi School & Madrasah curriculum + tenant-scoped custom questions)
+  // Institution-owned persisted question bank (no forced global demo seed items)
   const [customQuestions, setCustomQuestions] = useState<QuestionItem[]>(() =>
     safeStorage.getJSON<QuestionItem[]>(`cdhnms_custom_qbank_${currentInstIdForBank}`, [])
   );
 
-  const questionBank = useMemo<QuestionItem[]>(() => {
-    const base = getInitialQuestionBank(isMadrasa, defaultClsId, defaultSubId, secondSubId, thirdSubId);
-    return [...customQuestions, ...base];
-  }, [customQuestions, isMadrasa, defaultClsId, defaultSubId, secondSubId, thirdSubId]);
+  const questionBank = useMemo<QuestionItem[]>(() => customQuestions, [customQuestions]);
 
-  // Generated Paper State
-  const [currentPaper, setCurrentPaper] = useState<GeneratedPaper | null>(() =>
-    makeDefaultPaper(getInitialQuestionBank(isMadrasa, defaultClsId, defaultSubId, secondSubId, thirdSubId))
-  );
-
-  const loadTenantSavedPapersLocal = (instId: string, fallbackPaper: GeneratedPaper | null): GeneratedPaper[] => {
+  const loadTenantSavedPapersLocal = (instId: string): GeneratedPaper[] => {
     const tenantScoped = safeStorage.getJSON<GeneratedPaper[] | null>(`cdhnms_saved_papers_${instId}`, null);
-    if (Array.isArray(tenantScoped)) return tenantScoped.filter(Boolean);
-    // One-time migration from legacy key filtered strictly to current tenant
-    const legacy = safeStorage.getJSON<GeneratedPaper[]>('cdhnms_saved_papers', []);
-    if (Array.isArray(legacy) && legacy.length > 0) {
-      const own = legacy.filter((p) =>
-        p && (p.institution_id ? p.institution_id === instId : instId === 'inst-001')
-      );
-      if (own.length > 0) return own;
+    if (Array.isArray(tenantScoped)) {
+      return tenantScoped.filter((p) => p && !String(p.id || '').startsWith('paper-demo-'));
     }
-    return fallbackPaper ? [fallbackPaper] : [];
+    return [];
   };
 
   const [savedPapers, setSavedPapers] = useState<GeneratedPaper[]>(() =>
-    loadTenantSavedPapersLocal(currentInstIdForBank, currentPaper)
+    loadTenantSavedPapersLocal(currentInstIdForBank)
   );
+
+  const [currentPaper, setCurrentPaper] = useState<GeneratedPaper | null>(() => {
+    const initial = loadTenantSavedPapersLocal(currentInstIdForBank);
+    return initial[0] || null;
+  });
 
   // Sync question bank & saved papers with server on tenant switch
   useEffect(() => {
     const localCustom = safeStorage.getJSON<QuestionItem[]>(`cdhnms_custom_qbank_${currentInstIdForBank}`, []);
-    const base = getInitialQuestionBank(isMadrasa, defaultClsId, defaultSubId, secondSubId, thirdSubId);
-    const defaultPaper = makeDefaultPaper([...localCustom, ...base]);
+    const localPapers = loadTenantSavedPapersLocal(currentInstIdForBank);
     setCustomQuestions(localCustom);
-    setCurrentPaper(defaultPaper);
-    setSavedPapers(loadTenantSavedPapersLocal(currentInstIdForBank, defaultPaper));
+    setSavedPapers(localPapers);
+    setCurrentPaper(localPapers[0] || null);
 
     if (!canManageQuestionBank) return;
     let cancelled = false;
@@ -156,13 +123,16 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
         const body = await res.json().catch(() => null);
         if (!body?.success || !body.data || cancelled) return;
         const srvCustom = Array.isArray(body.data.customQuestionBank) ? body.data.customQuestionBank : null;
-        const srvPapers = Array.isArray(body.data.savedQuestionPapers) ? body.data.savedQuestionPapers : [];
+        const srvPapers = Array.isArray(body.data.savedQuestionPapers)
+          ? body.data.savedQuestionPapers.filter((p: any) => p && !String(p.id || '').startsWith('paper-demo-'))
+          : [];
         if (srvCustom !== null) {
           setCustomQuestions(srvCustom);
           safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(srvCustom));
         }
         if (srvPapers.length > 0) {
           setSavedPapers(srvPapers);
+          setCurrentPaper((prev) => prev || srvPapers[0] || null);
           safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(srvPapers));
         }
       })
@@ -170,7 +140,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [currentInstIdForBank, isMadrasa, defaultClsId, defaultSubId, canManageQuestionBank]);
+  }, [currentInstIdForBank, canManageQuestionBank]);
 
   const persistQuestionBankToServer = (
     payload: { customQuestionBank?: QuestionItem[]; savedQuestionPapers?: GeneratedPaper[] },
@@ -214,7 +184,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
       setCustomQuestions(prevCustom);
       safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(prevCustom));
     });
-    showToast('কাস্টম প্রশ্নটি প্রশ্নব্যাংক থেকে মুছে ফেলা হয়েছে।', 'info');
+    showToast('প্রশ্নটি প্রশ্নব্যাংক থেকে মুছে ফেলা হয়েছে।', 'info');
   };
 
   const handleDeleteSavedPaper = (paperId: string) => {
@@ -222,6 +192,9 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
     const prevPapers = savedPapers;
     const nextPapers = prevPapers.filter((p) => p.id !== paperId);
     setSavedPapers(nextPapers);
+    if (currentPaper?.id === paperId) {
+      setCurrentPaper(nextPapers[0] || null);
+    }
     safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(nextPapers));
     persistQuestionBankToServer({ savedQuestionPapers: nextPapers }, () => {
       setSavedPapers(prevPapers);
@@ -230,24 +203,27 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
     showToast('সংরক্ষিত প্রশ্নপত্রটি তালিকা থেকে মুছে ফেলা হয়েছে।', 'info');
   };
 
-  // Handle AI Paper Generation
-  const handleGeneratePaper = () => {
-    if (!canManageQuestionBank) return;
+  // Handle Real Gemini AI or Institution Question Bank Paper Generation
+  const handleGeneratePaper = async () => {
+    if (!canManageQuestionBank || isGenerating) return;
     const trimmedExamName = examName.trim();
     if (!trimmedExamName) {
       showToast('অনুগ্রহ করে পরীক্ষার নাম লিখুন।', 'warning');
       return;
     }
 
-    if (genTimerRef.current) {
-      clearTimeout(genTimerRef.current);
-    }
-
-    setIsGenerating(true);
     const selectedClass = classes.find((c) => c.id === selectedClassId);
     const selectedSub = subjects.find((s) => s.id === selectedSubjectId);
 
-    genTimerRef.current = setTimeout(() => {
+    if (generationMode === 'bank') {
+      if (questionBank.length === 0) {
+        showToast(
+          'প্রতিষ্ঠানের প্রশ্নব্যাংকে এখনো কোনো প্রশ্ন নেই। নতুন প্রশ্ন যোগ করুন অথবা Gemini AI মোড ব্যবহার করুন।',
+          'warning'
+        );
+        return;
+      }
+
       const newPaper = buildGeneratedPaper({
         questionBank,
         selectedClassId,
@@ -256,7 +232,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
         selectedSubjectName: selectedSub?.name_bn,
         selectedSubjectCode: selectedSub?.code,
         fallbackSubjectName: subjects[0]?.name_bn,
-        institutionId: institution.id || 'inst-001',
+        institutionId: currentInstIdForBank,
         isMadrasa,
         examName: trimmedExamName,
         examDuration: examDuration.trim() || '২ ঘণ্টা ৩০ মিনিট',
@@ -270,20 +246,111 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
         shortCount,
       });
 
+      const totalPicked =
+        newPaper.cq_questions.length + newPaper.mcq_questions.length + newPaper.short_questions.length;
+      if (totalPicked === 0) {
+        showToast(
+          'নির্বাচিত ফরম্যাটের সাথে মানানসই কোনো প্রশ্ন ব্যাংকে পাওয়া যায়নি। নতুন প্রশ্ন যোগ করুন অথবা Gemini AI ব্যবহার করুন।',
+          'warning'
+        );
+        return;
+      }
+
       setCurrentPaper(newPaper);
-      setSavedPapers((prev) => {
-        const next = [newPaper, ...prev];
-        safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(next));
-        persistQuestionBankToServer({ savedQuestionPapers: next }, () => {
-          setSavedPapers(prev);
-          safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(prev));
-        });
-        return next;
+      const prevPapers = savedPapers;
+      const nextPapers = [newPaper, ...prevPapers];
+      setSavedPapers(nextPapers);
+      safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(nextPapers));
+      persistQuestionBankToServer({ savedQuestionPapers: nextPapers }, () => {
+        setSavedPapers(prevPapers);
+        safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(prevPapers));
       });
+      showToast('প্রতিষ্ঠানের প্রশ্নব্যাংক থেকে প্রশ্নপত্র সংকলন ও সংরক্ষণ সম্পন্ন হয়েছে।', 'success');
+      return;
+    }
+
+    // Real Server-Side Gemini AI Generation
+    setIsGenerating(true);
+    try {
+      const sampleRefs = questionBank
+        .filter((q) => !selectedSubjectId || q.subject_id === selectedSubjectId)
+        .slice(0, 6)
+        .map((q) => q.question_text);
+
+      const res = await fetchWithAuthRetry(
+        '/api/exams/ai-generate-paper',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            examName: trimmedExamName,
+            classId: selectedClassId,
+            subjectId: selectedSubjectId,
+            className: selectedClass?.name_bn || 'নির্বাচিত শ্রেণি',
+            subjectName: selectedSub?.name_bn || subjects[0]?.name_bn || 'পাঠ্য বিষয়',
+            subjectCode: subjectCode.trim() || selectedSub?.code || '১০১',
+            examDuration: examDuration.trim() || '২ ঘণ্টা ৩০ মিনিট',
+            fullMarks: Math.max(10, Math.min(200, Number(fullMarks) || 100)),
+            syllabusTopic: syllabusTopic.trim(),
+            paperFormat,
+            difficultyRatio,
+            cqCount,
+            mcqCount,
+            shortCount,
+            isMadrasa,
+            sampleQuestions: sampleRefs,
+          }),
+        },
+        currentInstIdForBank
+      );
+
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.data?.paper) {
+        showToast(
+          json?.error || 'Gemini AI দিয়ে প্রশ্নপত্র তৈরি করা যায়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।',
+          'error'
+        );
+        return;
+      }
+
+      const generatedPaper: GeneratedPaper = json.data.paper;
+      const generatedQuestions: QuestionItem[] = Array.isArray(json.data.generatedQuestions)
+        ? json.data.generatedQuestions
+        : [];
+
+      setCurrentPaper(generatedPaper);
+
+      const prevPapers = savedPapers;
+      const nextPapers = [generatedPaper, ...prevPapers];
+      setSavedPapers(nextPapers);
+      safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(nextPapers));
+
+      const payloadToSync: { customQuestionBank?: QuestionItem[]; savedQuestionPapers: GeneratedPaper[] } = {
+        savedQuestionPapers: nextPapers,
+      };
+      const prevCustom = customQuestions;
+      if (saveGeneratedToBank && generatedQuestions.length > 0) {
+        const nextCustom = [...generatedQuestions, ...prevCustom].slice(0, 2000);
+        setCustomQuestions(nextCustom);
+        safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(nextCustom));
+        payloadToSync.customQuestionBank = nextCustom;
+      }
+
+      persistQuestionBankToServer(payloadToSync, () => {
+        setSavedPapers(prevPapers);
+        safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(prevPapers));
+        if (payloadToSync.customQuestionBank) {
+          setCustomQuestions(prevCustom);
+          safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(prevCustom));
+        }
+      });
+
+      showToast('Gemini AI প্রশ্নপত্র সফলভাবে তৈরি ও সার্ভারে সংরক্ষণ করা হয়েছে!', 'success');
+    } catch {
+      showToast('সার্ভারের সাথে সংযোগে সমস্যা হয়েছে। ইন্টারনেট যাচাই করে পুনরায় চেষ্টা করুন।', 'error');
+    } finally {
       setIsGenerating(false);
-      genTimerRef.current = null;
-      showToast('এআই প্রশ্নপত্র সফলভাবে জেনারেট ও সার্ভারে সংরক্ষণ করা হয়েছে!', 'success');
-    }, 800);
+    }
   };
 
   const createEmptyQuestionForm = (): Partial<QuestionItem> => ({
@@ -399,20 +466,21 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
                   : 'NCTB ও জাতীয় শিক্ষাক্রম বোর্ড স্ট্যান্ডার্ড'}
               </span>
               <span aria-hidden="true">·</span>
-              <span>স্বয়ংক্রিয় প্রশ্ন প্রণয়ন {sessionLabel}</span>
+              <span>Gemini AI ও প্রতিষ্ঠানের প্রশ্নব্যাংক {sessionLabel}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
               AI প্রশ্নপত্র জেনারেটর ও স্মার্ট প্রশ্নব্যাংক
             </h1>
             <p className="text-sm text-purple-200 mt-1 max-w-2xl">
               {isMadrasa
-                ? 'সৃজনশীল (CQ), বহুনির্বাচনী (MCQ), তাহফিজ ও সংক্ষিপ্ত পরীক্ষার পূর্ণাঙ্গ প্রশ্নপত্র নিমেষেই তৈরি করুন এবং বোর্ড স্ট্যান্ডার্ড প্রিন্ট ও উত্তরমালা সংগ্রহ করুন।'
-                : 'সৃজনশীল (CQ), বহুনির্বাচনী (MCQ) ও সংক্ষিপ্ত পরীক্ষার পূর্ণাঙ্গ প্রশ্নপত্র নিমেষেই তৈরি করুন এবং বোর্ড স্ট্যান্ডার্ড প্রিন্ট ও উত্তরমালা সংগ্রহ করুন।'}
+                ? 'সৃজনশীল (CQ), বহুনির্বাচনী (MCQ), তাহফিজ ও সংক্ষিপ্ত পরীক্ষার পূর্ণাঙ্গ প্রশ্নপত্র Gemini AI অথবা প্রতিষ্ঠানের নিজস্ব প্রশ্নব্যাংক থেকে তৈরি করুন।'
+                : 'সৃজনশীল (CQ), বহুনির্বাচনী (MCQ) ও সংক্ষিপ্ত পরীক্ষার পূর্ণাঙ্গ প্রশ্নপত্র Gemini AI অথবা প্রতিষ্ঠানের নিজস্ব প্রশ্নব্যাংক থেকে তৈরি করুন।'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <button
+              type="button"
               onClick={() => setActiveTab('generator')}
               className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
                 activeTab === 'generator'
@@ -424,6 +492,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
               প্রশ্নপত্র তৈরি ইঞ্জিন
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('bank')}
               className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
                 activeTab === 'bank'
@@ -435,6 +504,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
               প্রশ্নব্যাংক ({questionBank.length})
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('saved_papers')}
               className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
                 activeTab === 'saved_papers'
@@ -468,6 +538,13 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
             setExamDuration={setExamDuration}
             fullMarks={fullMarks}
             setFullMarks={setFullMarks}
+            syllabusTopic={syllabusTopic}
+            setSyllabusTopic={setSyllabusTopic}
+            generationMode={generationMode}
+            setGenerationMode={setGenerationMode}
+            saveGeneratedToBank={saveGeneratedToBank}
+            setSaveGeneratedToBank={setSaveGeneratedToBank}
+            bankQuestionCount={questionBank.length}
             paperFormat={paperFormat}
             setPaperFormat={setPaperFormat}
             cqCount={cqCount}
@@ -477,7 +554,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
             difficultyRatio={difficultyRatio}
             setDifficultyRatio={setDifficultyRatio}
             isGenerating={isGenerating}
-            onGeneratePaper={handleGeneratePaper}
+            onGeneratePaper={() => void handleGeneratePaper()}
           />
           <QuestionPaperPrintPreview
             printRef={printRef}

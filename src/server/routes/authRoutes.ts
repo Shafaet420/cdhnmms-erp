@@ -2,6 +2,7 @@ import type { Express } from 'express';
 import {
   requireAuth,
   verifyTenantGuard,
+  ensureAuthStoresHydrated,
   validateSessionEligibility,
   issueServerSession,
   revokeServerSession,
@@ -102,6 +103,7 @@ export function registerAuthRoutes(app: Express) {
     const clientIp = extractClientIp(req);
     const rawUid = String(req.body?.uid || '').trim();
     try {
+      await ensureAuthStoresHydrated();
       const tenantId = extractTenantId(req);
       const { uid, name, role, roles, institution_id, password } = req.body || {};
       const resolvedInst = resolveInstitutionStringId(institution_id || tenantId || 'inst-001');
@@ -316,9 +318,14 @@ export function registerAuthRoutes(app: Express) {
         password,
         existingSessionToken,
       });
+      const hasPasswordAttempt = typeof password === 'string' && password.trim().length > 0;
       if (!eligibility.valid) {
-        recordFailedLogin(clientIp, cleanUid);
         const status = eligibility.status || (eligibility.error?.startsWith('Forbidden:') ? 403 : 400);
+        // Only count credential guesses or 403 privilege/revocation rejections toward brute-force lockout;
+        // passwordless silent cookie-refresh probes returning 401 must not lock out legitimate users.
+        if (hasPasswordAttempt || status === 403) {
+          recordFailedLogin(clientIp, cleanUid);
+        }
         return res.status(status).json({
           success: false,
           error: eligibility.error || 'Invalid session request',
@@ -611,7 +618,8 @@ export function registerAuthRoutes(app: Express) {
   });
 
   // Server-Side Session Logout & Revocation Route (clears HttpOnly cookie and revokes token)
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
+    await ensureAuthStoresHydrated();
     const headerToken = req.headers['x-session-token'] as string | undefined;
     const cookieToken = extractSessionCookie(req);
     if (!headerToken && cookieToken && !isSafeCookieMutationRequest(req)) {

@@ -126,6 +126,15 @@ export const useSettingsBrandingState = () => {
   const [idCardTemplate, setIdCardTemplateRaw] = useState<IdCardTemplateId>(
     institution.id_card_template || 'emerald_arch'
   );
+  const [teacherIdCardTemplate, setTeacherIdCardTemplateRaw] = useState<IdCardTemplateId>(
+    institution.teacher_id_card_template || institution.id_card_template || 'golden_crescent'
+  );
+  const [staffIdCardTemplate, setStaffIdCardTemplateRaw] = useState<IdCardTemplateId>(
+    institution.staff_id_card_template ||
+      institution.teacher_id_card_template ||
+      institution.id_card_template ||
+      'solar_ribbon'
+  );
   const [idCardUseBrandColors, setIdCardUseBrandColorsRaw] = useState<boolean>(
     Boolean(institution.id_card_use_brand_colors)
   );
@@ -201,6 +210,14 @@ export const useSettingsBrandingState = () => {
   const setAccentColor = useCallback(makeTrackedSetter('accent_color', setAccentColorRaw), [makeTrackedSetter]);
   const setBrandTypography = useCallback(makeTrackedSetter('brand_typography', setBrandTypographyRaw), [makeTrackedSetter]);
   const setIdCardTemplate = useCallback(makeTrackedSetter('id_card_template', setIdCardTemplateRaw), [makeTrackedSetter]);
+  const setTeacherIdCardTemplate = useCallback(
+    makeTrackedSetter('teacher_id_card_template', setTeacherIdCardTemplateRaw),
+    [makeTrackedSetter]
+  );
+  const setStaffIdCardTemplate = useCallback(
+    makeTrackedSetter('staff_id_card_template', setStaffIdCardTemplateRaw),
+    [makeTrackedSetter]
+  );
   const setIdCardUseBrandColors = useCallback(
     makeTrackedSetter('id_card_use_brand_colors', setIdCardUseBrandColorsRaw),
     [makeTrackedSetter]
@@ -274,6 +291,19 @@ export const useSettingsBrandingState = () => {
     if (shouldSync('brand_typography')) setBrandTypographyRaw(institution.brand_typography || 'bangla');
     if (shouldSync('id_card_template')) {
       setIdCardTemplateRaw(institution.id_card_template || 'emerald_arch');
+    }
+    if (shouldSync('teacher_id_card_template')) {
+      setTeacherIdCardTemplateRaw(
+        institution.teacher_id_card_template || institution.id_card_template || 'golden_crescent'
+      );
+    }
+    if (shouldSync('staff_id_card_template')) {
+      setStaffIdCardTemplateRaw(
+        institution.staff_id_card_template ||
+          institution.teacher_id_card_template ||
+          institution.id_card_template ||
+          'solar_ribbon'
+      );
     }
     if (shouldSync('id_card_use_brand_colors')) {
       setIdCardUseBrandColorsRaw(Boolean(institution.id_card_use_brand_colors));
@@ -506,7 +536,7 @@ export const useSettingsBrandingState = () => {
       const safePhoto = await sanitizeAssetUrl(principalPhoto, 'photo');
       const finalDesignation =
         principalDesignation.trim() || (isMadrasa ? 'মুহতামিম / অধ্যক্ষ' : 'প্রধান শিক্ষক / অধ্যক্ষ');
-      const created = addTeacher({
+      const created = await addTeacher({
         institution_id: tenantIdForPrincipal,
         name_bn: cleanName,
         name_en: extra?.name_en?.trim() || cleanName,
@@ -536,6 +566,7 @@ export const useSettingsBrandingState = () => {
         assigned_classes: [],
         assigned_subjects: [],
       });
+      if (!created) return;
 
       reconcileSinglePrincipal(created.id);
       setPrincipalTeacherIdRaw(created.id);
@@ -622,7 +653,21 @@ export const useSettingsBrandingState = () => {
       focusTab = focusTab || 'theme';
     }
     if (dirtyFieldsRef.current.has('id_card_template') && !VALID_ID_CARD_TEMPLATES.has(idCardTemplate)) {
-      errors.id_card_template = 'সঠিক আইডি কার্ড টেম্পলেট নির্বাচন করুন।';
+      errors.id_card_template = 'সঠিক শিক্ষার্থী আইডি কার্ড টেম্পলেট নির্বাচন করুন।';
+      focusTab = focusTab || 'theme';
+    }
+    if (
+      dirtyFieldsRef.current.has('teacher_id_card_template') &&
+      !VALID_ID_CARD_TEMPLATES.has(teacherIdCardTemplate)
+    ) {
+      errors.teacher_id_card_template = 'সঠিক শিক্ষক আইডি কার্ড টেম্পলেট নির্বাচন করুন।';
+      focusTab = focusTab || 'theme';
+    }
+    if (
+      dirtyFieldsRef.current.has('staff_id_card_template') &&
+      !VALID_ID_CARD_TEMPLATES.has(staffIdCardTemplate)
+    ) {
+      errors.staff_id_card_template = 'সঠিক কর্মচারী আইডি কার্ড টেম্পলেট নির্বাচন করুন।';
       focusTab = focusTab || 'theme';
     }
 
@@ -726,6 +771,12 @@ export const useSettingsBrandingState = () => {
       if (dirtySet.has('accent_color')) deltaData.accent_color = safeAccent;
       if (dirtySet.has('brand_typography')) deltaData.brand_typography = brandTypography;
       if (dirtySet.has('id_card_template')) deltaData.id_card_template = idCardTemplate;
+      if (dirtySet.has('teacher_id_card_template')) {
+        deltaData.teacher_id_card_template = teacherIdCardTemplate;
+      }
+      if (dirtySet.has('staff_id_card_template')) {
+        deltaData.staff_id_card_template = staffIdCardTemplate;
+      }
       if (dirtySet.has('id_card_use_brand_colors')) {
         deltaData.id_card_use_brand_colors = Boolean(idCardUseBrandColors);
       }
@@ -851,10 +902,12 @@ export const useSettingsBrandingState = () => {
       const hasServerFailure = !instSaved || !websiteOk || !gatewaysOk;
       setIsSaving(false);
       if (hasServerFailure) {
-        showToast(
-          'সার্ভারে কিছু সেটিংস সংরক্ষণ করা যায়নি (অনুমতি বা ভ্যালিডেশন ত্রুটি)। অনুগ্রহ করে তথ্য যাচাই করে আবার চেষ্টা করুন।',
-          'error'
-        );
+        if (instSaved) {
+          showToast(
+            'ওয়েবসাইট বা গেটওয়ে সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে তথ্য যাচাই করে আবার চেষ্টা করুন।',
+            'error'
+          );
+        }
         return;
       }
 
@@ -919,6 +972,8 @@ export const useSettingsBrandingState = () => {
     accentColor, setAccentColor,
     brandTypography, setBrandTypography,
     idCardTemplate, setIdCardTemplate,
+    teacherIdCardTemplate, setTeacherIdCardTemplate,
+    staffIdCardTemplate, setStaffIdCardTemplate,
     idCardUseBrandColors, setIdCardUseBrandColors,
     editingPaymentDrafts,
     setEditingPaymentDrafts,

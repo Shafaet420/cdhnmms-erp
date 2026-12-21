@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { CMSNotice, Institution } from '../../../types';
 import { MAX_DOCUMENT_UPLOAD_BYTES, processDocumentUpload } from '../../../utils/fileCompression';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CMSNoticesTabProps {
   institution: Institution;
@@ -31,6 +32,7 @@ export const CMSNoticesTab: React.FC<CMSNoticesTabProps> = ({
   setCurrentView,
   showToast,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [newNoticeTitle, setNewNoticeTitle] = useState('');
   const [newNoticeCategory, setNewNoticeCategory] = useState<'Academic' | 'Admission' | 'Exam' | 'Holiday' | 'Urgent' | 'General'>('Academic');
   const [newNoticePriority, setNewNoticePriority] = useState<'normal' | 'important' | 'emergency'>('normal');
@@ -60,58 +62,60 @@ export const CMSNoticesTab: React.FC<CMSNoticesTabProps> = ({
     showToast(`"${res.name}" (${res.sizeFormatted}) সংযুক্তি হিসেবে যুক্ত হয়েছে`, 'success');
   };
 
-  const handleAddNotice = (e: React.FormEvent) => {
+  const handleAddNotice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newNoticeTitle.trim()) {
       showToast('অনুগ্রহ করে নোটিশের শিরোনাম লিখুন', 'warning');
       return;
     }
 
-    if (editingNoticeId) {
-      updateNotice(editingNoticeId, {
-        title_bn: newNoticeTitle.trim(),
-        title: newNoticeTitle.trim(),
-        title_en: newNoticeTitle.trim(),
-        category: newNoticeCategory,
-        priority: newNoticePriority,
-        content_bn: newNoticeContent.trim() || newNoticeTitle.trim(),
-        content: newNoticeContent.trim() || newNoticeTitle.trim(),
-        is_pinned: newNoticePinned || newNoticePriority !== 'normal',
-        attachment_name: newNoticeAttachmentName.trim() || undefined,
-        attachment_url: newNoticeAttachmentUrl || undefined,
-      });
-      setEditingNoticeId(null);
-    } else {
-      const year = institution.current_session || new Date().getFullYear();
-      const memoNum = (notices.length + 1).toString().padStart(3, '0');
-      const noticeNo = `${institution.code || 'INST'}/বিজ্ঞপ্তি/${year}/${memoNum}`;
+    await runWithLock(async () => {
+      if (editingNoticeId) {
+        await updateNotice(editingNoticeId, {
+          title_bn: newNoticeTitle.trim(),
+          title: newNoticeTitle.trim(),
+          title_en: newNoticeTitle.trim(),
+          category: newNoticeCategory,
+          priority: newNoticePriority,
+          content_bn: newNoticeContent.trim() || newNoticeTitle.trim(),
+          content: newNoticeContent.trim() || newNoticeTitle.trim(),
+          is_pinned: newNoticePinned || newNoticePriority !== 'normal',
+          attachment_name: newNoticeAttachmentName.trim() || undefined,
+          attachment_url: newNoticeAttachmentUrl || undefined,
+        });
+        setEditingNoticeId(null);
+      } else {
+        const year = institution.current_session || new Date().getFullYear();
+        const memoNum = (notices.length + 1).toString().padStart(3, '0');
+        const noticeNo = `${institution.code || 'INST'}/বিজ্ঞপ্তি/${year}/${memoNum}`;
 
-      addNotice({
-        institution_id: institution.id,
-        title_bn: newNoticeTitle.trim(),
-        title_en: newNoticeTitle.trim(),
-        category: newNoticeCategory,
-        priority: newNoticePriority,
-        notice_no: noticeNo,
-        content_bn: newNoticeContent.trim() || newNoticeTitle.trim(),
-        publish_date: new Date().toISOString().split('T')[0],
-        effective_date: new Date().toISOString().split('T')[0],
-        is_published: true,
-        is_pinned: newNoticePinned || newNoticePriority !== 'normal',
-        attachment_name: newNoticeAttachmentName.trim() || undefined,
-        attachment_url: newNoticeAttachmentUrl || undefined,
-        distribute_to_web: true,
-        distribute_to_student_portal: true,
-        distribute_to_teacher_portal: true,
-        distribute_to_admin_portal: true,
-      });
-    }
+        await addNotice({
+          institution_id: institution.id,
+          title_bn: newNoticeTitle.trim(),
+          title_en: newNoticeTitle.trim(),
+          category: newNoticeCategory,
+          priority: newNoticePriority,
+          notice_no: noticeNo,
+          content_bn: newNoticeContent.trim() || newNoticeTitle.trim(),
+          publish_date: new Date().toISOString().split('T')[0],
+          effective_date: new Date().toISOString().split('T')[0],
+          is_published: true,
+          is_pinned: newNoticePinned || newNoticePriority !== 'normal',
+          attachment_name: newNoticeAttachmentName.trim() || undefined,
+          attachment_url: newNoticeAttachmentUrl || undefined,
+          distribute_to_web: true,
+          distribute_to_student_portal: true,
+          distribute_to_teacher_portal: true,
+          distribute_to_admin_portal: true,
+        });
+      }
 
-    setNewNoticeTitle('');
-    setNewNoticeContent('');
-    setNewNoticePinned(false);
-    setNewNoticeAttachmentName('');
-    setNewNoticeAttachmentUrl('');
+      setNewNoticeTitle('');
+      setNewNoticeContent('');
+      setNewNoticePinned(false);
+      setNewNoticeAttachmentName('');
+      setNewNoticeAttachmentUrl('');
+    });
   };
 
   return (
@@ -260,13 +264,13 @@ export const CMSNoticesTab: React.FC<CMSNoticesTabProps> = ({
               <p>বিতরণ: পাবলিক ওয়েবসাইট • স্টুডেন্ট পোর্টাল • শিক্ষক প্যানেল</p>
             </div>
 
-            <button
-              type="submit"
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2"
-            >
-              <Save className="w-4 h-4" />
-              <span>{editingNoticeId ? 'নোটিশ আপডেট করুন' : 'নোটিশ বোর্ডে পাবলিশ করুন'}</span>
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label={editingNoticeId ? 'নোটিশ আপডেট করুন' : 'নোটিশ বোর্ডে পাবলিশ করুন'}
+              loadingLabel={editingNoticeId ? 'আপডেট হচ্ছে...' : 'প্রকাশ হচ্ছে...'}
+              icon={<Save className="w-4 h-4" />}
+              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-xl shadow-md"
+            />
           </form>
         </div>
 

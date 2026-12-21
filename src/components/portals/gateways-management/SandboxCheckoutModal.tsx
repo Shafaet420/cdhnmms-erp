@@ -147,10 +147,7 @@ export const SandboxCheckoutModal: React.FC<SandboxCheckoutModalProps> = ({
               <div className="space-y-3">
                 <div className="text-center text-slate-600 dark:text-slate-300">
                   <p className="text-[11px]">
-                    {simMobile} নম্বরে একটি ওটিপি (OTP) পাঠানো হয়েছে:
-                  </p>
-                  <p className="font-mono text-xs font-bold text-emerald-600 mt-1">
-                    (ডেমো ওটিপি: 123456)
+                    {simMobile || 'নির্বাচিত'} নম্বরে পাঠানো ৬ সংখ্যার স্যান্ডবক্স ওটিপি (OTP) লিখুন:
                   </p>
                 </div>
                 <input
@@ -158,7 +155,7 @@ export const SandboxCheckoutModal: React.FC<SandboxCheckoutModalProps> = ({
                   value={simOTP}
                   onChange={(e) => setSimOTP(e.target.value)}
                   className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 font-mono text-center font-black text-lg tracking-widest"
-                  placeholder="123456"
+                  placeholder="••••••"
                   maxLength={6}
                 />
                 <button

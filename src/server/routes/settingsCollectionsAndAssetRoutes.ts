@@ -919,6 +919,14 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
                 ...(Array.isArray(cleanFutureOps.inventory) ? { inventory: cleanFutureOps.inventory.slice(0, 1000) } : {}),
                 ...(Array.isArray(cleanFutureOps.routes) ? { routes: cleanFutureOps.routes.slice(0, 200) } : {}),
                 ...(Array.isArray(cleanFutureOps.rooms) ? { rooms: cleanFutureOps.rooms.slice(0, 300) } : {}),
+                ...(Array.isArray(cleanFutureOps.biometricDevices)
+                  ? { biometricDevices: cleanFutureOps.biometricDevices.slice(0, 50) }
+                  : {}),
+                ...(cleanFutureOps.biometricConfig &&
+                typeof cleanFutureOps.biometricConfig === 'object' &&
+                !Array.isArray(cleanFutureOps.biometricConfig)
+                  ? { biometricConfig: cleanFutureOps.biometricConfig }
+                  : {}),
               }
             : current.futureModulesOps,
           proxyEngineData: cleanProxyData

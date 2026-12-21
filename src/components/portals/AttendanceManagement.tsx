@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { useAcademic } from '../../context/AcademicContext';
-import { safeStorage } from '../../utils/safeStorage';
+import { fetchWithAuthRetry, safeStorage } from '../../utils/safeStorage';
 import {
   hasStudentAttendanceAuthority,
   hasStaffAttendanceAuthority,
@@ -108,28 +108,62 @@ export const AttendanceManagement: React.FC = () => {
     }
   }, [canManageStaffAttendance, activeTab]);
 
+  const bioHydratedRef = React.useRef(false);
+
   React.useEffect(() => {
+    bioHydratedRef.current = false;
+    let initialLocal: BiometricDevice[] = [];
     try {
       const saved = safeStorage.getItem(deviceStorageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setDevices(parsed);
-          setLoadedDeviceKey(deviceStorageKey);
-          return;
-        }
+        if (Array.isArray(parsed)) initialLocal = parsed;
       }
     } catch {}
-    setDevices(DEFAULT_BIOMETRIC_DEVICES);
+    setDevices(initialLocal);
     setLoadedDeviceKey(deviceStorageKey);
-  }, [deviceStorageKey]);
+
+    let cancelled = false;
+    fetchWithAuthRetry('/api/settings/modules-ops', { method: 'GET' }, currentInstId)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.success) return;
+        const remoteDevices = json?.data?.futureModulesOps?.biometricDevices;
+        if (Array.isArray(remoteDevices)) {
+          setDevices(remoteDevices);
+          try {
+            safeStorage.setItem(deviceStorageKey, JSON.stringify(remoteDevices));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceStorageKey, currentInstId]);
 
   React.useEffect(() => {
     if (loadedDeviceKey !== deviceStorageKey) return;
     try {
       safeStorage.setItem(deviceStorageKey, JSON.stringify(devices));
     } catch {}
-  }, [devices, deviceStorageKey, loadedDeviceKey]);
+    if (!bioHydratedRef.current) {
+      bioHydratedRef.current = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchWithAuthRetry(
+        '/api/settings/modules-ops',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ futureModulesOps: { biometricDevices: devices } }),
+        },
+        currentInstId
+      ).catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [devices, deviceStorageKey, loadedDeviceKey, currentInstId]);
 
   const todayBD = getTodayBangladeshISOClient();
   const maxMonthBD = todayBD.slice(0, 7);

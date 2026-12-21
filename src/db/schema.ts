@@ -229,3 +229,10 @@ export const parentTeacherMessages = pgTable('parent_teacher_messages', {
   metaPayload: jsonb('meta_payload'),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+export const appKvStore = pgTable('app_kv_store', {
+  storeKey: text('store_key').primaryKey(),
+  payload: jsonb('payload').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+

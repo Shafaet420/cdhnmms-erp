@@ -7,6 +7,7 @@ import { CMSSlideModal, SlideFormState } from './CMSSlideModal';
 import { CMSLayoutThemeSelector, WebsiteLayoutTheme } from './hero-banner/CMSLayoutThemeSelector';
 import { CMSHeroBannerFormSection } from './hero-banner/CMSHeroBannerFormSection';
 import { CMSSliderShowcaseGrid } from './hero-banner/CMSSliderShowcaseGrid';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CMSHeroBannerTabProps {
   institution: Institution;
@@ -20,7 +21,7 @@ const DEFAULT_SLIDE_FORM: SlideFormState = {
   title_bn: '',
   subtitle_bn: '',
   badge: 'ভর্তি চলছে',
-  image_url: 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80',
+  image_url: '',
   link_action: 'apply',
   is_active: true,
 };
@@ -32,6 +33,7 @@ export const CMSHeroBannerTab: React.FC<CMSHeroBannerTabProps> = ({
   updateWebsiteConfig,
   showToast,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [heroTitle, setHeroTitle] = useState(websiteConfig.hero_title_bn || '');
   const [heroSubtitle, setHeroSubtitle] = useState(websiteConfig.hero_subtitle_bn || '');
   const [primaryColor, setPrimaryColor] = useState(
@@ -52,7 +54,7 @@ export const CMSHeroBannerTab: React.FC<CMSHeroBannerTabProps> = ({
         : 'শনিবার হতে বৃহস্পতিবার: সকাল ৮:৩০ - বিকাল ৪:০০ (শুক্রবার সাপ্তাহিক ছুটি)')
   );
   const [heroBannerImage, setHeroBannerImage] = useState(
-    websiteConfig.hero_banner_image || 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80'
+    websiteConfig.hero_banner_image || ''
   );
   const [bannerSlides, setBannerSlides] = useState<BannerSlide[]>(websiteConfig.banner_slides || []);
 
@@ -60,21 +62,7 @@ export const CMSHeroBannerTab: React.FC<CMSHeroBannerTabProps> = ({
   const [editingSlideId, setEditingSlideId] = useState<string | null>(null);
   const [slideForm, setSlideForm] = useState<SlideFormState>(DEFAULT_SLIDE_FORM);
 
-  const sampleBannerImages = isMadrasa
-    ? [
-        { label: 'ক্যাম্পাস ভবন ও প্রাঙ্গণ', url: 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'হিফজুল কুরআন হল', url: 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'কেরাত প্রতিযোগিতা ও মাহফিল', url: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'ডিজিটাল কম্পিউটার ল্যাব', url: 'https://images.unsplash.com/photo-1509062522246-3755977927d7?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'বার্ষিক ক্রীড়া ও কসরত উৎসব', url: 'https://images.unsplash.com/photo-1461896836934-ffe607ba8211?w=1200&auto=format&fit=crop&q=80' },
-      ]
-    : [
-        { label: 'ক্যাম্পাস ভবন ও প্রাঙ্গণ', url: 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'আধুনিক শ্রেণিকক্ষ ও পাঠদান', url: 'https://images.unsplash.com/photo-1523050854058-8df90110c9f1?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'বিজ্ঞান ও কম্পিউটার ল্যাব', url: 'https://images.unsplash.com/photo-1509062522246-3755977927d7?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'সমাবর্তন ও পুরস্কার বিতরণী', url: 'https://images.unsplash.com/photo-1523240795612-9a054b0db644?w=1200&auto=format&fit=crop&q=80' },
-        { label: 'বার্ষিক ক্রীড়া ও কুচকাওয়াজ', url: 'https://images.unsplash.com/photo-1461896836934-ffe607ba8211?w=1200&auto=format&fit=crop&q=80' },
-      ];
+  const sampleBannerImages: { label: string; url: string }[] = [];
 
   const lastTenantIdRef = useRef<string>(institution.id || '');
   const skipNextSyncRef = useRef<boolean>(false);
@@ -157,24 +145,26 @@ export const CMSHeroBannerTab: React.FC<CMSHeroBannerTabProps> = ({
     }
   };
 
-  const handleSaveHeroAndSlider = (e: React.FormEvent) => {
+  const handleSaveHeroAndSlider = async (e: React.FormEvent) => {
     e.preventDefault();
     if (heroBannerImage.trim() && !isSafeClientUrl(heroBannerImage, true)) {
       showToast('হোম ব্যানার ছবির লিঙ্কটি নিরাপদ নয়। অনুগ্রহ করে বৈধ লিঙ্ক বা আপলোড ব্যবহার করুন।', 'warning');
       return;
     }
-    skipNextSyncRef.current = true;
-    updateWebsiteConfig({
-      hero_title_bn: heroTitle,
-      hero_subtitle_bn: heroSubtitle,
-      primary_color: isSafeHexColor(primaryColor, '#047857'),
-      layout_theme: layoutTheme,
-      admission_open: admissionOpen,
-      principal_message_bn: principalMessage,
-      about_text_bn: aboutText,
-      office_hours_bn: officeHours,
-      hero_banner_image: heroBannerImage,
-      banner_slides: bannerSlides,
+    await runWithLock(async () => {
+      skipNextSyncRef.current = true;
+      await updateWebsiteConfig({
+        hero_title_bn: heroTitle,
+        hero_subtitle_bn: heroSubtitle,
+        primary_color: isSafeHexColor(primaryColor, '#047857'),
+        layout_theme: layoutTheme,
+        admission_open: admissionOpen,
+        principal_message_bn: principalMessage,
+        about_text_bn: aboutText,
+        office_hours_bn: officeHours,
+        hero_banner_image: heroBannerImage,
+        banner_slides: bannerSlides,
+      });
     });
   };
 
@@ -300,13 +290,13 @@ export const CMSHeroBannerTab: React.FC<CMSHeroBannerTabProps> = ({
           />
 
           <div className="pt-2">
-            <button
-              type="submit"
-              className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-xl shadow-md transition-all flex items-center gap-2"
-            >
-              <Save className="w-4 h-4" />
-              <span>হোম ব্যানার ও স্লাইডারের সকল পরিবর্তন সেভ করুন</span>
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="হোম ব্যানার ও স্লাইডারের সকল পরিবর্তন সেভ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Save className="w-4 h-4" />}
+              className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-xl shadow-md"
+            />
           </div>
         </form>
       </div>

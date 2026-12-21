@@ -200,7 +200,11 @@ export function useCurriculumModule({
         subjects?: AcademicSubject[];
         routines?: AcademicRoutine[];
       },
-      explicitInstId?: string
+      explicitInstId?: string,
+      options?: {
+        onSuccess?: () => void;
+        rollback?: () => void;
+      }
     ) => {
       const targetInstId = explicitInstId || currentInstId || 'inst-001';
       const matchTenant = (instId?: string) =>
@@ -241,14 +245,38 @@ export function useCurriculumModule({
         },
         targetInstId
       )
-        .then((res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          safeStorage.removeItem(pendingKey);
-          invalidateSettingsBundleCache(targetInstId);
+        .then(async (res) => {
+          if (res.ok) {
+            safeStorage.removeItem(pendingKey);
+            invalidateSettingsBundleCache(targetInstId);
+            options?.onSuccess?.();
+            return;
+          }
+          const errJson = await res.json().catch(() => null);
+          if (res.status >= 400 && res.status < 500) {
+            safeStorage.removeItem(pendingKey);
+            options?.rollback?.();
+            showToast(
+              errJson?.error || 'সার্ভারে পাঠ্যক্রম ও রুটিন সংরক্ষণ অনুমোদিত হয়নি। পূর্বের তথ্য পুনরুদ্ধার করা হয়েছে।',
+              'error'
+            );
+            return;
+          }
+          console.warn('Curriculum server sync deferred (HTTP error):', res.status);
+          showToast(
+            errJson?.error || 'সার্ভারে সংরক্ষণ সাময়িকভাবে ব্যর্থ হয়েছে; পরিবর্তনটি লোকাল স্টোরেজে রাখা হয়েছে।',
+            'warning'
+          );
         })
-        .catch((err) => console.warn('Curriculum server sync deferred (kept in local pending queue):', err));
+        .catch((err) => {
+          console.warn('Curriculum server sync deferred (kept in local pending queue):', err);
+          showToast(
+            'সার্ভারের সাথে সংযোগ পাওয়া যায়নি; পরিবর্তনটি সাময়িকভাবে লোকাল স্টোরেজে রাখা হয়েছে।',
+            'warning'
+          );
+        });
     },
-    [currentInstId]
+    [currentInstId, showToast]
   );
 
   // Hydrate curriculum from server settings bundle on mount / tenant switch (Server Single Source of Truth)
@@ -284,10 +312,12 @@ export function useCurriculumModule({
                 },
                 targetInstId
               );
-              if (res.ok) {
+              if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401)) {
                 safeStorage.removeItem(pendingKey);
               }
-              return;
+              if (res.ok) {
+                return;
+              }
             }
             safeStorage.removeItem(pendingKey);
           } catch {
@@ -401,23 +431,32 @@ export function useCurriculumModule({
 
   const addDepartment = (data: Omit<AcademicDepartment, 'id'>): AcademicDepartment => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
+    const prevDepts = departmentsRef.current;
     const newDept: AcademicDepartment = {
       ...data,
       id: `dept-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
       institution_id: targetInst,
     };
-    const nextDepts = [...departmentsRef.current, newDept];
+    const nextDepts = [...prevDepts, newDept];
     departmentsRef.current = nextDepts;
     setDepartments(nextDepts);
     safeStorage.setItem('cdhnms_departments', JSON.stringify(nextDepts));
-    syncTenantCurriculumToServer({ departments: nextDepts }, targetInst);
-    addAuditLog(
-      'CREATE',
-      'ACADEMIC_SETTINGS',
-      newDept.id,
-      `নতুন বিভাগ ${newDept.name_bn} যুক্ত করা হয়েছে।`
-    );
-    showToast('নতুন বিভাগ যুক্ত হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ departments: nextDepts }, targetInst, {
+      onSuccess: () => {
+        addAuditLog(
+          'CREATE',
+          'ACADEMIC_SETTINGS',
+          newDept.id,
+          `নতুন বিভাগ ${newDept.name_bn} যুক্ত করা হয়েছে।`
+        );
+        showToast('নতুন বিভাগ যুক্ত হয়েছে।', 'success');
+      },
+      rollback: () => {
+        departmentsRef.current = prevDepts;
+        setDepartments(prevDepts);
+        safeStorage.setItem('cdhnms_departments', JSON.stringify(prevDepts));
+      },
+    });
     return newDept;
   };
 
@@ -437,14 +476,23 @@ export function useCurriculumModule({
     departmentsRef.current = nextDepts;
     setDepartments(nextDepts);
     safeStorage.setItem('cdhnms_departments', JSON.stringify(nextDepts));
-    syncTenantCurriculumToServer({ departments: nextDepts }, targetInst);
-    addAuditLog('UPDATE', 'ACADEMIC_SETTINGS', id, `বিভাগ আপডেট করা হয়েছে।`);
-    showToast('বিভাগ আপডেট হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ departments: nextDepts }, targetInst, {
+      onSuccess: () => {
+        addAuditLog('UPDATE', 'ACADEMIC_SETTINGS', id, `বিভাগ আপডেট করা হয়েছে।`);
+        showToast('বিভাগ আপডেট হয়েছে।', 'success');
+      },
+      rollback: () => {
+        departmentsRef.current = prevDepts;
+        setDepartments(prevDepts);
+        safeStorage.setItem('cdhnms_departments', JSON.stringify(prevDepts));
+      },
+    });
   };
 
   const deleteDepartment = (id: string) => {
     const targetInst = currentInstId || 'inst-001';
     const prevDepts = departmentsRef.current;
+    const prevClasses = classesRef.current;
     const target =
       prevDepts.find((d) => d.id === id && isTargetTenantItem(d.institution_id, targetInst)) ||
       prevDepts.find((d) => d.id === id);
@@ -454,7 +502,7 @@ export function useCurriculumModule({
     const nextDepts = prevDepts.filter(
       (d) => !(d.id === id && isTargetTenantItem(d.institution_id, targetInst))
     );
-    const nextClasses = classesRef.current.map((c) =>
+    const nextClasses = prevClasses.map((c) =>
       c.department === id && isTargetTenantItem(c.institution_id, targetInst)
         ? { ...c, department: undefined }
         : c
@@ -465,31 +513,51 @@ export function useCurriculumModule({
     setClasses(nextClasses);
     safeStorage.setItem('cdhnms_departments', JSON.stringify(nextDepts));
     safeStorage.setItem('cdhnms_classes', JSON.stringify(nextClasses));
-    syncTenantCurriculumToServer({ departments: nextDepts, classes: nextClasses }, targetInst);
-    addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `বিভাগ (${target.name_bn}) মুছে ফেলা হয়েছে।`);
-    showToast('বিভাগ মুছে ফেলা হয়েছে।', 'info');
+    syncTenantCurriculumToServer({ departments: nextDepts, classes: nextClasses }, targetInst, {
+      onSuccess: () => {
+        addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `বিভাগ (${target.name_bn}) মুছে ফেলা হয়েছে।`);
+        showToast('বিভাগ মুছে ফেলা হয়েছে।', 'info');
+      },
+      rollback: () => {
+        departmentsRef.current = prevDepts;
+        classesRef.current = prevClasses;
+        setDepartments(prevDepts);
+        setClasses(prevClasses);
+        safeStorage.setItem('cdhnms_departments', JSON.stringify(prevDepts));
+        safeStorage.setItem('cdhnms_classes', JSON.stringify(prevClasses));
+      },
+    });
   };
 
   const addClass = (data: Omit<AcademicClass, 'id'>): AcademicClass => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
+    const prevClasses = classesRef.current;
     const newClass: AcademicClass = {
       ...data,
       name: data.name_bn,
       id: `cls-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
       institution_id: targetInst,
     };
-    const nextClasses = [...classesRef.current, newClass];
+    const nextClasses = [...prevClasses, newClass];
     classesRef.current = nextClasses;
     setClasses(nextClasses);
     safeStorage.setItem('cdhnms_classes', JSON.stringify(nextClasses));
-    syncTenantCurriculumToServer({ classes: nextClasses }, targetInst);
-    addAuditLog(
-      'CREATE',
-      'ACADEMIC_SETTINGS',
-      newClass.id,
-      `নতুন শ্রেণি ${newClass.name_bn} যুক্ত করা হয়েছে।`
-    );
-    showToast('নতুন শ্রেণি যুক্ত হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ classes: nextClasses }, targetInst, {
+      onSuccess: () => {
+        addAuditLog(
+          'CREATE',
+          'ACADEMIC_SETTINGS',
+          newClass.id,
+          `নতুন শ্রেণি ${newClass.name_bn} যুক্ত করা হয়েছে।`
+        );
+        showToast('নতুন শ্রেণি যুক্ত হয়েছে।', 'success');
+      },
+      rollback: () => {
+        classesRef.current = prevClasses;
+        setClasses(prevClasses);
+        safeStorage.setItem('cdhnms_classes', JSON.stringify(prevClasses));
+      },
+    });
     return newClass;
   };
 
@@ -514,14 +582,24 @@ export function useCurriculumModule({
     classesRef.current = nextClasses;
     setClasses(nextClasses);
     safeStorage.setItem('cdhnms_classes', JSON.stringify(nextClasses));
-    syncTenantCurriculumToServer({ classes: nextClasses }, targetInst);
-    addAuditLog('UPDATE', 'ACADEMIC_SETTINGS', id, `শ্রেণি আপডেট করা হয়েছে।`);
-    showToast('শ্রেণি আপডেট হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ classes: nextClasses }, targetInst, {
+      onSuccess: () => {
+        addAuditLog('UPDATE', 'ACADEMIC_SETTINGS', id, `শ্রেণি আপডেট করা হয়েছে।`);
+        showToast('শ্রেণি আপডেট হয়েছে।', 'success');
+      },
+      rollback: () => {
+        classesRef.current = prevClasses;
+        setClasses(prevClasses);
+        safeStorage.setItem('cdhnms_classes', JSON.stringify(prevClasses));
+      },
+    });
   };
 
   const deleteClass = (id: string) => {
     const targetInst = currentInstId || 'inst-001';
     const prevClasses = classesRef.current;
+    const prevSubjects = subjectsRef.current;
+    const prevRoutines = routinesRef.current;
     const target =
       prevClasses.find((c) => c.id === id && isTargetTenantItem(c.institution_id, targetInst)) ||
       prevClasses.find((c) => c.id === id);
@@ -531,10 +609,10 @@ export function useCurriculumModule({
     const nextClasses = prevClasses.filter(
       (c) => !(c.id === id && isTargetTenantItem(c.institution_id, targetInst))
     );
-    const nextSubjects = subjectsRef.current.filter(
+    const nextSubjects = prevSubjects.filter(
       (s) => !(s.class_id === id && isTargetTenantItem(s.institution_id, targetInst))
     );
-    const nextRoutines = routinesRef.current.filter(
+    const nextRoutines = prevRoutines.filter(
       (r) => !(r.class_id === id && isTargetTenantItem(r.institution_id, targetInst))
     );
     classesRef.current = nextClasses;
@@ -548,31 +626,55 @@ export function useCurriculumModule({
     safeStorage.setItem('cdhnms_routines', JSON.stringify(nextRoutines));
     syncTenantCurriculumToServer(
       { classes: nextClasses, subjects: nextSubjects, routines: nextRoutines },
-      targetInst
+      targetInst,
+      {
+        onSuccess: () => {
+          addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `শ্রেণি (${target.name_bn}) মুছে ফেলা হয়েছে।`);
+          showToast('শ্রেণি মুছে ফেলা হয়েছে।', 'info');
+        },
+        rollback: () => {
+          classesRef.current = prevClasses;
+          subjectsRef.current = prevSubjects;
+          routinesRef.current = prevRoutines;
+          setClasses(prevClasses);
+          setSubjects(prevSubjects);
+          setRoutines(prevRoutines);
+          safeStorage.setItem('cdhnms_classes', JSON.stringify(prevClasses));
+          safeStorage.setItem('cdhnms_subjects', JSON.stringify(prevSubjects));
+          safeStorage.setItem('cdhnms_routines', JSON.stringify(prevRoutines));
+        },
+      }
     );
-    addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `শ্রেণি (${target.name_bn}) মুছে ফেলা হয়েছে।`);
-    showToast('শ্রেণি মুছে ফেলা হয়েছে।', 'info');
   };
 
   const addSubject = (data: Omit<AcademicSubject, 'id'>): AcademicSubject => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
+    const prevSubjects = subjectsRef.current;
     const newSubject: AcademicSubject = {
       ...data,
       id: `sub-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
       institution_id: targetInst,
     };
-    const nextSubjects = [newSubject, ...subjectsRef.current];
+    const nextSubjects = [newSubject, ...prevSubjects];
     subjectsRef.current = nextSubjects;
     setSubjects(nextSubjects);
     safeStorage.setItem('cdhnms_subjects', JSON.stringify(nextSubjects));
-    syncTenantCurriculumToServer({ subjects: nextSubjects }, targetInst);
-    addAuditLog(
-      'CREATE',
-      'ACADEMIC_SETTINGS',
-      newSubject.code,
-      `নতুন সাবজেক্ট ${newSubject.name_bn} যুক্ত করা হয়েছে।`
-    );
-    showToast('নতুন সাবজেক্ট যুক্ত হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ subjects: nextSubjects }, targetInst, {
+      onSuccess: () => {
+        addAuditLog(
+          'CREATE',
+          'ACADEMIC_SETTINGS',
+          newSubject.code,
+          `নতুন সাবজেক্ট ${newSubject.name_bn} যুক্ত করা হয়েছে।`
+        );
+        showToast('নতুন সাবজেক্ট যুক্ত হয়েছে।', 'success');
+      },
+      rollback: () => {
+        subjectsRef.current = prevSubjects;
+        setSubjects(prevSubjects);
+        safeStorage.setItem('cdhnms_subjects', JSON.stringify(prevSubjects));
+      },
+    });
     return newSubject;
   };
 
@@ -592,14 +694,22 @@ export function useCurriculumModule({
     subjectsRef.current = nextSubjects;
     setSubjects(nextSubjects);
     safeStorage.setItem('cdhnms_subjects', JSON.stringify(nextSubjects));
-    syncTenantCurriculumToServer({ subjects: nextSubjects }, targetInst);
-    addAuditLog(
-      'UPDATE',
-      'ACADEMIC_SETTINGS',
-      target.code,
-      `সাবজেক্ট ${target.name_bn} আপডেট করা হয়েছে।`
-    );
-    showToast('সাবজেক্ট আপডেট হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ subjects: nextSubjects }, targetInst, {
+      onSuccess: () => {
+        addAuditLog(
+          'UPDATE',
+          'ACADEMIC_SETTINGS',
+          target.code,
+          `সাবজেক্ট ${target.name_bn} আপডেট করা হয়েছে।`
+        );
+        showToast('সাবজেক্ট আপডেট হয়েছে।', 'success');
+      },
+      rollback: () => {
+        subjectsRef.current = prevSubjects;
+        setSubjects(prevSubjects);
+        safeStorage.setItem('cdhnms_subjects', JSON.stringify(prevSubjects));
+      },
+    });
   };
 
   const deleteSubject = (id: string) => {
@@ -616,30 +726,47 @@ export function useCurriculumModule({
     subjectsRef.current = nextSubjects;
     setSubjects(nextSubjects);
     safeStorage.setItem('cdhnms_subjects', JSON.stringify(nextSubjects));
-    syncTenantCurriculumToServer({ subjects: nextSubjects }, targetInst);
-    addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `সাবজেক্ট (${target.name_bn}) মুছে ফেলা হয়েছে।`);
-    showToast('সাবজেক্ট মুছে ফেলা হয়েছে।', 'info');
+    syncTenantCurriculumToServer({ subjects: nextSubjects }, targetInst, {
+      onSuccess: () => {
+        addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `সাবজেক্ট (${target.name_bn}) মুছে ফেলা হয়েছে।`);
+        showToast('সাবজেক্ট মুছে ফেলা হয়েছে।', 'info');
+      },
+      rollback: () => {
+        subjectsRef.current = prevSubjects;
+        setSubjects(prevSubjects);
+        safeStorage.setItem('cdhnms_subjects', JSON.stringify(prevSubjects));
+      },
+    });
   };
 
   const addRoutine = (data: Omit<AcademicRoutine, 'id'>): AcademicRoutine => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
+    const prevRoutines = routinesRef.current;
     const newRoutine: AcademicRoutine = {
       ...data,
       id: `rtn-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
       institution_id: targetInst,
     };
-    const nextRoutines = [...routinesRef.current, newRoutine];
+    const nextRoutines = [...prevRoutines, newRoutine];
     routinesRef.current = nextRoutines;
     setRoutines(nextRoutines);
     safeStorage.setItem('cdhnms_routines', JSON.stringify(nextRoutines));
-    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst);
-    addAuditLog(
-      'CREATE',
-      'ACADEMIC_SETTINGS',
-      newRoutine.id,
-      `নতুন রুটিন স্লট যুক্ত করা হয়েছে।`
-    );
-    showToast('নতুন রুটিন স্লট যুক্ত হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst, {
+      onSuccess: () => {
+        addAuditLog(
+          'CREATE',
+          'ACADEMIC_SETTINGS',
+          newRoutine.id,
+          `নতুন রুটিন স্লট যুক্ত করা হয়েছে।`
+        );
+        showToast('নতুন রুটিন স্লট যুক্ত হয়েছে।', 'success');
+      },
+      rollback: () => {
+        routinesRef.current = prevRoutines;
+        setRoutines(prevRoutines);
+        safeStorage.setItem('cdhnms_routines', JSON.stringify(prevRoutines));
+      },
+    });
     return newRoutine;
   };
 
@@ -659,9 +786,17 @@ export function useCurriculumModule({
     routinesRef.current = nextRoutines;
     setRoutines(nextRoutines);
     safeStorage.setItem('cdhnms_routines', JSON.stringify(nextRoutines));
-    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst);
-    addAuditLog('UPDATE', 'ACADEMIC_SETTINGS', id, `রুটিন স্লট আপডেট করা হয়েছে।`);
-    showToast('রুটিন স্লট আপডেট হয়েছে।', 'success');
+    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst, {
+      onSuccess: () => {
+        addAuditLog('UPDATE', 'ACADEMIC_SETTINGS', id, `রুটিন স্লট আপডেট করা হয়েছে।`);
+        showToast('রুটিন স্লট আপডেট হয়েছে।', 'success');
+      },
+      rollback: () => {
+        routinesRef.current = prevRoutines;
+        setRoutines(prevRoutines);
+        safeStorage.setItem('cdhnms_routines', JSON.stringify(prevRoutines));
+      },
+    });
   };
 
   const deleteRoutine = (id: string) => {
@@ -678,9 +813,17 @@ export function useCurriculumModule({
     routinesRef.current = nextRoutines;
     setRoutines(nextRoutines);
     safeStorage.setItem('cdhnms_routines', JSON.stringify(nextRoutines));
-    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst);
-    addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `রুটিন স্লট মুছে ফেলা হয়েছে।`);
-    showToast('রুটিন স্লট মুছে ফেলা হয়েছে।', 'info');
+    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst, {
+      onSuccess: () => {
+        addAuditLog('DELETE', 'ACADEMIC_SETTINGS', id, `রুটিন স্লট মুছে ফেলা হয়েছে।`);
+        showToast('রুটিন স্লট মুছে ফেলা হয়েছে।', 'info');
+      },
+      rollback: () => {
+        routinesRef.current = prevRoutines;
+        setRoutines(prevRoutines);
+        safeStorage.setItem('cdhnms_routines', JSON.stringify(prevRoutines));
+      },
+    });
   };
 
   const copyDayRoutine = (classId: string, fromDay: string, toDays: string[]) => {
@@ -713,19 +856,28 @@ export function useCurriculumModule({
     routinesRef.current = nextRoutines;
     setRoutines(nextRoutines);
     safeStorage.setItem('cdhnms_routines', JSON.stringify(nextRoutines));
-    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst);
-    addAuditLog(
-      'UPDATE',
-      'ACADEMIC_SETTINGS',
-      classId,
-      `${fromDay}-এর রুটিন ${toDays.join(', ')} বারে কপি করা হয়েছে।`
-    );
-    showToast(`রুটিন সফলভাবে ${toDays.join(', ')} বারে কপি করা হয়েছে!`, 'success');
+    syncTenantCurriculumToServer({ routines: nextRoutines }, targetInst, {
+      onSuccess: () => {
+        addAuditLog(
+          'UPDATE',
+          'ACADEMIC_SETTINGS',
+          classId,
+          `${fromDay}-এর রুটিন ${toDays.join(', ')} বারে কপি করা হয়েছে।`
+        );
+        showToast(`রুটিন সফলভাবে ${toDays.join(', ')} বারে কপি করা হয়েছে!`, 'success');
+      },
+      rollback: () => {
+        routinesRef.current = prevRoutines;
+        setRoutines(prevRoutines);
+        safeStorage.setItem('cdhnms_routines', JSON.stringify(prevRoutines));
+      },
+    });
   };
 
   const clearClassRoutine = (classId: string, day?: string) => {
     const targetInst = currentInstId || 'inst-001';
-    const remaining = routinesRef.current.filter((r) => {
+    const prevRoutines = routinesRef.current;
+    const remaining = prevRoutines.filter((r) => {
       if ((r.institution_id || 'inst-001') !== targetInst) return true;
       if (r.class_id !== classId) return true;
       if (day && r.day_of_week !== day) return true;
@@ -734,12 +886,20 @@ export function useCurriculumModule({
     routinesRef.current = remaining;
     setRoutines(remaining);
     safeStorage.setItem('cdhnms_routines', JSON.stringify(remaining));
-    syncTenantCurriculumToServer({ routines: remaining }, targetInst);
     const scopeMsg = day
       ? `${day}-এর রুটিন মুছে ফেলা হয়েছে।`
       : `সম্পূর্ণ শ্রেণির রুটিন মুছে ফেলা হয়েছে।`;
-    addAuditLog('DELETE', 'ACADEMIC_SETTINGS', classId, scopeMsg);
-    showToast(scopeMsg, 'info');
+    syncTenantCurriculumToServer({ routines: remaining }, targetInst, {
+      onSuccess: () => {
+        addAuditLog('DELETE', 'ACADEMIC_SETTINGS', classId, scopeMsg);
+        showToast(scopeMsg, 'info');
+      },
+      rollback: () => {
+        routinesRef.current = prevRoutines;
+        setRoutines(prevRoutines);
+        safeStorage.setItem('cdhnms_routines', JSON.stringify(prevRoutines));
+      },
+    });
   };
 
   const generateDefaultRoutineForClass = (classId: string) => {
@@ -825,22 +985,30 @@ export function useCurriculumModule({
       });
     });
 
-    const remaining = routinesRef.current.filter(
+    const prevRoutines = routinesRef.current;
+    const remaining = prevRoutines.filter(
       (r) => !((r.institution_id || 'inst-001') === targetInst && r.class_id === classId)
     );
     const updatedRoutines = [...remaining, ...generated];
     routinesRef.current = updatedRoutines;
     setRoutines(updatedRoutines);
     safeStorage.setItem('cdhnms_routines', JSON.stringify(updatedRoutines));
-    syncTenantCurriculumToServer({ routines: updatedRoutines }, targetInst);
-
-    addAuditLog(
-      'CREATE',
-      'ACADEMIC_SETTINGS',
-      classId,
-      `${className}-এর জন্য স্বয়ংক্রিয় পূর্ণাঙ্গ সাপ্তাহিক রুটিন তৈরি করা হয়েছে।`
-    );
-    showToast(`${className}-এর জন্য পূর্ণাঙ্গ সাপ্তাহিক রুটিন তৈরি হয়েছে!`, 'success');
+    syncTenantCurriculumToServer({ routines: updatedRoutines }, targetInst, {
+      onSuccess: () => {
+        addAuditLog(
+          'CREATE',
+          'ACADEMIC_SETTINGS',
+          classId,
+          `${className}-এর জন্য স্বয়ংক্রিয় পূর্ণাঙ্গ সাপ্তাহিক রুটিন তৈরি করা হয়েছে।`
+        );
+        showToast(`${className}-এর জন্য পূর্ণাঙ্গ সাপ্তাহিক রুটিন তৈরি হয়েছে!`, 'success');
+      },
+      rollback: () => {
+        routinesRef.current = prevRoutines;
+        setRoutines(prevRoutines);
+        safeStorage.setItem('cdhnms_routines', JSON.stringify(prevRoutines));
+      },
+    });
   };
 
   return {

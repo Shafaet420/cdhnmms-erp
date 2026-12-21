@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useERP } from '../../../context/ERPContext';
-import { useAcademic } from '../../../context/AcademicContext';
 import {
   Trash2,
   RotateCcw,
@@ -15,7 +14,6 @@ import {
   CheckCircle2,
   KeyRound,
   Shield,
-  Sparkles,
 } from 'lucide-react';
 import { hasDeleteAuthority } from '../../../utils/deletePermissions';
 
@@ -30,9 +28,7 @@ export const RecycleBinTab: React.FC = () => {
     currentUserDetails,
     currentUserRole,
     currentUserRoles,
-    showToast,
   } = useERP();
-  const { students, deleteStudent } = useAcademic();
 
   const canPurge = hasDeleteAuthority({
     currentUserDetails,
@@ -121,20 +117,6 @@ export const RecycleBinTab: React.FC = () => {
     }
   };
 
-  // Quick action: Simulate soft-deleting an active student for demonstration
-  const handleSimulateSoftDelete = async () => {
-    if (!canPurge) {
-      showToast('শুধুমাত্র সুপার অ্যাডমিন, প্রতিষ্ঠান অ্যাডমিন এবং প্রধান শিক্ষক ডিলিট করতে পারবেন।', 'error');
-      return;
-    }
-    if (students.length > 0) {
-      const target = students[students.length - 1];
-      await deleteStudent(target.id, 'রিসাইকেল বিন সুরক্ষা টেস্ট');
-    } else {
-      showToast('কোনো সক্রিয় শিক্ষার্থী পাওয়া যায়নি।', 'warning');
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Top Banner & Info */}
@@ -154,25 +136,16 @@ export const RecycleBinTab: React.FC = () => {
             </p>
           </div>
 
-          {canPurge && (
+          {canPurge && tenantRecycleBin.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={handleSimulateSoftDelete}
-                className="py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs backdrop-blur-sm border border-white/20 transition-all flex items-center gap-2 cursor-pointer"
-                title="টেস্ট করার জন্য শেষ শিক্ষার্থীকে সফট ডিলিট করুন"
+                type="button"
+                onClick={() => setConfirmEmptyModal(true)}
+                className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
               >
-                <Sparkles className="w-4 h-4 text-amber-300" />
-                সফট ডিলিট টেস্ট করুন
+                <Trash2 className="w-4 h-4" />
+                রিসাইকেল বিন খালি করুন ({tenantRecycleBin.length})
               </button>
-              {tenantRecycleBin.length > 0 && (
-                <button
-                  onClick={() => setConfirmEmptyModal(true)}
-                  className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  রিসাইকেল বিন খালি করুন ({tenantRecycleBin.length})
-                </button>
-              )}
             </div>
           )}
         </div>

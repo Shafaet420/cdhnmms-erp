@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { Teacher } from '../../../types';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
 import { ProfilePhotoUploader } from '../../common/ProfilePhotoUploader';
-import { ShieldCheck, User, Clock, Award, MapPin, Eye, EyeOff } from 'lucide-react';
+import { ShieldCheck, User, Clock, Award, MapPin, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { useSubmitLock } from '../../common/SubmitActionControls';
 import {
   formatSafeDateGb,
   getTeacherStatusBadge,
@@ -13,7 +14,7 @@ import {
 interface TeacherIdAndProfileTabProps {
   teacher: Teacher;
   mode: 'id_card' | 'profile';
-  onUpdatePhoto?: (nextUrl: string) => void;
+  onUpdatePhoto?: (nextUrl: string) => Promise<boolean> | boolean | void;
   showToast?: (msg: string, type?: any) => void;
 }
 
@@ -24,6 +25,7 @@ export const TeacherIdAndProfileTab: React.FC<TeacherIdAndProfileTabProps> = ({
   showToast,
 }) => {
   const [showNid, setShowNid] = useState(false);
+  const { isSubmitting: isSavingPhoto, runWithLock: runPhotoSaveLock } = useSubmitLock();
 
   const statusMeta = getTeacherStatusBadge(teacher?.status);
   const safePhotoUrl = isSafeClientUrl(teacher?.photo_url, false)
@@ -96,13 +98,23 @@ export const TeacherIdAndProfileTab: React.FC<TeacherIdAndProfileTabProps> = ({
       </div>
 
       {onUpdatePhoto && (
-        <ProfilePhotoUploader
-          photoUrl={teacher.photo_url || ''}
-          gender={teacher.gender}
-          name={teacher.name_bn}
-          onChange={onUpdatePhoto}
-          showToast={showToast || (() => {})}
-        />
+        <div className="space-y-2">
+          <ProfilePhotoUploader
+            photoUrl={teacher.photo_url || ''}
+            gender={teacher.gender}
+            name={teacher.name_bn}
+            onChange={(nextUrl) => {
+              void runPhotoSaveLock(() => onUpdatePhoto(nextUrl));
+            }}
+            showToast={showToast || (() => {})}
+          />
+          {isSavingPhoto && (
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>প্রোফাইল ছবি সংরক্ষণ হচ্ছে...</span>
+            </div>
+          )}
+        </div>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

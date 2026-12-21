@@ -16,6 +16,7 @@ import { PublicApplySuccessCard } from './apply/PublicApplySuccessCard';
 import { useERP } from '../../../context/ERPContext';
 import { getLocalIsoDate } from '../../../utils/deletePermissions';
 import { CLIENT_INSTITUTION_ADMIN_ROLES, hasAnyRole } from '../../../utils/examRoleGuards';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface PublicApplyTabProps {
   institution: any;
@@ -56,7 +57,7 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
 }) => {
   const { currentUserDetails, currentUserRole, currentUserRoles, isSuperAdminUser } = useERP();
   const [isDragging, setIsDragging] = useState(false);
-  const [isSubmittingAdmission, setIsSubmittingAdmission] = useState(false);
+  const { isSubmitting: isSubmittingAdmission, runWithLock } = useSubmitLock();
   const [appliedAppNo, setAppliedAppNo] = useState<string | null>(null);
   const [appliedMobile, setAppliedMobile] = useState<string>('');
   const [sameAsPresentAddress, setSameAsPresentAddress] = useState(false);
@@ -185,8 +186,7 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
       ? Math.min(500, Math.max(200, Math.round(selectedClassObj.admission_fee * 0.25)))
       : 300;
 
-    setIsSubmittingAdmission(true);
-    try {
+    await runWithLock(async () => {
       const app = await submitAdmission({
         institution_id: currentInstId,
         applicant_name_bn: applyForm.name_bn.trim(),
@@ -257,9 +257,7 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
       setAppliedAppNo(app.application_no);
       setAppliedMobile(normalizedMobileDigits);
       onApplicationSubmitted(app);
-    } finally {
-      setIsSubmittingAdmission(false);
-    }
+    });
   };
 
   return (
@@ -269,7 +267,15 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
         <div className="flex items-center justify-center p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl max-w-xs mx-auto mb-6">
           <button
             type="button"
-            className="flex-1 py-1.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-700 text-emerald-800 dark:text-emerald-300 shadow-xs"
+            onClick={() => {
+              if (appliedAppNo) {
+                setAppliedAppNo(null);
+                setAppliedMobile('');
+                setSameAsPresentAddress(false);
+                onResetSubmittedApp();
+              }
+            }}
+            className="flex-1 py-1.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-700 text-emerald-800 dark:text-emerald-300 shadow-xs cursor-pointer"
           >
             নতুন আবেদন
           </button>
@@ -367,13 +373,12 @@ export const PublicApplyTab: React.FC<PublicApplyTabProps> = ({
               onRemoveDoc={removeDoc}
             />
 
-            <button
-              type="submit"
-              disabled={isSubmittingAdmission}
-              className="w-full py-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold rounded-xl text-sm shadow-md"
-            >
-              {isSubmittingAdmission ? 'আবেদন সার্ভারে পাঠানো হচ্ছে...' : 'অনলাইন আবেদন দাখিল করুন (Submit Application)'}
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSubmittingAdmission}
+              label="অনলাইন আবেদন দাখিল করুন (Submit Application)"
+              loadingLabel="আবেদন সার্ভারে পাঠানো হচ্ছে..."
+              className="w-full py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-sm shadow-md"
+            />
           </form>
         )}
       </div>

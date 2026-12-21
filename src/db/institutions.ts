@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteError, handleSqlWriteErrorWithRollback } from './index.ts';
 import { institutions } from './schema.ts';
 import { eq } from 'drizzle-orm';
 import { initialInstitutions, initialInstitution } from '../mock/initialData.ts';
@@ -288,6 +288,7 @@ export async function updateInstitutionDb(instId: string | number, updated: any)
       nextRecord._tenant_settings_sync = primary._tenant_settings_sync || secondary._tenant_settings_sync;
     }
 
+    const prevInstitutions = [...memoryInstitutions];
     let targetFound = false;
     memoryInstitutions = memoryInstitutions.map((i) => {
       if (i.id === strId || i.id === instId || i.db_id === numId) {
@@ -345,7 +346,12 @@ export async function updateInstitutionDb(instId: string | number, updated: any)
 
         return cleanResult;
       });
-    } catch {
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('institutions.update', err, async () => {
+        memoryInstitutions = prevInstitutions;
+        refreshDynamicHostMap(memoryInstitutions);
+        await savePersistedInstitutions(memoryInstitutions);
+      });
       return cleanResult;
     }
   };
@@ -390,8 +396,8 @@ export async function createInstitutionDb(data: any) {
               .where(eq(institutions.id, inserted[0].id))
           ).catch(() => {});
         }
-      } catch {
-        // Fallback to memory/disk persistence if SQL insert fails transiently
+      } catch (err) {
+        handleSqlWriteError('institutions.create', err);
       }
     }
 

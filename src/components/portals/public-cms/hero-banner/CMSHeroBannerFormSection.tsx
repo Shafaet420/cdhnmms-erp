@@ -185,21 +185,23 @@ export const CMSHeroBannerFormSection: React.FC<CMSHeroBannerFormSectionProps> =
           />
         </div>
 
-        <div>
-          <span className="text-[11px] text-slate-500 block mb-1">কুইক স্যাম্পল ইমেজ:</span>
-          <div className="flex flex-wrap gap-1.5">
-            {sampleBannerImages.map((s, idx) => (
-              <button
-                type="button"
-                key={idx}
-                onClick={() => setHeroBannerImage(s.url)}
-                className="px-2 py-1 rounded-lg text-[10px] bg-slate-200 dark:bg-slate-800 hover:bg-emerald-100 hover:text-emerald-800 dark:hover:bg-slate-700 transition-colors"
-              >
-                {s.label}
-              </button>
-            ))}
+        {sampleBannerImages.length > 0 && (
+          <div>
+            <span className="text-[11px] text-slate-500 block mb-1">কুইক স্যাম্পল ইমেজ:</span>
+            <div className="flex flex-wrap gap-1.5">
+              {sampleBannerImages.map((s, idx) => (
+                <button
+                  type="button"
+                  key={idx}
+                  onClick={() => setHeroBannerImage(s.url)}
+                  className="px-2 py-1 rounded-lg text-[10px] bg-slate-200 dark:bg-slate-800 hover:bg-emerald-100 hover:text-emerald-800 dark:hover:bg-slate-700 transition-colors"
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         {heroBannerImage && (
           <div className="relative rounded-2xl overflow-hidden h-36 border border-slate-200 dark:border-slate-700">

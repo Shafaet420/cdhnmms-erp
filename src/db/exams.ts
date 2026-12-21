@@ -1,4 +1,4 @@
-import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from './index.ts';
 import { exams, examMarks } from './schema.ts';
 import { initialExams, initialMarks } from '../mock/initialData.ts';
 import { and, eq, or, sql } from 'drizzle-orm';
@@ -30,6 +30,7 @@ export async function createExam(data: any) {
       institutionId: instNumericId,
     },
   };
+  const prevExams = [...memoryExams];
   const existingIdx = memoryExams.findIndex(
     e =>
       (e.id === newExam.id || e.examId === newExam.examId || String(e.id) === String(newExam.id)) &&
@@ -83,7 +84,11 @@ export async function createExam(data: any) {
         .returning();
     });
     return result[0];
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('exams.create', err, async () => {
+      memoryExams = prevExams;
+      await persistCollectionAsync('exams', memoryExams);
+    });
     return newExam;
   }
 }
@@ -92,6 +97,7 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevExams = [...memoryExams];
   let foundInMemory = false;
   let updatedRecord: any = null;
   memoryExams = memoryExams.map(e => {
@@ -168,7 +174,13 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
       return null;
     }
     return updatedRecord || sqlUpdated;
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('exams.update', err, async () => {
+      if (foundInMemory) {
+        memoryExams = prevExams;
+        await persistCollectionAsync('exams', memoryExams);
+      }
+    });
     return foundInMemory ? updatedRecord : null;
   }
 }
@@ -177,6 +189,8 @@ export async function deleteExamDb(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevExams = [...memoryExams];
+  const prevMarks = [...memoryMarks];
   memoryExams = memoryExams.filter(e => {
     const isMatch = e.id === id || e.examId === id || String(e.id) === String(id);
     if (!isMatch) return true;
@@ -215,7 +229,15 @@ export async function deleteExamDb(id: string, tenantId?: string | number) {
       await db.delete(examMarks).where(markCond);
     });
     return { success: true };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('exams.delete', err, async () => {
+      memoryExams = prevExams;
+      memoryMarks = prevMarks;
+      await Promise.all([
+        persistCollectionAsync('exams', memoryExams),
+        persistCollectionAsync('exam_marks', memoryMarks),
+      ]);
+    });
     return { success: true };
   }
 }

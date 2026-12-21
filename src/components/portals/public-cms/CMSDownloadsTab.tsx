@@ -9,6 +9,7 @@ import {
 import { CMSDownloadItem, Institution } from '../../../types';
 import { MAX_DOCUMENT_UPLOAD_BYTES, processDocumentUpload } from '../../../utils/fileCompression';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CMSDownloadsTabProps {
   institution: Institution;
@@ -27,6 +28,7 @@ export const CMSDownloadsTab: React.FC<CMSDownloadsTabProps> = ({
   deleteDownload,
   showToast,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [downloadForm, setDownloadForm] = useState({
     title: '',
     category: 'Form' as 'Form' | 'Syllabus' | 'Routine' | 'Result' | 'Prospectus' | 'Booklist' | 'Notice',
@@ -38,7 +40,7 @@ export const CMSDownloadsTab: React.FC<CMSDownloadsTabProps> = ({
   const [editingDownloadId, setEditingDownloadId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const handleSaveDownload = (e: React.FormEvent) => {
+  const handleSaveDownload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!downloadForm.title.trim()) {
       showToast('অনুগ্রহ করে ডাউনলোড ফাইলের শিরোনাম লিখুন', 'warning');
@@ -48,39 +50,42 @@ export const CMSDownloadsTab: React.FC<CMSDownloadsTabProps> = ({
       showToast('ফাইলের লিঙ্কটি নিরাপদ নয়। অনুগ্রহ করে বৈধ ফাইল আপলোড করুন।', 'warning');
       return;
     }
-    const cleanFileName =
-      downloadForm.file_name.trim() ||
-      `${(institution.code || 'inst').toLowerCase()}_${downloadForm.category.toLowerCase()}_${Date.now()}.pdf`;
 
-    if (editingDownloadId) {
-      updateDownload(editingDownloadId, {
-        title: downloadForm.title.trim(),
-        category: downloadForm.category,
-        file_name: cleanFileName,
-        file_size: downloadForm.file_size.trim() || '১.০ মেগাবাইট',
-        file_url: downloadForm.file_url || undefined,
-        description: downloadForm.description.trim() || undefined,
-      });
-      setEditingDownloadId(null);
-    } else {
-      addDownload({
-        institution_id: institution.id,
-        title: downloadForm.title.trim(),
-        category: downloadForm.category,
-        file_name: cleanFileName,
-        file_size: downloadForm.file_size.trim() || '১.০ মেগাবাইট',
-        file_url: downloadForm.file_url || undefined,
-        description: downloadForm.description.trim() || undefined,
-      });
-    }
+    await runWithLock(async () => {
+      const cleanFileName =
+        downloadForm.file_name.trim() ||
+        `${(institution.code || 'inst').toLowerCase()}_${downloadForm.category.toLowerCase()}_${Date.now()}.pdf`;
 
-    setDownloadForm({
-      title: '',
-      category: 'Form',
-      file_name: '',
-      file_size: '১.২ মেগাবাইট',
-      file_url: '',
-      description: '',
+      if (editingDownloadId) {
+        await updateDownload(editingDownloadId, {
+          title: downloadForm.title.trim(),
+          category: downloadForm.category,
+          file_name: cleanFileName,
+          file_size: downloadForm.file_size.trim() || '১.০ মেগাবাইট',
+          file_url: downloadForm.file_url || undefined,
+          description: downloadForm.description.trim() || undefined,
+        });
+        setEditingDownloadId(null);
+      } else {
+        await addDownload({
+          institution_id: institution.id,
+          title: downloadForm.title.trim(),
+          category: downloadForm.category,
+          file_name: cleanFileName,
+          file_size: downloadForm.file_size.trim() || '১.০ মেগাবাইট',
+          file_url: downloadForm.file_url || undefined,
+          description: downloadForm.description.trim() || undefined,
+        });
+      }
+
+      setDownloadForm({
+        title: '',
+        category: 'Form',
+        file_name: '',
+        file_size: '১.২ মেগাবাইট',
+        file_url: '',
+        description: '',
+      });
     });
   };
 
@@ -113,7 +118,7 @@ export const CMSDownloadsTab: React.FC<CMSDownloadsTabProps> = ({
           )}
         </div>
 
-        <form onSubmit={handleSaveDownload} className="space-y-4 text-xs">
+        <form noValidate onSubmit={handleSaveDownload} className="space-y-4 text-xs">
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
               ফাইলের শিরোনাম (বাংলা) <span className="text-rose-500">*</span>
@@ -216,13 +221,13 @@ export const CMSDownloadsTab: React.FC<CMSDownloadsTabProps> = ({
             />
           </div>
 
-          <button
-            type="submit"
-            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2"
-          >
-            <Save className="w-4 h-4" />
-            <span>{editingDownloadId ? 'ডাউনলোড ফাইল আপডেট করুন' : 'ডাউনলোড সেন্টারে প্রকাশ করুন'}</span>
-          </button>
+          <ActionSubmitButton
+            isSubmitting={isSubmitting}
+            label={editingDownloadId ? 'ডাউনলোড ফাইল আপডেট করুন' : 'ডাউনলোড সেন্টারে প্রকাশ করুন'}
+            loadingLabel={editingDownloadId ? 'আপডেট হচ্ছে...' : 'প্রকাশ হচ্ছে...'}
+            icon={<Save className="w-4 h-4" />}
+            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-xl shadow-md"
+          />
         </form>
       </div>
 

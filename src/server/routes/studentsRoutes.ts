@@ -38,14 +38,8 @@ function formatStudentRow(s: any, tenantId: string) {
   const fullNameBn = s.fullNameBn || meta.name_bn || s.name_bn || '';
   const fullNameEn = s.fullNameEn || meta.name_en || s.name_en || fullNameBn || '';
   const studentId = s.studentId || meta.student_id || s.student_id || `STD-${s.id}`;
-  const defaultFemaleAvatar =
-    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='60' fill='%23ecfdf5'/%3E%3Ccircle cx='60' cy='46' r='20' fill='%23059669'/%3E%3Cpath d='M28 104c4-20 18-30 32-30s28 10 32 30' fill='%23059669'/%3E%3C/svg%3E";
-  const defaultMaleAvatar =
-    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='60' fill='%23eff6ff'/%3E%3Ccircle cx='60' cy='46' r='20' fill='%230284c7'/%3E%3Cpath d='M28 104c4-20 18-30 32-30s28 10 32 30' fill='%230284c7'/%3E%3C/svg%3E";
-  const photoUrl =
-    meta.photo_url ||
-    s.photoUrl ||
-    (meta.gender === 'Female' ? defaultFemaleAvatar : defaultMaleAvatar);
+  const rawPhotoUrl = String(meta.photo_url || s.photoUrl || '').trim();
+  const photoUrl = rawPhotoUrl.toLowerCase().startsWith('data:image/svg') ? '' : rawPhotoUrl;
   const resolvedInstId =
     meta.institution_id ||
     (s.institutionId ? resolveInstitutionStringId(s.institutionId) : tenantId);

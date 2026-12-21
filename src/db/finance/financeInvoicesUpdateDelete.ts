@@ -1,4 +1,4 @@
-import { db, isSqlAvailable, withDbRetry } from '../index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from '../index.ts';
 import { feeInvoices } from '../schema.ts';
 import { and, eq, or, sql } from 'drizzle-orm';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from '../tenant.ts';
@@ -216,6 +216,7 @@ export async function deleteInvoice(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevInvoices = [...financeInvoicesMemory.items];
   financeInvoicesMemory.items = financeInvoicesMemory.items.filter(i => {
     const isMatch = i.id === id || i.invoice_no === id || String(i.id) === id;
     if (!isMatch) return true;
@@ -249,7 +250,11 @@ export async function deleteInvoice(id: string, tenantId?: string | number) {
       }
     });
     return { success: true };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('finance.invoices.delete', err, async () => {
+      financeInvoicesMemory.items = prevInvoices;
+      await persistInvoicesMemoryAsync();
+    });
     return { success: true };
   }
 }

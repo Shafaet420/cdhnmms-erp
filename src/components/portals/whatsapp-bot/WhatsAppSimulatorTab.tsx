@@ -25,6 +25,7 @@ interface WhatsAppSimulatorTabProps {
   inputText: string;
   setInputText: (val: string) => void;
   onSendMessage: (textToSend?: string) => void;
+  onOpenPaymentGateway?: () => void;
   showToast: (msg: string, type?: any) => void;
 }
 
@@ -43,6 +44,7 @@ export const WhatsAppSimulatorTab: React.FC<WhatsAppSimulatorTabProps> = ({
   inputText,
   setInputText,
   onSendMessage,
+  onOpenPaymentGateway,
   showToast,
 }) => {
   const activeStd = students.find((s) => s.id === selectedSimStudentId) || students[0];
@@ -226,7 +228,14 @@ export const WhatsAppSimulatorTab: React.FC<WhatsAppSimulatorTabProps> = ({
                             <span>{msg.data.month}</span>
                           </div>
                           <button
-                            onClick={() => showToast('বিকাশ পেমেন্ট গেটওয়ে ওপেন হচ্ছে...', 'info')}
+                            type="button"
+                            onClick={() => {
+                              if (onOpenPaymentGateway) {
+                                onOpenPaymentGateway();
+                              } else {
+                                showToast('পেমেন্ট পোর্টালে প্রবেশ করা হচ্ছে...', 'info');
+                              }
+                            }}
                             className="w-full py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] rounded-lg cursor-pointer flex items-center justify-center gap-1"
                           >
                             <QrCode className="w-3 h-3" />

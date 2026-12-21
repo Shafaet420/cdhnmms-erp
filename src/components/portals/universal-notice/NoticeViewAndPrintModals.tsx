@@ -2,6 +2,7 @@ import React from 'react';
 import { FileText, Download, Printer, X } from 'lucide-react';
 import { CMSNotice, Institution } from '../../../types';
 import { printElement } from '../../../utils/printUtils';
+import { escapeHtmlText, isSafeClientUrl } from '../../../utils/urlSanitizer';
 
 interface NoticeViewAndPrintModalsProps {
   institution: Institution;
@@ -64,8 +65,37 @@ export const NoticeViewAndPrintModals: React.FC<NoticeViewAndPrintModalsProps> =
                     </span>
                   </div>
                   <button
-                    onClick={() => showToast(`সংযুক্তি ${selectedNoticeToView.attachment_name} ডাউনলোড শুরু হয়েছে`, 'success')}
-                    className="px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 flex items-center gap-1"
+                    type="button"
+                    onClick={() => {
+                      const n = selectedNoticeToView;
+                      const fileName = n.attachment_name || `notice-${n.id}.html`;
+                      if (n.attachment_url) {
+                        if (!isSafeClientUrl(n.attachment_url, false)) {
+                          showToast('সংযুক্তি লিঙ্কটি নিরাপদ নয়।', 'warning');
+                          return;
+                        }
+                        const a = document.createElement('a');
+                        a.href = n.attachment_url;
+                        a.download = fileName;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        showToast(`${fileName} ডাউনলোড শুরু হয়েছে।`, 'success');
+                        return;
+                      }
+                      const noticeHtml = `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"/><title>${escapeHtmlText(n.title_bn || n.title || 'বিজ্ঞপ্তি')}</title><style>body{font-family:sans-serif;padding:32px;max-width:750px;margin:0 auto;color:#0f172a;line-height:1.6;}</style></head><body><h2>${escapeHtmlText(institution.name_bn || '')}</h2><p>${escapeHtmlText(institution.address_bn || institution.address || '')}${institution.phone ? ` | ফোন: ${escapeHtmlText(institution.phone)}` : ''}</p><hr/><p><strong>স্মারক নং:</strong> ${escapeHtmlText(n.notice_no || '')} | <strong>প্রকাশের তারিখ:</strong> ${escapeHtmlText(n.publish_date || '')}</p><h3>${escapeHtmlText(n.title_bn || n.title || '')}</h3><p style="white-space:pre-line">${escapeHtmlText(n.content_bn || n.content || '')}</p><br/><p><strong>স্বাক্ষরিত:</strong> ${escapeHtmlText(n.signed_by || headTitle || institution.principal_name || '')}</p></body></html>`;
+                      const blob = new Blob([noticeHtml], { type: 'text/html;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = fileName.replace(/\.pdf$/i, '.html');
+                      document.body.appendChild(a);
+                      a.click();
+                      document.body.removeChild(a);
+                      URL.revokeObjectURL(url);
+                      showToast(`${fileName} ডাউনলোড সম্পন্ন হয়েছে।`, 'success');
+                    }}
+                    className="px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 flex items-center gap-1 cursor-pointer"
                   >
                     <Download size={13} />
                     <span>ডাউনলোড</span>

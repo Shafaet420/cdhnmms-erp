@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from '../utils/securityCrypto.ts';
-import { readSqlKvJson, writeSqlKvJson } from '../db/kvSqlBridge.ts';
+import { ensureKvTableReady, readSqlKvJson, writeSqlKvJson } from '../db/kvSqlBridge.ts';
 
 const CUSTOM_PASSWORDS_FILE_PATH = path.resolve(process.cwd(), 'data', 'custom_user_passwords.json');
 const CUSTOM_USERS_REGISTRY_FILE_PATH = path.resolve(process.cwd(), 'data', 'custom_users_registry.json');
@@ -17,6 +17,60 @@ export interface RegisteredCustomUserRecord {
   role: string;
   roles: string[];
   institution_id: string;
+}
+
+export interface PersistedActiveSessionRecord {
+  sessionId: string;
+  uid: string;
+  name: string;
+  role: string;
+  roles: string[];
+  institution_id: string;
+  is_super_admin: boolean;
+  issuedAt: number;
+  expiresAt: number;
+  tokenHash?: string;
+}
+
+const MAX_SQL_PERSISTED_SESSIONS = 5000;
+let activeSessionsSqlQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Persists active server sessions (storing only one-way SHA-256 token digests, never raw tokens or secrets)
+ * to PostgreSQL app_kv_store so authenticated users seamlessly survive container restarts and cold starts.
+ */
+export async function savePersistedActiveSessionsToSqlAsync(
+  map: Map<string, PersistedActiveSessionRecord>
+): Promise<void> {
+  const now = Date.now();
+  const entries: Array<[string, PersistedActiveSessionRecord]> = [];
+  for (const [sid, rec] of map.entries()) {
+    if (
+      rec &&
+      typeof rec.tokenHash === 'string' &&
+      /^[a-f0-9]{64}$/i.test(rec.tokenHash) &&
+      typeof rec.expiresAt === 'number' &&
+      rec.expiresAt > now
+    ) {
+      entries.push([sid, rec]);
+    }
+  }
+  const trimmed =
+    entries.length > MAX_SQL_PERSISTED_SESSIONS
+      ? entries.slice(entries.length - MAX_SQL_PERSISTED_SESSIONS)
+      : entries;
+  const obj: Record<string, PersistedActiveSessionRecord> = {};
+  for (const [sid, rec] of trimmed) {
+    obj[sid] = rec;
+  }
+
+  const nextTask = activeSessionsSqlQueue
+    .catch(() => {})
+    .then(async () => {
+      await writeSqlKvJson('auth:active_sessions', obj);
+    });
+  activeSessionsSqlQueue = nextTask;
+  await nextTask;
 }
 
 const fileWriteQueues = new Map<string, Promise<void>>();
@@ -217,14 +271,20 @@ export async function hydrateAuthStoresFromSql(targets: {
   revokedSessions: Map<string, number>;
   revokedBefore: Map<string, number>;
   deletedAccounts: Set<string>;
-}): Promise<void> {
+  activeSessions?: Map<string, PersistedActiveSessionRecord>;
+}): Promise<boolean> {
   try {
-    const [passwords, users, revoked, revokedBefore, deleted] = await Promise.all([
+    const kvReady = await ensureKvTableReady();
+    if (!kvReady) return false;
+    const [passwords, users, revoked, revokedBefore, deleted, activeSessions] = await Promise.all([
       readSqlKvJson<Record<string, string>>('auth:custom_user_passwords'),
       readSqlKvJson<Record<string, RegisteredCustomUserRecord>>('auth:custom_users_registry'),
       readSqlKvJson<Record<string, number>>('auth:revoked_sessions'),
       readSqlKvJson<Record<string, number>>('auth:revoked_before'),
       readSqlKvJson<string[]>('auth:deleted_accounts'),
+      targets.activeSessions
+        ? readSqlKvJson<Record<string, PersistedActiveSessionRecord>>('auth:active_sessions')
+        : Promise.resolve(null),
     ]);
 
     if (passwords && typeof passwords === 'object') {
@@ -264,8 +324,30 @@ export async function hydrateAuthStoresFromSql(targets: {
         if (clean) targets.deletedAccounts.add(clean);
       }
     }
+    if (targets.activeSessions && activeSessions && typeof activeSessions === 'object') {
+      for (const [sid, rawRec] of Object.entries(activeSessions as Record<string, PersistedActiveSessionRecord>)) {
+        const rec = rawRec as PersistedActiveSessionRecord | null;
+        if (
+          rec &&
+          typeof rec === 'object' &&
+          rec.sessionId === sid &&
+          typeof rec.uid === 'string' &&
+          typeof rec.role === 'string' &&
+          typeof rec.tokenHash === 'string' &&
+          /^[a-f0-9]{64}$/i.test(rec.tokenHash) &&
+          typeof rec.expiresAt === 'number' &&
+          rec.expiresAt > now &&
+          !targets.revokedSessions.has(sid) &&
+          !targets.activeSessions.has(sid)
+        ) {
+          targets.activeSessions.set(sid, rec);
+        }
+      }
+    }
+    return true;
   } catch {
     // Non-fatal when SQL is not configured
+    return false;
   }
 }
 

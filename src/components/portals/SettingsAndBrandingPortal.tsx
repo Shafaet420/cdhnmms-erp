@@ -179,6 +179,10 @@ export const SettingsAndBrandingPortal: React.FC = () => {
           setBrandTypography={s.setBrandTypography}
           idCardTemplate={s.idCardTemplate}
           setIdCardTemplate={s.setIdCardTemplate}
+          teacherIdCardTemplate={s.teacherIdCardTemplate}
+          setTeacherIdCardTemplate={s.setTeacherIdCardTemplate}
+          staffIdCardTemplate={s.staffIdCardTemplate}
+          setStaffIdCardTemplate={s.setStaffIdCardTemplate}
           idCardUseBrandColors={s.idCardUseBrandColors}
           setIdCardUseBrandColors={s.setIdCardUseBrandColors}
           handleApplyPresetTheme={s.handleApplyPresetTheme}
@@ -220,6 +224,8 @@ export const SettingsAndBrandingPortal: React.FC = () => {
           secondaryColor={s.secondaryColor}
           accentColor={s.accentColor}
           idCardTemplate={s.idCardTemplate}
+          teacherIdCardTemplate={s.teacherIdCardTemplate}
+          staffIdCardTemplate={s.staffIdCardTemplate}
           idCardUseBrandColors={s.idCardUseBrandColors}
         />
       )}

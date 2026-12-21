@@ -12,6 +12,7 @@ import {
 import { UserRole } from '../../../types';
 import { PERMISSION_GROUPS, ROLE_METAS } from './rbacMetadata';
 import { TOP_ADMIN_ROLES } from '../../../utils/deletePermissions';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface EditUserRolesModalProps {
   selectedUser: any | null;
@@ -49,6 +50,7 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
   const [modalRoles, setModalRoles] = useState<UserRole[]>([]);
   const [modalPermissions, setModalPermissions] = useState<string[]>([]);
   const [modalStatus, setModalStatus] = useState<string>('active');
+  const { isSubmitting, runWithLock } = useSubmitLock();
 
   useEffect(() => {
     if (selectedUser) {
@@ -61,7 +63,7 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
       setModalPermissions(selectedUser.permissions && selectedUser.permissions.length > 0 ? [...selectedUser.permissions] : []);
       setModalStatus(selectedUser.status || 'active');
     }
-  }, [selectedUser]);
+  }, [selectedUser?.id]);
 
   if (!selectedUser) return null;
 
@@ -125,6 +127,7 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
   };
 
   const handleSaveModal = async () => {
+    if (isSubmitting) return;
     if (isSelf && modalStatus.toLowerCase() !== 'active') {
       showToast('নিরাপত্তার কারণে নিজের একাউন্ট নিজেই স্থগিত করা যাবে না।', 'error');
       return;
@@ -136,34 +139,39 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
       status: modalStatus as any,
     };
 
-    if (selectedUser.type === 'teacher') {
-      await updateTeacher(selectedUser.id, payload);
-    } else if (selectedUser.type === 'staff') {
-      await updateStaff(selectedUser.id, payload);
-    } else if (selectedUser.type === 'student') {
-      await updateStudent(selectedUser.id, payload);
-    } else if (selectedUser.type === 'custom') {
-      updateCustomUser(selectedUser.id, payload);
-    }
-
-    addAuditLog(
-      'UPDATE',
-      'USER_RBAC_PERMISSION',
-      selectedUser.displayId,
-      `ইউজার ${selectedUser.name} (${selectedUser.displayId})-কে একাধিক রোল [${modalRoles.join(', ')}] ও ${modalPermissions.length}টি কাস্টম পারমিশন প্রদান করা হয়েছে।`,
-      {
-        user_name: isSuperAdmin ? 'Super Admin' : institution.name_bn || 'Admin',
-        user_role: currentUserRole,
-        new_state: JSON.stringify({
-          primary: modalPrimaryRole,
-          roles: modalRoles,
-          permissionsCount: modalPermissions.length,
-        }),
+    await runWithLock(async () => {
+      let ok: any = true;
+      if (selectedUser.type === 'teacher') {
+        ok = await updateTeacher(selectedUser.id, payload);
+      } else if (selectedUser.type === 'staff') {
+        ok = await updateStaff(selectedUser.id, payload);
+      } else if (selectedUser.type === 'student') {
+        ok = await updateStudent(selectedUser.id, payload);
+      } else if (selectedUser.type === 'custom') {
+        updateCustomUser(selectedUser.id, payload);
       }
-    );
 
-    showToast(`ইউজার ${selectedUser.name}-এর রোল ও পারমিশন সফলভাবে হালনাগাদ করা হয়েছে`, 'success');
-    onClose();
+      if (ok === false) return;
+
+      addAuditLog(
+        'UPDATE',
+        'USER_RBAC_PERMISSION',
+        selectedUser.displayId,
+        `ইউজার ${selectedUser.name} (${selectedUser.displayId})-কে একাধিক রোল [${modalRoles.join(', ')}] ও ${modalPermissions.length}টি কাস্টম পারমিশন প্রদান করা হয়েছে।`,
+        {
+          user_name: isSuperAdmin ? 'Super Admin' : institution.name_bn || 'Admin',
+          user_role: currentUserRole,
+          new_state: JSON.stringify({
+            primary: modalPrimaryRole,
+            roles: modalRoles,
+            permissionsCount: modalPermissions.length,
+          }),
+        }
+      );
+
+      showToast(`ইউজার ${selectedUser.name}-এর রোল ও পারমিশন সফলভাবে হালনাগাদ করা হয়েছে`, 'success');
+      onClose();
+    });
   };
 
   return (
@@ -183,8 +191,10 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-2 rounded-xl text-white/70 hover:text-white hover:bg-white/10 transition-colors"
+            className="p-2 rounded-xl text-white/70 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
@@ -430,19 +440,21 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
+            <ActionSubmitButton
               type="button"
+              isSubmitting={isSubmitting}
               onClick={handleSaveModal}
-              className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 active:scale-95 transition-all shadow-md flex items-center gap-1.5"
-            >
-              <Save className="w-4 h-4" />
-              <span>সংরক্ষণ ও প্রয়োগ করুন</span>
-            </button>
+              label="সংরক্ষণ ও প্রয়োগ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Save className="w-4 h-4" />}
+              className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-md"
+            />
           </div>
         </div>
       </div>

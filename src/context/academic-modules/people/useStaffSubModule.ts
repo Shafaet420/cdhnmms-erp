@@ -50,7 +50,7 @@ export function useStaffSubModule({
     safeStorage.setItem('cdhnms_staff', JSON.stringify(staffList));
   }, [staffList]);
 
-  const addStaff = (data: Omit<Staff, 'id'> | any): Staff => {
+  const addStaff = async (data: Omit<Staff, 'id'> | any): Promise<Staff | null> => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
     const tenantStaff = staffList.filter((s) => (s.institution_id || 'inst-001') === targetInst);
     const instPrefix = institution?.code || getInstitutionPrefix(institution?.name_en || '');
@@ -78,6 +78,7 @@ export function useStaffSubModule({
       qr_token: data.qr_token || `QR-VERIFY-${employee_id}`,
       status: data.status || 'active',
     };
+    const previousStaffSnapshot = staffList;
     setStaffList((prev) => {
       const updated = [...prev, newStaff];
       safeStorage.setItem('cdhnms_staff', JSON.stringify(updated));
@@ -103,25 +104,29 @@ export function useStaffSubModule({
 
     const onlineStf = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
     if (onlineStf) {
-      fetchWithAuthRetry(
-        '/api/staff',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(newStaff),
-        },
-        newStaff.institution_id
-      )
-        .then(async (res) => {
-          if (res.ok) return;
+      try {
+        const res = await fetchWithAuthRetry(
+          '/api/staff',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(newStaff),
+          },
+          newStaff.institution_id
+        );
+        if (!res.ok) {
           if (res.status >= 400 && res.status < 500) {
+            setStaffList(previousStaffSnapshot);
+            safeStorage.setItem('cdhnms_staff', JSON.stringify(previousStaffSnapshot));
             const errJson = await res.json().catch(() => null);
             showToast(errJson?.error || 'স্টাফ সংরক্ষণ অনুমোদিত হয়নি।', 'error');
-            return;
+            return null;
           }
           queueStaffCreate();
-        })
-        .catch(() => queueStaffCreate());
+        }
+      } catch {
+        queueStaffCreate();
+      }
     } else {
       queueStaffCreate();
     }
@@ -159,26 +164,24 @@ export function useStaffSubModule({
     return newStaff;
   };
 
-  const updateStaff = (id: string, updated: Partial<Staff>) => {
+  const updateStaff = async (id: string, updated: Partial<Staff>): Promise<boolean> => {
     const target = staffList.find((s) => s.id === id || s.employee_id === id);
-    if (!target) return;
-    if (!checkTenantAccess(target.institution_id, 'সম্পাদনা')) return;
+    if (!target) {
+      showToast('হালনাগাদ করার জন্য সংশ্লিষ্ট কর্মকর্তা/স্টাফ খুঁজে পাওয়া যায়নি।', 'error');
+      return false;
+    }
+    if (!checkTenantAccess(target.institution_id, 'সম্পাদনা')) return false;
     const nextStaff = { ...target, ...updated };
+    const previousStaffSnapshot = staffList;
     setStaffList((prev) =>
       prev.map((s) => (s.id === id || s.employee_id === id ? nextStaff : s))
     );
-    addAuditLog(
-      'UPDATE',
-      'STAFF_MANAGEMENT',
-      target.employee_id || target.id,
-      `কর্মকর্তা/স্টাফ ${nextStaff.name_bn} (${nextStaff.designation}) এর তথ্য আপডেট করা হয়েছে।`
-    );
 
-    const updatedKeys = Object.keys(updated);
+    const updatedKeys = Object.keys(updated || {});
     const isPhotoOnlyUpdate = updatedKeys.length > 0 && updatedKeys.every((k) => k === 'photo_url');
     const requestPayload = isPhotoOnlyUpdate
       ? { photo_url: nextStaff.photo_url ?? '' }
-      : nextStaff;
+      : { ...updated };
 
     const queueStaffUpdate = () => {
       if (!setOfflineSyncQueue) return;
@@ -199,47 +202,55 @@ export function useStaffSubModule({
 
     const canonicalTargetId = target.id || target.employee_id || id;
     const onlineStf = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
+    let savedRemotely = false;
     if (onlineStf) {
-      fetchWithAuthRetry(
-        `/api/staff/${encodeURIComponent(canonicalTargetId)}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestPayload),
-        },
-        nextStaff.institution_id || currentInstId
-      )
-        .then(async (res) => {
-          if (res.ok) {
-            showToast(
-              isPhotoOnlyUpdate
-                ? 'প্রোফাইল ছবি সফলভাবে আপডেট হয়েছে।'
-                : 'কর্মকর্তা/স্টাফের তথ্য সফলভাবে আপডেট করা হয়েছে।',
-              'success'
-            );
-            return;
-          }
-          if (res.status >= 400 && res.status < 500) {
-            setStaffList((prev) =>
-              prev.map((s) =>
-                s.id === target.id || s.employee_id === target.employee_id ? target : s
-              )
-            );
-            const errJson = await res.json().catch(() => null);
-            showToast(errJson?.error || 'স্টাফ তথ্য আপডেট অনুমোদিত হয়নি।', 'error');
-            return;
-          }
+      try {
+        const res = await fetchWithAuthRetry(
+          `/api/staff/${encodeURIComponent(canonicalTargetId)}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestPayload),
+          },
+          nextStaff.institution_id || currentInstId
+        );
+        if (res.ok) {
+          savedRemotely = true;
+        } else if (res.status >= 400 && res.status < 500) {
+          setStaffList(previousStaffSnapshot);
+          safeStorage.setItem('cdhnms_staff', JSON.stringify(previousStaffSnapshot));
+          const errJson = await res.json().catch(() => null);
+          showToast(errJson?.error || 'স্টাফ তথ্য আপডেট অনুমোদিত হয়নি।', 'error');
+          return false;
+        } else {
           queueStaffUpdate();
           showToast('অফলাইন কিউতে যুক্ত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
-        })
-        .catch(() => {
-          queueStaffUpdate();
-          showToast('অফলাইন কিউতে যুক্ত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
-        });
+        }
+      } catch {
+        queueStaffUpdate();
+        showToast('অফলাইন কিউতে যুক্ত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
+      }
     } else {
       queueStaffUpdate();
       showToast('অফলাইন মোডে সংরক্ষিত হয়েছে। অনলাইনে সিঙ্ক হবে।', 'info');
     }
+
+    addAuditLog(
+      'UPDATE',
+      'STAFF_MANAGEMENT',
+      target.employee_id || target.id,
+      `কর্মকর্তা/স্টাফ ${nextStaff.name_bn} (${nextStaff.designation}) এর তথ্য আপডেট করা হয়েছে।`
+    );
+
+    if (savedRemotely) {
+      showToast(
+        isPhotoOnlyUpdate
+          ? 'প্রোফাইল ছবি সফলভাবে আপডেট হয়েছে।'
+          : 'কর্মকর্তা/স্টাফের তথ্য সফলভাবে আপডেট করা হয়েছে।',
+        'success'
+      );
+    }
+    return true;
   };
 
   const deleteStaff = async (id: string, reason?: string): Promise<boolean> => {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { SyllabusItem } from './academicManagementHelpers';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface AcademicSyllabusTabProps {
   currentInstId: string;
@@ -51,6 +52,8 @@ export const AcademicSyllabusTab: React.FC<AcademicSyllabusTabProps> = ({
   setNewSyllabusTeacherName,
   showToast,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   const filteredSyllabus = syllabusList.filter((item) => {
     const matchClass = selectedClassId === 'all' || item.class_id === selectedClassId;
     return matchClass;
@@ -91,41 +94,43 @@ export const AcademicSyllabusTab: React.FC<AcademicSyllabusTabProps> = ({
     setShowAddSyllabusModal(true);
   };
 
-  const handleAddSyllabus = (e: React.FormEvent) => {
+  const handleAddSyllabus = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSyllabusChapter.trim()) {
       showToast('অধ্যায়ের নাম পূরণ করুন।', 'error');
       return;
     }
 
-    const targetClsId = selectedClassId === 'all' ? classes[0]?.id || '' : selectedClassId;
-    const matchingSubjects = subjects.filter(
-      (s) => s.class_id === targetClsId || s.class_id === 'all'
-    );
-    const resolvedSubId =
-      newSyllabusSubjectId && subjects.some((s) => s.id === newSyllabusSubjectId)
-        ? newSyllabusSubjectId
-        : matchingSubjects[0]?.id || subjects[0]?.id || 'sub-01';
+    await runWithLock(() => {
+      const targetClsId = selectedClassId === 'all' ? classes[0]?.id || '' : selectedClassId;
+      const matchingSubjects = subjects.filter(
+        (s) => s.class_id === targetClsId || s.class_id === 'all'
+      );
+      const resolvedSubId =
+        newSyllabusSubjectId && subjects.some((s) => s.id === newSyllabusSubjectId)
+          ? newSyllabusSubjectId
+          : matchingSubjects[0]?.id || subjects[0]?.id || 'sub-01';
 
-    const newItem: SyllabusItem = {
-      id: `syl-${Date.now()}`,
-      institution_id: currentInstId,
-      class_id: targetClsId,
-      subject_id: resolvedSubId,
-      chapter_title: newSyllabusChapter.trim(),
-      topics: newSyllabusTopics.trim() || 'সাধারণ পাঠ ও বাড়ির কাজ',
-      target_date: newSyllabusTargetDate || new Date().toISOString().split('T')[0],
-      status: 'Upcoming',
-      teacher_name: newSyllabusTeacherName || teachers[0]?.name_bn || 'দায়িত্বপ্রাপ্ত শিক্ষক',
-      notes: 'নতুন যুক্ত সিলেবাস পাঠ',
-    };
+      const newItem: SyllabusItem = {
+        id: `syl-${Date.now()}`,
+        institution_id: currentInstId,
+        class_id: targetClsId,
+        subject_id: resolvedSubId,
+        chapter_title: newSyllabusChapter.trim(),
+        topics: newSyllabusTopics.trim() || 'সাধারণ পাঠ ও বাড়ির কাজ',
+        target_date: newSyllabusTargetDate || new Date().toISOString().split('T')[0],
+        status: 'Upcoming',
+        teacher_name: newSyllabusTeacherName || teachers[0]?.name_bn || 'দায়িত্বপ্রাপ্ত শিক্ষক',
+        notes: 'নতুন যুক্ত সিলেবাস পাঠ',
+      };
 
-    setSyllabusList((prev) => [...prev, newItem]);
-    setNewSyllabusChapter('');
-    setNewSyllabusTopics('');
-    setNewSyllabusTargetDate('');
-    setShowAddSyllabusModal(false);
-    showToast('নতুন সিলেবাস অধ্যায় সফলভাবে যুক্ত হয়েছে।', 'success');
+      setSyllabusList((prev) => [...prev, newItem]);
+      setNewSyllabusChapter('');
+      setNewSyllabusTopics('');
+      setNewSyllabusTargetDate('');
+      setShowAddSyllabusModal(false);
+      showToast('নতুন সিলেবাস অধ্যায় সফলভাবে যুক্ত হয়েছে।', 'success');
+    });
   };
 
   return (
@@ -324,14 +329,16 @@ export const AcademicSyllabusTab: React.FC<AcademicSyllabusTabProps> = ({
                 <span>নতুন অধ্যায় / পাঠ পরিকল্পনা যুক্ত করুন</span>
               </h3>
               <button
+                type="button"
+                disabled={isSubmitting}
                 onClick={() => setShowAddSyllabusModal(false)}
-                className="p-1 rounded-full text-slate-400 hover:bg-slate-100"
+                className="p-1 rounded-full text-slate-400 hover:bg-slate-100 disabled:opacity-50"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleAddSyllabus} className="space-y-3 text-xs">
+            <form noValidate onSubmit={handleAddSyllabus} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold mb-1">পাঠ্য বিষয় *</label>
@@ -405,17 +412,18 @@ export const AcademicSyllabusTab: React.FC<AcademicSyllabusTabProps> = ({
               <div className="flex justify-end gap-2 pt-3 border-t">
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => setShowAddSyllabusModal(false)}
-                  className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                  className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-50"
                 >
                   বাতিল
                 </button>
-                <button
-                  type="submit"
+                <ActionSubmitButton
+                  isSubmitting={isSubmitting}
+                  label="সংরক্ষণ করুন"
+                  loadingLabel="সংরক্ষণ হচ্ছে..."
                   className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold shadow-xs cursor-pointer"
-                >
-                  সংরক্ষণ করুন
-                </button>
+                />
               </div>
             </form>
           </div>

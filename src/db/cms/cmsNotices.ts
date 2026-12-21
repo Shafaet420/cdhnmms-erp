@@ -1,5 +1,5 @@
 import { and, eq, desc, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry } from '../index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from '../index.ts';
 import { websiteNotices } from '../schema.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from '../tenant.ts';
 import { cmsMemory, normalizeNoticeRow, savePersistedCMSNoticesAsync } from './cmsStoreAndNormalizers.ts';
@@ -51,6 +51,7 @@ export async function createNotice(data: any) {
     publish_date: data.publish_date || new Date().toISOString().split('T')[0],
   });
 
+  const prevNotices = [...cmsMemory.notices];
   const existingIdx = cmsMemory.notices.findIndex(
     n => String(n.id) === String(newN.id) && (n.institution_id || 'inst-001') === instStringId
   );
@@ -100,7 +101,11 @@ export async function createNotice(data: any) {
         .returning();
     });
     return normalizeNoticeRow(result[0]);
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.notices.create', err, async () => {
+      cmsMemory.notices = prevNotices;
+      await savePersistedCMSNoticesAsync();
+    });
     return newN;
   }
 }
@@ -109,11 +114,12 @@ export async function updateNoticeDb(id: string, data: any, tenantId?: string | 
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
-  const { institution_id: _ignoredInstStr, institutionId: _ignoredInstNum, ...safeData } = data || {};
-  let updatedRecord = safeData;
+  const { institution_id: _ignoredInstStr, institutionId: _ignoredInstNum, metaPayload: _ignoredMeta, ...safeData } = data || {};
+  const prevNotices = [...cmsMemory.notices];
+  let updatedRecord: any = null;
   let foundInMemory = false;
   cmsMemory.notices = cmsMemory.notices.map(n => {
-    const isMatch = String(n.id) === String(id);
+    const isMatch = String(n.id) === String(id) || String((n as any).metaPayload?.id || '') === String(id);
     const isSameTenant = !targetStringId || (n.institution_id || 'inst-001') === targetStringId || n.institutionId === targetNumId;
     if (isMatch && isSameTenant) {
       foundInMemory = true;
@@ -129,38 +135,60 @@ export async function updateNoticeDb(id: string, data: any, tenantId?: string | 
     return n;
   });
 
-  if (!foundInMemory) {
-    return await createNotice({
-      ...safeData,
-      id: safeData.id || id,
-      institution_id: targetStringId || 'inst-001',
-    });
+  if (foundInMemory) {
+    await savePersistedCMSNoticesAsync();
   }
-  await savePersistedCMSNoticesAsync();
 
-  if (!isSqlAvailable()) return updatedRecord;
+  if (!isSqlAvailable()) return foundInMemory ? updatedRecord : null;
   try {
-    await withDbRetry(async () => {
+    return await withDbRetry(async () => {
       const numId = Number(id);
-      const setPayload = {
-        title: updatedRecord.title_bn || updatedRecord.title,
-        content: updatedRecord.content_bn || updatedRecord.content,
-        category: updatedRecord.category,
-        metaPayload: updatedRecord,
-      };
-      if (!isNaN(numId)) {
+      let existingSqlRow: any = null;
+      if (!isNaN(numId) && Number.isInteger(numId)) {
         const cond = targetNumId !== null ? and(eq(websiteNotices.id, numId), eq(websiteNotices.institutionId, targetNumId)) : eq(websiteNotices.id, numId);
-        await db.update(websiteNotices).set(setPayload).where(cond);
-      } else {
-        const cond = targetNumId !== null
-          ? and(sql`${websiteNotices.metaPayload}->>'id' = ${String(id)}`, eq(websiteNotices.institutionId, targetNumId))
-          : sql`${websiteNotices.metaPayload}->>'id' = ${String(id)}`;
-        await db.update(websiteNotices).set(setPayload).where(cond);
+        const rows = await db.select().from(websiteNotices).where(cond);
+        existingSqlRow = rows[0] || null;
+      }
+      if (!existingSqlRow) {
+        const idMatch = sql`${websiteNotices.metaPayload}->>'id' = ${String(id)}`;
+        const cond = targetNumId !== null ? and(idMatch, eq(websiteNotices.institutionId, targetNumId)) : idMatch;
+        const rows = await db.select().from(websiteNotices).where(cond);
+        existingSqlRow = rows[0] || null;
+      }
+      if (!existingSqlRow) {
+        return foundInMemory ? updatedRecord : null;
+      }
+
+      const existingNormalized = normalizeNoticeRow(existingSqlRow);
+      const mergedRecord = normalizeNoticeRow({
+        ...existingNormalized,
+        ...safeData,
+        id: existingNormalized.id || String(existingSqlRow.id),
+        institution_id: targetStringId || existingNormalized.institution_id || 'inst-001',
+        institutionId: targetNumId ?? existingSqlRow.institutionId ?? 1,
+      });
+      const setPayload = {
+        title: mergedRecord.title_bn || mergedRecord.title,
+        content: mergedRecord.content_bn || mergedRecord.content,
+        category: mergedRecord.category,
+        metaPayload: mergedRecord,
+        updatedAt: new Date(),
+      };
+      await db.update(websiteNotices).set(setPayload).where(eq(websiteNotices.id, existingSqlRow.id));
+      if (!foundInMemory) {
+        cmsMemory.notices.unshift(mergedRecord);
+        await savePersistedCMSNoticesAsync();
+      }
+      return mergedRecord;
+    });
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.notices.update', err, async () => {
+      if (foundInMemory) {
+        cmsMemory.notices = prevNotices;
+        await savePersistedCMSNoticesAsync();
       }
     });
-    return updatedRecord;
-  } catch {
-    return updatedRecord;
+    return foundInMemory ? updatedRecord : null;
   }
 }
 
@@ -168,6 +196,7 @@ export async function deleteNotice(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevNotices = [...cmsMemory.notices];
   cmsMemory.notices = cmsMemory.notices.filter(n => {
     const isMatch = n.id === id || String(n.id) === String(id);
     if (!isMatch) return true;
@@ -196,7 +225,11 @@ export async function deleteNotice(id: string, tenantId?: string | number) {
         return result[0] || { success: true };
       }
     });
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.notices.delete', err, async () => {
+      cmsMemory.notices = prevNotices;
+      await savePersistedCMSNoticesAsync();
+    });
     return { success: true };
   }
 }

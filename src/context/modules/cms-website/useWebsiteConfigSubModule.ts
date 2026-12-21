@@ -82,7 +82,12 @@ export function useWebsiteConfigSubModule({
 
       const prevConfigs = allConfigsRef.current;
       const currentConfig = prevConfigs[currentId] || getInitialWebsiteConfigForInstitution(targetInst);
-      const nextConfig: WebsiteConfig = { ...currentConfig, ...updated, institution_id: currentId };
+      const nextConfig: WebsiteConfig = {
+        ...currentConfig,
+        ...updated,
+        institution_id: currentId,
+        updated_at: new Date().toISOString(),
+      };
       const nextAll = { ...prevConfigs, [currentId]: nextConfig };
       allConfigsRef.current = nextAll;
 
@@ -103,6 +108,20 @@ export function useWebsiteConfigSubModule({
         );
         if (res.ok) {
           syncedToServer = true;
+          const okJson = await res.json().catch(() => null);
+          if (okJson?.data && typeof okJson.data === 'object') {
+            const confirmedConfig: WebsiteConfig = {
+              ...nextConfig,
+              ...okJson.data,
+              institution_id: currentId,
+              updated_at: okJson.data.updated_at || nextConfig.updated_at,
+            };
+            const confirmedAll = { ...allConfigsRef.current, [currentId]: confirmedConfig };
+            allConfigsRef.current = confirmedAll;
+            setAllWebsiteConfigs(confirmedAll);
+            safeStorage.setItem('cdhnms_all_website_configs', JSON.stringify(confirmedAll));
+            safeStorage.setItem('cdhnms_website_config', JSON.stringify(confirmedConfig));
+          }
         } else {
           const errJson = await res.json().catch(() => ({}));
           if (res.status >= 400 && res.status < 500) {

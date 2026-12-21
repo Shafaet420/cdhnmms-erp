@@ -28,6 +28,10 @@ interface SettingsThemeTabProps {
   setBrandTypography: (val: string) => void;
   idCardTemplate: IdCardTemplateId;
   setIdCardTemplate: (val: IdCardTemplateId) => void;
+  teacherIdCardTemplate: IdCardTemplateId;
+  setTeacherIdCardTemplate: (val: IdCardTemplateId) => void;
+  staffIdCardTemplate: IdCardTemplateId;
+  setStaffIdCardTemplate: (val: IdCardTemplateId) => void;
   idCardUseBrandColors: boolean;
   setIdCardUseBrandColors: (val: boolean) => void;
   handleApplyPresetTheme: (preset: ColorPreset) => void;
@@ -54,6 +58,10 @@ export const SettingsThemeTab: React.FC<SettingsThemeTabProps> = ({
   setBrandTypography,
   idCardTemplate,
   setIdCardTemplate,
+  teacherIdCardTemplate,
+  setTeacherIdCardTemplate,
+  staffIdCardTemplate,
+  setStaffIdCardTemplate,
   idCardUseBrandColors,
   setIdCardUseBrandColors,
   handleApplyPresetTheme,
@@ -104,7 +112,7 @@ export const SettingsThemeTab: React.FC<SettingsThemeTabProps> = ({
               <div
                 key={preset.id}
                 onClick={() => handleApplyPresetTheme(preset)}
-                className={`p-3.5 rounded-2xl border transition-all cursor-pointer group text-left ${
+                className={`p-3.5 rounded-2xl border transition-all cursor-pointer select-none group text-left ${
                   isSelected
                     ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/30 shadow-md ring-2 ring-emerald-500/20'
                     : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-850 hover:border-slate-300'
@@ -300,6 +308,10 @@ export const SettingsThemeTab: React.FC<SettingsThemeTabProps> = ({
         accentColor={accentColor}
         idCardTemplate={idCardTemplate}
         setIdCardTemplate={setIdCardTemplate}
+        teacherIdCardTemplate={teacherIdCardTemplate}
+        setTeacherIdCardTemplate={setTeacherIdCardTemplate}
+        staffIdCardTemplate={staffIdCardTemplate}
+        setStaffIdCardTemplate={setStaffIdCardTemplate}
         idCardUseBrandColors={idCardUseBrandColors}
         setIdCardUseBrandColors={setIdCardUseBrandColors}
       />

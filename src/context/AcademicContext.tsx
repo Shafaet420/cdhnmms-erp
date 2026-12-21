@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo } from 'react';
 import { useERP } from './ERPContext';
 import { useFinance } from './FinanceContext';
-import { getApiHeaders, fetchSettingsBundle } from '../utils/safeStorage';
+import { getApiHeaders, fetchSettingsBundle, isValidSessionMarker } from '../utils/safeStorage';
 import { ExamMarkItem } from '../types';
 import {
   AcademicContextType,
@@ -308,7 +308,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           });
         }
 
-        if (!currentSessionId || !currentSessionId.startsWith('cdh_sess.v1.')) {
+        if (!currentUserDetails?.id || !isValidSessionMarker(currentSessionId)) {
           return;
         }
 
@@ -474,7 +474,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => {
       isMounted = false;
     };
-  }, [activeInstitutionId, institution.id, currentSessionId, currentUserRole]);
+  }, [activeInstitutionId, institution.id, currentUserDetails?.id, currentSessionId, currentUserRole]);
 
   const peopleContextValue = useMemo<AcademicPeopleModuleType>(
     () => ({

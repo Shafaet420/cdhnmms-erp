@@ -1,4 +1,4 @@
-import { db, isSqlAvailable, withDbRetry } from '../index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from '../index.ts';
 import { accountingTransactions } from '../schema.ts';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { initialTransactions } from '../../mock/initialData.ts';
@@ -143,6 +143,7 @@ export async function deleteTransaction(id: string, tenantId?: string | number) 
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevTransactions = [...memoryTransactions];
   memoryTransactions = memoryTransactions.filter(t => {
     const isMatch = t.id === id || t.voucher_no === id || String(t.id) === id;
     if (!isMatch) return true;
@@ -176,7 +177,11 @@ export async function deleteTransaction(id: string, tenantId?: string | number) 
       }
     });
     return { success: true };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('finance.transactions.delete', err, async () => {
+      memoryTransactions = prevTransactions;
+      await persistCollectionAsync('transactions', memoryTransactions);
+    });
     return { success: true };
   }
 }

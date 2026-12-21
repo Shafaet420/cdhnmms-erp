@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 
 export const TeacherDashboardView: React.FC = () => {
-  const { setCurrentView, currentUserDetails, currentUserRole, currentUserRoles = [], showToast, institution } = useERP();
+  const { setCurrentView, navigateToTeacherTab, currentUserDetails, currentUserRole, currentUserRoles = [], showToast, institution } = useERP();
   const {
     students: rawStudents = [],
     teachers: rawTeachers = [],
@@ -506,7 +506,8 @@ export const TeacherDashboardView: React.FC = () => {
               গড় সম্পন্ন: {overallHomeworkPercent}%
             </span>
             <button
-              onClick={() => setCurrentView('daily_diary')}
+              type="button"
+              onClick={() => navigateToTeacherTab('diary')}
               className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
             >
               <span>পূর্ণ ডাইরি</span>

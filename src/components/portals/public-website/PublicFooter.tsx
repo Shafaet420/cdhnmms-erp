@@ -225,7 +225,7 @@ export const PublicFooter: React.FC<PublicFooterProps> = ({
             </li>
             <li className="flex items-center gap-2.5 font-mono">
               <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{institution.phone || '+৮৮০ ১৭১২-৩৪৫৬৭৮'}</span>
+              <span>{institution.phone || 'নির্ধারিত নয়'}</span>
             </li>
             <li className="flex items-center gap-2.5 font-mono">
               <Mail className="w-4 h-4 text-emerald-400 shrink-0" />

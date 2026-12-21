@@ -82,14 +82,29 @@ export const BulkDocumentTab: React.FC<BulkDocumentTabProps> = ({
     };
   }, []);
 
+  const lastSelectionScopeRef = useRef<string>('');
+
   const bulkClassStudents = useMemo(() => {
     if (!bulkClassId) return [];
     return students.filter((s) => s.class_id === bulkClassId);
   }, [students, bulkClassId]);
 
   useEffect(() => {
-    setBulkSelectedStudentIds(bulkClassStudents.map((s) => s.id));
-  }, [bulkClassStudents]);
+    const scopeKey = `${institution.id || ''}::${bulkClassId || ''}`;
+    const validIds = new Set(bulkClassStudents.map((s) => s.id));
+
+    if (lastSelectionScopeRef.current !== scopeKey) {
+      lastSelectionScopeRef.current = scopeKey;
+      setBulkSelectedStudentIds(bulkClassStudents.map((s) => s.id));
+      return;
+    }
+
+    // Preserve user's manual selection on background sync; only prune IDs no longer in this class
+    setBulkSelectedStudentIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [bulkClassStudents, bulkClassId, institution.id]);
 
   const handleBulkPrint = () => {
     if (bulkSelectedStudentIds.length === 0) return;

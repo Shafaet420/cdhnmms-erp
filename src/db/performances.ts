@@ -68,9 +68,8 @@ void (async () => {
   }
 })();
 
-function savePersistedPerformancesAsync(data: any[]): Promise<void> {
+function savePersistedPerformancesDiskAsync(data: any[]): Promise<void> {
   const snapshot = JSON.stringify(data, null, 2);
-  const sqlCopy = data.slice(0, 1000);
   writeQueue = writeQueue.catch(() => {}).then(async () => {
     try {
       const dir = path.dirname(DB_FILE_PATH);
@@ -81,9 +80,22 @@ function savePersistedPerformancesAsync(data: any[]): Promise<void> {
     } catch (err) {
       console.error('Error writing student_performances_db.json to server disk:', err);
     }
-    await writeSqlKvJson('store:student_performances', sqlCopy);
   });
   return writeQueue;
+}
+
+async function savePersistedPerformancesAsync(data: any[], prevSnapshot?: any[]): Promise<void> {
+  const sqlCopy = data.slice(0, 1000);
+  await savePersistedPerformancesDiskAsync(data);
+  try {
+    await writeSqlKvJson('store:student_performances', sqlCopy, { throwOnSqlError: true });
+  } catch (err) {
+    if (prevSnapshot) {
+      memoryPerformances = prevSnapshot;
+      await savePersistedPerformancesDiskAsync(memoryPerformances);
+    }
+    throw err;
+  }
 }
 
 export async function getStudentPerformances(tenantId?: string | number) {
@@ -111,6 +123,7 @@ async function createStudentPerformanceUnlocked(data: any, instStringId: string)
     created_at: data.created_at || new Date().toISOString(),
   };
 
+  const prevPerformances = [...memoryPerformances];
   const existingIndex = memoryPerformances.findIndex(
     (p) => p.id === newPerformance.id && (p.institution_id || 'inst-001') === instStringId
   );
@@ -119,7 +132,7 @@ async function createStudentPerformanceUnlocked(data: any, instStringId: string)
   } else {
     memoryPerformances.unshift(newPerformance);
   }
-  await savePersistedPerformancesAsync(memoryPerformances);
+  await savePersistedPerformancesAsync(memoryPerformances, prevPerformances);
   return newPerformance;
 }
 
@@ -134,6 +147,7 @@ export async function updateStudentPerformance(id: string, updated: any, tenantI
   const targetStringId = resolveInstitutionStringId(targetNumId);
 
   return withKeyLock(`performances:${targetStringId}`, async () => {
+    const prevPerformances = [...memoryPerformances];
     let updatedRecord: any = null;
 
     memoryPerformances = memoryPerformances.map((p) => {
@@ -156,7 +170,7 @@ export async function updateStudentPerformance(id: string, updated: any, tenantI
       );
     }
 
-    await savePersistedPerformancesAsync(memoryPerformances);
+    await savePersistedPerformancesAsync(memoryPerformances, prevPerformances);
     return updatedRecord;
   });
 }
@@ -166,12 +180,13 @@ export async function deleteStudentPerformance(id: string, tenantId?: string | n
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
   return withKeyLock(`performances:${targetStringId || 'global'}`, async () => {
+    const prevPerformances = [...memoryPerformances];
     memoryPerformances = memoryPerformances.filter((p) => {
       if (p.id !== id) return true;
       if (targetStringId && (p.institution_id || 'inst-001') !== targetStringId) return true;
       return false;
     });
-    await savePersistedPerformancesAsync(memoryPerformances);
+    await savePersistedPerformancesAsync(memoryPerformances, prevPerformances);
     return true;
   });
 }
@@ -196,6 +211,7 @@ export async function likeStudentPerformance(id: string, tenantId?: string | num
       likedActorTracker.add(dedupKey);
     }
 
+    const prevPerformances = [...memoryPerformances];
     let updatedRecord: any = null;
 
     memoryPerformances = memoryPerformances.map((p) => {
@@ -217,7 +233,14 @@ export async function likeStudentPerformance(id: string, tenantId?: string | num
     });
 
     if (updatedRecord) {
-      await savePersistedPerformancesAsync(memoryPerformances);
+      try {
+        await savePersistedPerformancesAsync(memoryPerformances, prevPerformances);
+      } catch (err) {
+        if (actorKey) {
+          likedActorTracker.delete(`${id}::${actorKey}`);
+        }
+        throw err;
+      }
     }
     return updatedRecord;
   });

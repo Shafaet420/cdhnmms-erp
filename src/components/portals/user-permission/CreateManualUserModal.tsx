@@ -3,6 +3,7 @@ import { Eye, EyeOff, Send, UserPlus, X } from 'lucide-react';
 import { UserRole } from '../../../types';
 import { ROLE_METAS, generateRandomPassword } from './rbacMetadata';
 import { getLocalIsoDate, TOP_ADMIN_ROLES } from '../../../utils/deletePermissions';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CreateManualUserModalProps {
   isOpen: boolean;
@@ -18,9 +19,9 @@ interface CreateManualUserModalProps {
   classes: any[];
   subjects: any[];
   customUsers: any[];
-  addTeacher: (payload: any) => void;
-  addStaff: (payload: any) => void;
-  addStudent: (payload: any) => void;
+  addTeacher: (payload: any) => Promise<any> | any;
+  addStaff: (payload: any) => Promise<any> | any;
+  addStudent: (payload: any) => Promise<any> | any;
   addCustomUser: (payload: any) => void;
   resetUserPassword: (userId: string, pass: string, opts?: { silent?: boolean }) => void;
   sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
@@ -64,6 +65,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
   const [createStatus, setCreateStatus] = useState<string>('active');
   const [createPermissions, setCreatePermissions] = useState<string[]>([]);
   const [sendSMSOnCreate, setSendSMSOnCreate] = useState<boolean>(true);
+  const { isSubmitting, runWithLock } = useSubmitLock();
 
   useEffect(() => {
     if (isOpen) {
@@ -83,7 +85,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
       setCreatePermissions(ROLE_METAS.teacher.defaultPermissions);
       setSendSMSOnCreate(true);
     }
-  }, [isOpen, institution.code, teachers.length]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -126,7 +128,8 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
     }
   };
 
-  const handleSubmitManualUser = () => {
+  const handleSubmitManualUser = async () => {
+    if (isSubmitting) return;
     if (!createNameBn.trim()) {
       showToast('অনুগ্রহ করে ব্যবহারকারীর নাম প্রদান করুন।', 'error');
       return;
@@ -154,82 +157,87 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
     const resolvedRoles = createRoles.length > 0 ? createRoles : [createPrimaryRole];
     const resolvedPrimaryRole = resolvedRoles.includes(createPrimaryRole) ? createPrimaryRole : resolvedRoles[0];
 
-    if (createType === 'teacher') {
-      addTeacher({
-        teacher_id: username,
-        name_bn: createNameBn,
-        name_en: createNameEn || createNameBn,
-        mobile: createMobile,
-        email: createEmail,
-        designation: createDesignation || 'শিক্ষক',
-        role: resolvedPrimaryRole,
-        roles: resolvedRoles,
-        permissions: createPermissions,
-        status: createStatus as any,
-        qualification: isMadrasa ? 'দাওরায়ে হাদিস / স্নাতক' : 'স্নাতক / স্নাতকোত্তর',
-        joining_date: localToday,
-        assigned_classes: [classes[0]?.id || 'cls-01'],
-        assigned_subjects: [subjects?.[0]?.name_bn || (isMadrasa ? 'সহীহ কুরআন ও তাজবীদ' : 'বাংলা ও ইংরেজি')],
-      });
-    } else if (createType === 'staff') {
-      addStaff({
-        employee_id: username,
-        name_bn: createNameBn,
-        name_en: createNameEn || createNameBn,
-        mobile: createMobile,
-        email: createEmail,
-        designation: createDesignation || 'অফিস সহকারী',
-        role: resolvedPrimaryRole,
-        roles: resolvedRoles,
-        permissions: createPermissions,
-        status: createStatus as any,
-        department: 'সাধারণ প্রশাসন',
-        salary_amount: 15000,
-        joining_date: localToday,
-      });
-    } else if (createType === 'student') {
-      addStudent({
-        student_id: username,
-        name_bn: createNameBn,
-        name_en: createNameEn || createNameBn,
-        mobile: createMobile,
-        email: createEmail,
-        role: resolvedPrimaryRole,
-        roles: resolvedRoles,
-        permissions: createPermissions,
-        status: createStatus as any,
-        admission_no: `ADM-${Date.now().toString().slice(-4)}`,
-        roll_no: String(students.length + 1).padStart(2, '0'),
-        class_id: classes[0]?.id || 'cls-01',
-        session_id: institution.current_session || String(new Date().getFullYear()),
-      });
-    } else {
-      addCustomUser({
-        username,
-        name: createNameBn,
-        email: createEmail,
-        mobile: createMobile,
-        role: resolvedPrimaryRole,
-        roles: resolvedRoles,
-        permissions: createPermissions,
-        status: createStatus as any,
-        institution_id: isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id,
-      });
-    }
+    await runWithLock(async () => {
+      let created: any = true;
+      if (createType === 'teacher') {
+        created = await addTeacher({
+          teacher_id: username,
+          name_bn: createNameBn,
+          name_en: createNameEn || createNameBn,
+          mobile: createMobile,
+          email: createEmail,
+          designation: createDesignation || 'শিক্ষক',
+          role: resolvedPrimaryRole,
+          roles: resolvedRoles,
+          permissions: createPermissions,
+          status: createStatus as any,
+          qualification: isMadrasa ? 'দাওরায়ে হাদিস / স্নাতক' : 'স্নাতক / স্নাতকোত্তর',
+          joining_date: localToday,
+          assigned_classes: [classes[0]?.id || 'cls-01'],
+          assigned_subjects: [subjects?.[0]?.name_bn || (isMadrasa ? 'সহীহ কুরআন ও তাজবীদ' : 'বাংলা ও ইংরেজি')],
+        });
+      } else if (createType === 'staff') {
+        created = await addStaff({
+          employee_id: username,
+          name_bn: createNameBn,
+          name_en: createNameEn || createNameBn,
+          mobile: createMobile,
+          email: createEmail,
+          designation: createDesignation || 'অফিস সহকারী',
+          role: resolvedPrimaryRole,
+          roles: resolvedRoles,
+          permissions: createPermissions,
+          status: createStatus as any,
+          department: 'সাধারণ প্রশাসন',
+          salary_amount: 15000,
+          joining_date: localToday,
+        });
+      } else if (createType === 'student') {
+        created = await addStudent({
+          student_id: username,
+          name_bn: createNameBn,
+          name_en: createNameEn || createNameBn,
+          mobile: createMobile,
+          email: createEmail,
+          role: resolvedPrimaryRole,
+          roles: resolvedRoles,
+          permissions: createPermissions,
+          status: createStatus as any,
+          admission_no: `ADM-${Date.now().toString().slice(-4)}`,
+          roll_no: String(students.length + 1).padStart(2, '0'),
+          class_id: classes[0]?.id || 'cls-01',
+          session_id: institution.current_session || String(new Date().getFullYear()),
+        });
+      } else {
+        addCustomUser({
+          username,
+          name: createNameBn,
+          email: createEmail,
+          mobile: createMobile,
+          role: resolvedPrimaryRole,
+          roles: resolvedRoles,
+          permissions: createPermissions,
+          status: createStatus as any,
+          institution_id: isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id,
+        });
+      }
 
-    resetUserPassword(username, pass, { silent: true });
+      if (created === null || created === false) return;
 
-    if (sendSMSOnCreate && createMobile) {
-      sendSMSNotification(
-        createMobile,
-        createNameBn,
-        'Credentials',
-        `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। লগইন আইডি: ${username}। অফিস থেকে প্রদত্ত প্রাথমিক পাসওয়ার্ড দিয়ে লগইন করে দ্রুত পরিবর্তন করুন।`
-      );
-    }
+      resetUserPassword(username, pass, { silent: true });
 
-    showToast(`নতুন ব্যবহারকারী '${createNameBn}' (আইডি: ${username}) সফলভাবে তৈরি হয়েছে।`, 'success');
-    onClose();
+      if (sendSMSOnCreate && createMobile) {
+        sendSMSNotification(
+          createMobile,
+          createNameBn,
+          'Credentials',
+          `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। লগইন আইডি: ${username}। অফিস থেকে প্রদত্ত প্রাথমিক পাসওয়ার্ড দিয়ে লগইন করে দ্রুত পরিবর্তন করুন।`
+        );
+      }
+
+      showToast(`নতুন ব্যবহারকারী '${createNameBn}' (আইডি: ${username}) সফলভাবে তৈরি হয়েছে।`, 'success');
+      onClose();
+    });
   };
 
   return (
@@ -244,7 +252,12 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
               <p className="text-indigo-200 text-xs">প্রয়োজনীয় তথ্য, রোল ও পাসওয়ার্ড দিয়ে ইউজার রেজিস্ট্রেশন</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 rounded-full text-white/80 hover:bg-white/10">
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={onClose}
+            className="p-1 rounded-full text-white/80 hover:bg-white/10 disabled:opacity-50"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -460,19 +473,21 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
         <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-end gap-2.5">
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50"
           >
             বাতিল
           </button>
-          <button
+          <ActionSubmitButton
             type="button"
+            isSubmitting={isSubmitting}
             onClick={handleSubmitManualUser}
-            className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-md flex items-center gap-1.5"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>ইউজার একাউন্ট তৈরি করুন</span>
-          </button>
+            label="ইউজার একাউন্ট তৈরি করুন"
+            loadingLabel="তৈরি হচ্ছে..."
+            icon={<UserPlus className="w-4 h-4" />}
+            className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-md"
+          />
         </div>
       </div>
     </div>

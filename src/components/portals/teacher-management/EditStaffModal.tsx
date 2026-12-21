@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Staff } from '../../../types';
-import { Edit3, X } from 'lucide-react';
+import { Edit3, Save, X } from 'lucide-react';
 import {
   normalizeBdMobile,
   isValidBdMobile,
@@ -8,11 +8,12 @@ import {
   normalizeDigitsOnly,
 } from '../../../utils/numberValidation';
 import { ProfilePhotoUploader } from '../../common/ProfilePhotoUploader';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface EditStaffModalProps {
   staff: Staff;
   canEditSensitiveHr?: boolean;
-  onSave: (id: string, updates: Partial<Staff>) => void;
+  onSave: (id: string, updates: Partial<Staff>) => Promise<boolean> | boolean | void;
   showToast: (msg: string, type?: any) => void;
   onClose: () => void;
 }
@@ -41,6 +42,8 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     status: (staff.status || 'active') as Staff['status'],
   });
 
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   useEffect(() => {
     setEditStaffFormData({
       name_bn: staff.name_bn || '',
@@ -58,13 +61,19 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       joining_date: staff.joining_date || '',
       status: staff.status || 'active',
     });
-  }, [staff]);
+  }, [staff.id]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const trimmedName = editStaffFormData.name_bn.trim();
+    const trimmedDesignation = editStaffFormData.designation.trim();
     if (!trimmedName || !editStaffFormData.mobile.trim()) {
       showToast('অনুগ্রহ করে স্টাফের নাম ও মোবাইল নম্বর পূরণ করুন।', 'warning');
+      return;
+    }
+    if (!trimmedDesignation) {
+      showToast('অনুগ্রহ করে স্টাফের পদবী পূরণ করুন।', 'warning');
       return;
     }
 
@@ -74,8 +83,17 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       return;
     }
 
+    const trimmedEmail = editStaffFormData.email.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      showToast('অনুগ্রহ করে সঠিক ইমেইল ঠিকানা দিন অথবা ঘরটি খালি রাখুন।', 'warning');
+      return;
+    }
+
     const cleanedNid = normalizeDigitsOnly(editStaffFormData.nid);
-    if (canEditSensitiveHr && cleanedNid && !isValidNid(cleanedNid)) {
+    const originalNidDigits = normalizeDigitsOnly(staff.nid || '');
+    const nidWasEdited = cleanedNid !== originalNidDigits;
+    const isNidValidOrEmpty = !cleanedNid || isValidNid(cleanedNid);
+    if (canEditSensitiveHr && nidWasEdited && !isNidValidOrEmpty) {
       showToast('জাতীয় পরিচয়পত্র (NID) ১০, ১৩ অথবা ১৭ ডিজিটের হতে হবে।', 'warning');
       return;
     }
@@ -87,22 +105,28 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     }
 
     const { salary_amount: _sal, nid: _nid, ...safeRest } = editStaffFormData;
-    onSave(staff.id, {
-      ...safeRest,
-      name_bn: trimmedName,
-      name_en: (editStaffFormData.name_en || trimmedName).trim(),
-      designation: editStaffFormData.designation.trim(),
-      department: editStaffFormData.department.trim(),
-      mobile: normalizedMobile,
-      email: editStaffFormData.email.trim(),
-      gender: editStaffFormData.gender,
-      blood_group: editStaffFormData.blood_group,
-      address: editStaffFormData.address.trim(),
-      photo_url: editStaffFormData.photo_url.trim(),
-      ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
-      status: editStaffFormData.status,
+    const shouldIncludeNid = canEditSensitiveHr && (nidWasEdited || isNidValidOrEmpty);
+    await runWithLock(async () => {
+      const ok = await onSave(staff.id, {
+        ...safeRest,
+        name_bn: trimmedName,
+        name_en: (editStaffFormData.name_en || trimmedName).trim(),
+        designation: trimmedDesignation,
+        department: editStaffFormData.department.trim(),
+        mobile: normalizedMobile,
+        email: trimmedEmail,
+        gender: editStaffFormData.gender,
+        blood_group: editStaffFormData.blood_group,
+        address: editStaffFormData.address.trim(),
+        photo_url: editStaffFormData.photo_url.trim(),
+        ...(canEditSensitiveHr ? { salary_amount: salaryNum } : {}),
+        ...(shouldIncludeNid ? { nid: cleanedNid } : {}),
+        status: editStaffFormData.status,
+      });
+      if (ok !== false) {
+        onClose();
+      }
     });
-    onClose();
   };
 
   return (
@@ -115,14 +139,15 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           </h3>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
+            className="p-1 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-xs max-h-[78vh] overflow-y-auto">
+        <form noValidate onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-xs max-h-[78vh] overflow-y-auto">
           <ProfilePhotoUploader
             photoUrl={editStaffFormData.photo_url}
             gender={editStaffFormData.gender}
@@ -274,17 +299,19 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300"
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="আপডেট সংরক্ষণ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Save className="w-3.5 h-3.5" />}
               className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
-            >
-              আপডেট সংরক্ষণ করুন
-            </button>
+            />
           </div>
         </form>
       </div>

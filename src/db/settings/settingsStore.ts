@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { handleSqlWriteError } from '../index.ts';
 import {
   initialInstitutions,
   initialDepartments,
@@ -309,7 +310,7 @@ export async function syncSettingsToInstitutionMeta(instId: string, record: Tena
       updated_at: encryptedRec.updated_at,
     };
     await updateInstitutionDb(instId, { _tenant_settings_sync: lightweightSync });
-  } catch {
-    // Ignore SQL sync error
+  } catch (err) {
+    handleSqlWriteError('settingsStore.sync', err);
   }
 }

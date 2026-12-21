@@ -30,6 +30,8 @@ interface SettingsPreviewTabProps {
   secondaryColor?: string;
   accentColor?: string;
   idCardTemplate?: IdCardTemplateId;
+  teacherIdCardTemplate?: IdCardTemplateId;
+  staffIdCardTemplate?: IdCardTemplateId;
   idCardUseBrandColors?: boolean;
 }
 
@@ -58,10 +60,13 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
   secondaryColor,
   accentColor,
   idCardTemplate,
+  teacherIdCardTemplate,
+  staffIdCardTemplate,
   idCardUseBrandColors,
 }) => {
-  const { students, classes } = useAcademic();
+  const { students, classes, teachers = [], examMarks = [] } = useAcademic();
   const [previewSubTab, setPreviewSubTab] = useState<'header' | 'id_card' | 'transcript' | 'website'>('header');
+  const [idCardPreviewRole, setIdCardPreviewRole] = useState<'Student ID Card' | 'Teacher ID Card' | 'Staff ID Card'>('Student ID Card');
   const [logoBroken, setLogoBroken] = useState(false);
   const [sealBroken, setSealBroken] = useState(false);
   const [sigBroken, setSigBroken] = useState(false);
@@ -89,6 +94,37 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
       : semesterMode === '4-semester'
       ? '১ম প্রান্তিক মূল্যায়ন'
       : '১ম সাময়িক পরীক্ষা';
+
+  const previewStudent = students?.[0];
+  const previewStudentMarks = previewStudent
+    ? examMarks.filter(
+        (m) =>
+          (m.student_id === previewStudent.id || m.student_id === previewStudent.student_id) &&
+          (!m.institution_id || m.institution_id === institution?.id)
+      )
+    : [];
+  const hasPreviewMarks = previewStudentMarks.length > 0;
+  const previewAvgGpa = hasPreviewMarks
+    ? previewStudentMarks.reduce((acc, m) => acc + Number(m.gpa ?? 0), 0) / previewStudentMarks.length
+    : null;
+  const previewPassed =
+    hasPreviewMarks && previewStudentMarks.every((m) => String(m.grade || '').toUpperCase() !== 'F' && Number(m.gpa ?? 0) > 0);
+  const previewLetterGrade =
+    previewAvgGpa === null
+      ? '—'
+      : !previewPassed
+      ? 'F'
+      : previewAvgGpa >= 5
+      ? 'A+'
+      : previewAvgGpa >= 4
+      ? 'A'
+      : previewAvgGpa >= 3.5
+      ? 'A-'
+      : previewAvgGpa >= 3
+      ? 'B'
+      : previewAvgGpa >= 2
+      ? 'C'
+      : 'D';
 
   return (
     <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-6">
@@ -174,30 +210,55 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
                 <span className="px-3 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                   অধ্যক্ষ: {principalName}
                 </span>
-                <button
-                  type="button"
+                <span
                   className="px-3 py-1.5 rounded-lg text-xs font-bold text-white shadow-xs"
                   style={{ backgroundColor: safePrimary }}
                 >
                   ভর্তি কার্যক্রম চালু
-                </button>
+                </span>
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Sub-view 2: ID Card Preview (Live Synced with Selected Template) */}
-      {previewSubTab === 'id_card' && (
-        <div className="space-y-4">
-          <div className="text-xs text-slate-500 font-medium">
-            ২. ডিজিটাল স্টুডেন্ট আইডি কার্ড (নির্বাচিত রঙিন টেম্পলেট অনুযায়ী লাইভ প্রিভিউ):
-          </div>
+      {/* Sub-view 2: ID Card Preview (Live Synced with Role-Specific Selected Template) */}
+      {previewSubTab === 'id_card' && (() => {
+        const activeRoleTemplate =
+          idCardPreviewRole === 'Teacher ID Card'
+            ? teacherIdCardTemplate || institution.teacher_id_card_template || idCardTemplate
+            : idCardPreviewRole === 'Staff ID Card'
+            ? staffIdCardTemplate || institution.staff_id_card_template || teacherIdCardTemplate || idCardTemplate
+            : idCardTemplate || institution.id_card_template;
 
-          <div className="overflow-x-auto py-2">
-            <IdCardTemplates
-              documentType="Student ID Card"
-              data={{
+        const teacherRow = teachers?.[0];
+        const rawTeacherPhoto = teacherRow?.photo_url || '';
+        const safeTeacherPhoto = rawTeacherPhoto && isSafeClientUrl(rawTeacherPhoto, true) ? rawTeacherPhoto : '';
+
+        const roleData =
+          idCardPreviewRole === 'Teacher ID Card'
+            ? {
+                name_bn: teacherRow?.name_bn || 'মাওলানা মোঃ আব্দুল করিম',
+                designation: teacherRow?.designation || 'সিনিয়র শিক্ষক',
+                teacher_id: teacherRow?.teacher_id || 'TCH-2026-001',
+                department: teacherRow?.department || (isMadrasa ? 'কিতাব ও নূরানী' : 'সাধারণ বিভাগ'),
+                mobile: teacherRow?.mobile || phone,
+                blood_group: teacherRow?.blood_group || 'B+',
+                gender: teacherRow?.gender || 'Male',
+                photo_url: safeTeacherPhoto,
+              }
+            : idCardPreviewRole === 'Staff ID Card'
+            ? {
+                name_bn: 'মোঃ সাইফুল ইসলাম',
+                designation: 'অফিস সহকারী ও হিসাবরক্ষক',
+                employee_id: 'STF-2026-004',
+                department: 'প্রশাসন দপ্তর',
+                mobile: phone,
+                blood_group: 'O+',
+                gender: 'Male',
+                photo_url: '',
+              }
+            : {
                 name_bn: students?.[0]?.name_bn || 'শিক্ষার্থী',
                 name_en: students?.[0]?.name_en || 'Student',
                 student_id:
@@ -209,41 +270,89 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
                   classes?.[0]?.name_bn ||
                   '১ম শ্রেণি',
                 blood_group: students?.[0]?.blood_group || 'O+',
+                gender: students?.[0]?.gender || 'Male',
                 photo_url: safeStudentPhoto,
-              }}
-              institution={{
-                ...institution,
-                name_bn: nameBn || institution.name_bn,
-                name_en: nameEn || institution.name_en,
-                address_bn: addressBn || institution.address_bn,
-                phone: phone || institution.phone,
-                email: email || institution.email,
-                website: website || institution.website,
-                logo_url: safeLogoUrl,
-                signature_url: safeSignatureUrl,
-                current_session: currentSession || institution.current_session,
-                theme_color: safePrimary,
-                theme_color_primary: safePrimary,
-                primary_brand_color: safePrimary,
-                secondary_color: secondaryColor || institution.secondary_color,
-                accent_color: accentColor || institution.accent_color,
-                id_card_template: idCardTemplate || institution.id_card_template,
-                id_card_use_brand_colors: idCardUseBrandColors ?? institution.id_card_use_brand_colors,
-              }}
-              isMadrasa={isMadrasa}
-              qrDataUrl=""
-              validPhotoUrl={!studentPhotoBroken ? safeStudentPhoto : ''}
-              resolvedControllerSig=""
-              onPhotoError={() => setStudentPhotoBroken(true)}
-              templateOverride={idCardTemplate}
-              useBrandColorsOverride={idCardUseBrandColors}
-              primaryColorOverride={safePrimary}
-              secondaryColorOverride={secondaryColor}
-              accentColorOverride={accentColor}
-            />
+              };
+
+        const activePhoto =
+          idCardPreviewRole === 'Student ID Card'
+            ? !studentPhotoBroken
+              ? safeStudentPhoto
+              : ''
+            : idCardPreviewRole === 'Teacher ID Card'
+            ? safeTeacherPhoto
+            : '';
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs text-slate-500 font-medium">
+                ২. ডিজিটাল আইডি কার্ড (প্রতিটি ভূমিকার নির্বাচিত আলাদা ডিজাইন অনুযায়ী লাইভ প্রিভিউ):
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 w-fit">
+                {(
+                  [
+                    { id: 'Student ID Card', label: 'শিক্ষার্থী' },
+                    { id: 'Teacher ID Card', label: 'শিক্ষক' },
+                    { id: 'Staff ID Card', label: 'কর্মচারী' },
+                  ] as const
+                ).map((roleTab) => (
+                  <button
+                    key={roleTab.id}
+                    type="button"
+                    onClick={() => setIdCardPreviewRole(roleTab.id)}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer select-none ${
+                      idCardPreviewRole === roleTab.id
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {roleTab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto py-2">
+              <IdCardTemplates
+                documentType={idCardPreviewRole}
+                data={roleData}
+                institution={{
+                  ...institution,
+                  name_bn: nameBn || institution.name_bn,
+                  name_en: nameEn || institution.name_en,
+                  address_bn: addressBn || institution.address_bn,
+                  phone: phone || institution.phone,
+                  email: email || institution.email,
+                  website: website || institution.website,
+                  logo_url: safeLogoUrl,
+                  signature_url: safeSignatureUrl,
+                  current_session: currentSession || institution.current_session,
+                  theme_color: safePrimary,
+                  theme_color_primary: safePrimary,
+                  primary_brand_color: safePrimary,
+                  secondary_color: secondaryColor || institution.secondary_color,
+                  accent_color: accentColor || institution.accent_color,
+                  id_card_template: idCardTemplate || institution.id_card_template,
+                  teacher_id_card_template: teacherIdCardTemplate || institution.teacher_id_card_template,
+                  staff_id_card_template: staffIdCardTemplate || institution.staff_id_card_template,
+                  id_card_use_brand_colors: idCardUseBrandColors ?? institution.id_card_use_brand_colors,
+                }}
+                isMadrasa={isMadrasa}
+                qrDataUrl=""
+                validPhotoUrl={activePhoto}
+                resolvedControllerSig=""
+                onPhotoError={() => setStudentPhotoBroken(true)}
+                templateOverride={activeRoleTemplate}
+                useBrandColorsOverride={idCardUseBrandColors}
+                primaryColorOverride={safePrimary}
+                secondaryColorOverride={secondaryColor}
+                accentColorOverride={accentColor}
+              />
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Sub-view 3: Transcript & Certificate Header */}
       {previewSubTab === 'transcript' && (
@@ -293,15 +402,29 @@ export const SettingsPreviewTab: React.FC<SettingsPreviewTabProps> = ({
                 </span>
               </div>
               <div className="flex justify-between border-t pt-2 text-slate-600 text-[11px]">
-                <span>
-                  জিপিএ: <strong className="text-emerald-700">৫.০০ (A+)</strong>
-                </span>
-                <span>
-                  মেধাস্থান: <strong>১ম</strong>
-                </span>
-                <span>
-                  ফলাফল: <strong className="text-emerald-700">উত্তীর্ণ</strong>
-                </span>
+                {hasPreviewMarks && previewAvgGpa !== null ? (
+                  <>
+                    <span>
+                      জিপিএ:{' '}
+                      <strong className={previewPassed ? 'text-emerald-700' : 'text-rose-600'}>
+                        {previewAvgGpa.toFixed(2)} ({previewLetterGrade})
+                      </strong>
+                    </span>
+                    <span>
+                      মূল্যায়িত বিষয়: <strong>{previewStudentMarks.length.toLocaleString('bn-BD')}টি</strong>
+                    </span>
+                    <span>
+                      ফলাফল:{' '}
+                      <strong className={previewPassed ? 'text-emerald-700' : 'text-rose-600'}>
+                        {previewPassed ? 'উত্তীর্ণ' : 'অনুত্তীর্ণ'}
+                      </strong>
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-slate-500">
+                    পরীক্ষার নম্বর এন্ট্রি করা হলে এখানে শিক্ষার্থীর প্রকৃত জিপিএ ও ফলাফল প্রদর্শিত হবে।
+                  </span>
+                )}
               </div>
             </div>
 

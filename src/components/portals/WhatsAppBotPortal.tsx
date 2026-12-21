@@ -55,6 +55,7 @@ export const WhatsAppBotPortal: React.FC = () => {
     refreshMessagingQuota,
     applyQuotaUpdate,
     navigateToSuperAdminTab,
+    setCurrentView,
   } = useERP();
   const effectiveBotRoles = Array.isArray(currentUserRoles) && currentUserRoles.length > 0
     ? currentUserRoles
@@ -629,6 +630,7 @@ export const WhatsAppBotPortal: React.FC = () => {
           inputText={inputText}
           setInputText={setInputText}
           onSendMessage={handleSendMessage}
+          onOpenPaymentGateway={() => setCurrentView('bangla_qr')}
           showToast={showToast}
         />
       )}

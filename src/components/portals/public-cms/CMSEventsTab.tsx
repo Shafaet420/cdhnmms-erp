@@ -12,6 +12,7 @@ import {
 import { CMSNewsEvent, Institution } from '../../../types';
 import { optimizeCmsImageToDataUrl } from '../../../utils/fileCompression';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CMSEventsTabProps {
   institution: Institution;
@@ -32,6 +33,7 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
   deleteNewsEvent,
   showToast,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [eventForm, setEventForm] = useState({
     title: '',
     type: 'Event' as 'Event' | 'News' | 'Achievement',
@@ -39,7 +41,7 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
     location: institution.name_bn + ' ক্যাম্পাস',
     summary: '',
     content: '',
-    image_url: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&auto=format&fit=crop&q=80',
+    image_url: '',
     is_featured: true,
   });
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
@@ -59,22 +61,6 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
     });
     prevDefaultLocationRef.current = nextDefault;
   }, [institution.name_bn, editingEventId]);
-
-  const sampleEventImages = isMadrasa
-    ? [
-        { label: 'হিফজ ও পাগড়ি প্রদান', url: 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=800&auto=format&fit=crop&q=80' },
-        { label: 'কেরাত প্রতিযোগিতা', url: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&auto=format&fit=crop&q=80' },
-        { label: 'বার্ষিক ক্রীড়া উৎসব', url: 'https://images.unsplash.com/photo-1461896836934-ffe607ba8211?w=800&auto=format&fit=crop&q=80' },
-        { label: 'পুরস্কার বিতরণী', url: 'https://images.unsplash.com/photo-1523240795612-9a054b0db644?w=800&auto=format&fit=crop&q=80' },
-        { label: 'ক্যাম্পাস ও সম্মেলন', url: 'https://images.unsplash.com/photo-1564769625905-50e93615e769?w=800&auto=format&fit=crop&q=80' },
-      ]
-    : [
-        { label: 'বিজ্ঞান ও প্রযুক্তি মেলা', url: 'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=800&auto=format&fit=crop&q=80' },
-        { label: 'শ্রেণিকক্ষ ও সেমিনার', url: 'https://images.unsplash.com/photo-1523050854058-8df90110c9f1?w=800&auto=format&fit=crop&q=80' },
-        { label: 'বার্ষিক ক্রীড়া উৎসব', url: 'https://images.unsplash.com/photo-1461896836934-ffe607ba8211?w=800&auto=format&fit=crop&q=80' },
-        { label: 'পুরস্কার বিতরণী', url: 'https://images.unsplash.com/photo-1523240795612-9a054b0db644?w=800&auto=format&fit=crop&q=80' },
-        { label: 'ডিজিটাল ল্যাব ও প্রজেক্ট', url: 'https://images.unsplash.com/photo-1581092918056-0c4c3acd3789?w=800&auto=format&fit=crop&q=80' },
-      ];
 
   const handleEventImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -108,41 +94,43 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
       return;
     }
 
-    if (editingEventId) {
-      updateNewsEvent(editingEventId, {
-        title: eventForm.title.trim(),
-        type: eventForm.type,
-        date: eventForm.date,
-        location: eventForm.location.trim(),
-        summary: eventForm.summary.trim(),
-        content: eventForm.content.trim() || eventForm.summary.trim(),
-        image_url: eventForm.image_url,
-        is_featured: eventForm.is_featured,
-      });
-      setEditingEventId(null);
-    } else {
-      await addNewsEvent({
-        institution_id: institution.id,
-        title: eventForm.title.trim(),
-        type: eventForm.type,
-        date: eventForm.date,
-        location: eventForm.location.trim(),
-        summary: eventForm.summary.trim(),
-        content: eventForm.content.trim() || eventForm.summary.trim(),
-        image_url: eventForm.image_url,
-        is_featured: eventForm.is_featured,
-      });
-    }
+    await runWithLock(async () => {
+      if (editingEventId) {
+        await updateNewsEvent(editingEventId, {
+          title: eventForm.title.trim(),
+          type: eventForm.type,
+          date: eventForm.date,
+          location: eventForm.location.trim(),
+          summary: eventForm.summary.trim(),
+          content: eventForm.content.trim() || eventForm.summary.trim(),
+          image_url: eventForm.image_url,
+          is_featured: eventForm.is_featured,
+        });
+        setEditingEventId(null);
+      } else {
+        await addNewsEvent({
+          institution_id: institution.id,
+          title: eventForm.title.trim(),
+          type: eventForm.type,
+          date: eventForm.date,
+          location: eventForm.location.trim(),
+          summary: eventForm.summary.trim(),
+          content: eventForm.content.trim() || eventForm.summary.trim(),
+          image_url: eventForm.image_url,
+          is_featured: eventForm.is_featured,
+        });
+      }
 
-    setEventForm({
-      title: '',
-      type: 'Event',
-      date: new Date().toISOString().split('T')[0],
-      location: institution.name_bn + ' ক্যাম্পাস',
-      summary: '',
-      content: '',
-      image_url: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&auto=format&fit=crop&q=80',
-      is_featured: true,
+      setEventForm({
+        title: '',
+        type: 'Event',
+        date: new Date().toISOString().split('T')[0],
+        location: institution.name_bn + ' ক্যাম্পাস',
+        summary: '',
+        content: '',
+        image_url: '',
+        is_featured: true,
+      });
     });
   };
 
@@ -181,7 +169,7 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
                   location: institution.name_bn + ' ক্যাম্পাস',
                   summary: '',
                   content: '',
-                  image_url: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&auto=format&fit=crop&q=80',
+                  image_url: '',
                   is_featured: true,
                 });
               }}
@@ -192,7 +180,7 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
           )}
         </div>
 
-        <form onSubmit={handleSaveEvent} className="space-y-4 text-xs">
+        <form noValidate onSubmit={handleSaveEvent} className="space-y-4 text-xs">
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
               শিরোনাম (বাংলা) <span className="text-rose-500">*</span>
@@ -275,22 +263,6 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
               />
             </div>
 
-            <div>
-              <span className="text-[11px] text-slate-500 block mb-1">কুইক স্যাম্পল ইমেজ:</span>
-              <div className="flex flex-wrap gap-1.5">
-                {sampleEventImages.map((s, idx) => (
-                  <button
-                    type="button"
-                    key={idx}
-                    onClick={() => setEventForm({ ...eventForm, image_url: s.url })}
-                    className="px-2 py-1 rounded-lg text-[10px] bg-slate-200 dark:bg-slate-800 hover:bg-emerald-100 hover:text-emerald-800 dark:hover:bg-slate-700 transition-colors"
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {eventForm.image_url && (
               <div className="mt-2 relative rounded-xl overflow-hidden h-28 border border-slate-200 dark:border-slate-700">
                 <img
@@ -345,13 +317,13 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
             </label>
           </div>
 
-          <button
-            type="submit"
-            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md transition-all flex items-center justify-center gap-2 text-sm"
-          >
-            <Save className="w-4 h-4" />
-            <span>{editingEventId ? 'পরিবর্তন সেভ করুন' : 'ওয়েবসাইটে প্রকাশ করুন'}</span>
-          </button>
+          <ActionSubmitButton
+            isSubmitting={isSubmitting}
+            label={editingEventId ? 'পরিবর্তন সেভ করুন' : 'ওয়েবসাইটে প্রকাশ করুন'}
+            loadingLabel={editingEventId ? 'সংরক্ষণ হচ্ছে...' : 'প্রকাশ হচ্ছে...'}
+            icon={<Save className="w-4 h-4" />}
+            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md text-sm"
+          />
         </form>
       </div>
 
@@ -383,12 +355,16 @@ export const CMSEventsTab: React.FC<CMSEventsTabProps> = ({
                 key={item.id}
                 className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-900/40 hover:border-emerald-500/40 transition-all flex flex-col sm:flex-row gap-4"
               >
-                <div className="w-full sm:w-28 h-24 rounded-xl overflow-hidden bg-slate-200 shrink-0">
-                  <img
-                    src={item.image_url}
-                    alt={item.title}
-                    className="w-full h-full object-cover"
-                  />
+                <div className="w-full sm:w-28 h-24 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 shrink-0 flex items-center justify-center">
+                  {item.image_url ? (
+                    <img
+                      src={item.image_url}
+                      alt={item.title}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Calendar className="w-7 h-7 text-slate-400" />
+                  )}
                 </div>
 
                 <div className="flex-1 space-y-1">

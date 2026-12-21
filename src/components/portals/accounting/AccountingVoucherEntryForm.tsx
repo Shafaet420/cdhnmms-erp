@@ -1,6 +1,7 @@
 import React from 'react';
 import { PlusCircle } from 'lucide-react';
 import { getCommonIncomeHeads, getCommonExpenseHeads } from './accountingHelpers';
+import { ActionSubmitButton } from '../../common/SubmitActionControls';
 
 export interface NewVoucherState {
   head: string;
@@ -18,6 +19,7 @@ interface AccountingVoucherEntryFormProps {
   newVoucher: NewVoucherState;
   setNewVoucher: React.Dispatch<React.SetStateAction<NewVoucherState>>;
   onSubmit: (e: React.FormEvent) => void;
+  isSubmitting?: boolean;
 }
 
 export const AccountingVoucherEntryForm: React.FC<AccountingVoucherEntryFormProps> = ({
@@ -27,6 +29,7 @@ export const AccountingVoucherEntryForm: React.FC<AccountingVoucherEntryFormProp
   newVoucher,
   setNewVoucher,
   onSubmit,
+  isSubmitting = false,
 }) => {
   const commonIncomeHeads = getCommonIncomeHeads(isMadrasa);
   const commonExpenseHeads = getCommonExpenseHeads(isMadrasa);
@@ -63,7 +66,7 @@ export const AccountingVoucherEntryForm: React.FC<AccountingVoucherEntryFormProp
         </button>
       </div>
 
-      <form onSubmit={onSubmit} className="space-y-3 text-xs">
+      <form noValidate onSubmit={onSubmit} className="space-y-3 text-xs">
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="font-semibold text-slate-700 dark:text-slate-300">হিসাবের খাত (Head) *</label>
@@ -160,15 +163,15 @@ export const AccountingVoucherEntryForm: React.FC<AccountingVoucherEntryFormProp
           />
         </div>
 
-        <button
-          type="submit"
-          className={`w-full py-2.5 text-white font-bold rounded-xl shadow-md transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+        <ActionSubmitButton
+          isSubmitting={isSubmitting}
+          label={voucherType === 'income' ? 'আয় ভাউচার সেভ করুন' : 'ব্যয় ভাউচার সেভ করুন'}
+          loadingLabel="ভাউচার সংরক্ষণ হচ্ছে..."
+          icon={<PlusCircle size={14} />}
+          className={`w-full py-2.5 text-white font-bold rounded-xl shadow-md cursor-pointer ${
             voucherType === 'income' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
           }`}
-        >
-          <PlusCircle size={14} />
-          <span>{voucherType === 'income' ? 'আয় ভাউচার সেভ করুন' : 'ব্যয় ভাউচার সেভ করুন'}</span>
-        </button>
+        />
       </form>
     </div>
   );

@@ -1,12 +1,38 @@
 import { and, eq, or, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from './index.ts';
 import { teachers, staff } from './schema.ts';
 import { initialTeachers, initialStaff } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
+import { withKeyLock } from '../server/concurrencyLock.ts';
 import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts';
 
-let memoryTeachers: any[] = loadCollectionSync('teachers', initialTeachers);
-let memoryStaff: any[] = loadCollectionSync('staff', initialStaff);
+function dedupeByCode(items: any[], codeField: 'teacher_id' | 'staff_id'): any[] {
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const item of items || []) {
+    if (!item || typeof item !== 'object') continue;
+    const inst = resolveInstitutionStringId(item.institution_id || item.institutionId || 'inst-001');
+    const code = String(
+      item[codeField] ||
+        item.teacherId ||
+        item.staffId ||
+        item.employee_id ||
+        item.metaPayload?.[codeField] ||
+        item.id ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    const key = code ? `${inst}::${code}` : '';
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+let memoryTeachers: any[] = dedupeByCode(loadCollectionSync('teachers', initialTeachers), 'teacher_id');
+let memoryStaff: any[] = dedupeByCode(loadCollectionSync('staff', initialStaff), 'staff_id');
 
 export async function createTeacher(data: any) {
   const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId);
@@ -29,6 +55,7 @@ export async function createTeacher(data: any) {
     },
   };
 
+  const prevTeachers = [...memoryTeachers];
   const existingIdx = memoryTeachers.findIndex(
     t =>
       (t.id === newT.id || t.teacher_id === newT.teacher_id) &&
@@ -82,7 +109,11 @@ export async function createTeacher(data: any) {
         .returning();
     });
     return { ...newT, db_id: result[0]?.id };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('teachers.create', err, async () => {
+      memoryTeachers = prevTeachers;
+      await persistCollectionAsync('teachers', memoryTeachers);
+    });
     return newT;
   }
 }
@@ -143,6 +174,7 @@ export async function createStaff(data: any) {
     },
   };
 
+  const prevStaff = [...memoryStaff];
   const existingIdx = memoryStaff.findIndex(
     s =>
       (s.id === newS.id || s.staff_id === newS.staff_id || s.employee_id === newS.staff_id) &&
@@ -196,7 +228,11 @@ export async function createStaff(data: any) {
         .returning();
     });
     return { ...newS, db_id: result[0]?.id };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('staff.create', err, async () => {
+      memoryStaff = prevStaff;
+      await persistCollectionAsync('staff', memoryStaff);
+    });
     return newS;
   }
 }
@@ -238,6 +274,7 @@ export async function deleteTeacher(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevTeachers = [...memoryTeachers];
   memoryTeachers = memoryTeachers.filter(t => {
     const isMatch = t.id === id || t.teacher_id === id;
     if (!isMatch) return true;
@@ -262,137 +299,306 @@ export async function deleteTeacher(id: string, tenantId?: string | number) {
       }
     });
     return { success: true };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('teachers.delete', err, async () => {
+      memoryTeachers = prevTeachers;
+      await persistCollectionAsync('teachers', memoryTeachers);
+    });
     return { success: true };
   }
 }
 
 export async function updateTeacher(id: string, data: any, tenantId?: string | number) {
-  const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
-  const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
+  const targetNumId = tenantId
+    ? await resolveInstitutionNumericId(tenantId)
+    : await resolveInstitutionNumericId(data?.institution_id || data?.institutionId);
+  const targetStringId = resolveInstitutionStringId(targetNumId);
 
-  let foundInMemory = false;
-  let updatedRecord: any = data;
-  memoryTeachers = memoryTeachers.map(t => {
-    const isMatch = t.id === id || t.teacher_id === id;
-    const isSameTenant = !targetStringId || (t.institution_id || 'inst-001') === targetStringId || t.institutionId === targetNumId;
-    if (isMatch && isSameTenant) {
-      foundInMemory = true;
-      const { metaPayload: _existingMeta, ...tWithoutMeta } = t || {};
-      const { metaPayload: _incomingMeta, ...dataWithoutMeta } = data || {};
-      const mergedMeta: any = { ...(t?.metaPayload || {}), ...tWithoutMeta, ...dataWithoutMeta };
-      delete mergedMeta.metaPayload;
-      updatedRecord = {
-        ...tWithoutMeta,
-        ...dataWithoutMeta,
-        metaPayload: mergedMeta,
-      };
-      return updatedRecord;
-    }
-    return t;
-  });
+  return withKeyLock(`teachers:${targetStringId}`, async () => {
+    const safePatch: Record<string, any> = { ...(data || {}) };
+    delete safePatch.institution_id;
+    delete safePatch.institutionId;
+    delete safePatch.id;
+    delete safePatch.db_id;
+    delete safePatch.teacher_id;
+    delete safePatch.teacherId;
+    delete safePatch.metaPayload;
+    safePatch.updated_at = new Date().toISOString();
 
-  if (!foundInMemory) {
-    return await createTeacher({
-      ...data,
-      id: data.id || id,
-      institution_id: targetStringId || data.institution_id || 'inst-001',
-    });
-  }
-  await persistCollectionAsync('teachers', memoryTeachers);
-
-  if (!isSqlAvailable()) return updatedRecord;
-  try {
-    await withDbRetry(async () => {
-      const numId = Number(id);
-      const updatePayload: any = {
-        metaPayload: updatedRecord.metaPayload || updatedRecord,
-      };
-      if (data.name_en) updatePayload.fullNameEn = data.name_en;
-      if (data.mobile) updatePayload.mobile = data.mobile;
-      if (data.email) updatePayload.email = data.email;
-      if (data.status) updatePayload.status = data.status;
-
-      const strMatch = or(eq(teachers.teacherId, id), sql`${teachers.metaPayload}->>'id' = ${String(id)}`);
-      if (!isNaN(numId)) {
-        const cond = targetNumId !== null ? and(eq(teachers.id, numId), eq(teachers.institutionId, targetNumId)) : eq(teachers.id, numId);
-        await db.update(teachers).set(updatePayload).where(cond);
-      } else {
-        const cond = targetNumId !== null ? and(strMatch, eq(teachers.institutionId, targetNumId)) : strMatch;
-        await db.update(teachers).set(updatePayload).where(cond);
+    const prevTeachers = [...memoryTeachers];
+    let foundInMemory = false;
+    let updatedRecord: any = null;
+    memoryTeachers = memoryTeachers.map(t => {
+      const meta = (t as any)?.metaPayload || {};
+      const isMatch =
+        String(t.id) === String(id) ||
+        String(meta.id || '') === String(id) ||
+        String(t.teacher_id || (t as any).teacherId || meta.teacher_id || '') === String(id);
+      const isSameTenant = !tenantId || (t.institution_id || 'inst-001') === targetStringId || t.institutionId === targetNumId;
+      if (isMatch && isSameTenant) {
+        foundInMemory = true;
+        const { metaPayload: _existingMeta, ...tWithoutMeta } = t || {};
+        const mergedMeta: any = {
+          ...meta,
+          ...tWithoutMeta,
+          ...safePatch,
+          id: meta.id || t.id,
+          teacher_id: meta.teacher_id || t.teacher_id || (t as any).teacherId,
+          institution_id: targetStringId,
+        };
+        delete mergedMeta.metaPayload;
+        updatedRecord = {
+          ...tWithoutMeta,
+          ...safePatch,
+          institution_id: targetStringId,
+          institutionId: targetNumId,
+          metaPayload: mergedMeta,
+        };
+        return updatedRecord;
       }
+      return t;
     });
-    return updatedRecord;
-  } catch {
-    return updatedRecord;
-  }
+
+    if (foundInMemory) {
+      await persistCollectionAsync('teachers', memoryTeachers);
+    }
+
+    if (!isSqlAvailable()) {
+      return foundInMemory ? updatedRecord : null;
+    }
+
+    try {
+      return await withDbRetry(async () => {
+        const numId = Number(id);
+        let existingSqlRow: any = null;
+        if (!isNaN(numId) && Number.isInteger(numId)) {
+          const cond = tenantId ? and(eq(teachers.id, numId), eq(teachers.institutionId, targetNumId)) : eq(teachers.id, numId);
+          const rows = await db.select().from(teachers).where(cond);
+          existingSqlRow = rows[0] || null;
+        }
+        if (!existingSqlRow) {
+          const strMatch = or(
+            eq(teachers.teacherId, String(id)),
+            sql`${teachers.metaPayload}->>'id' = ${String(id)}`
+          );
+          const cond = tenantId ? and(strMatch, eq(teachers.institutionId, targetNumId)) : strMatch;
+          const rows = await db.select().from(teachers).where(cond);
+          existingSqlRow = rows[0] || null;
+        }
+
+        if (!existingSqlRow) {
+          return foundInMemory ? updatedRecord : null;
+        }
+
+        const existingMeta =
+          existingSqlRow.metaPayload && typeof existingSqlRow.metaPayload === 'object'
+            ? existingSqlRow.metaPayload
+            : {};
+        const mergedMeta: any = {
+          ...existingMeta,
+          ...safePatch,
+          id: existingMeta.id || String(existingSqlRow.id),
+          teacher_id: existingSqlRow.teacherId || existingMeta.teacher_id,
+          institution_id: targetStringId,
+        };
+        delete mergedMeta.metaPayload;
+
+        const updatePayload: any = {
+          metaPayload: mergedMeta,
+          updatedAt: new Date(),
+        };
+        if (safePatch.name_en || safePatch.name_bn) {
+          updatePayload.fullNameEn = safePatch.name_en || safePatch.name_bn;
+        }
+        if (safePatch.mobile !== undefined) updatePayload.mobile = safePatch.mobile;
+        if (safePatch.email !== undefined) updatePayload.email = safePatch.email;
+        if (safePatch.status) updatePayload.status = safePatch.status;
+
+        const result = await db
+          .update(teachers)
+          .set(updatePayload)
+          .where(and(eq(teachers.id, existingSqlRow.id), eq(teachers.institutionId, existingSqlRow.institutionId ?? targetNumId)))
+          .returning();
+
+        const savedRow = result[0] || updatedRecord;
+        if (!foundInMemory && savedRow) {
+          const syncedEntry = {
+            ...mergedMeta,
+            db_id: existingSqlRow.id,
+            institutionId: existingSqlRow.institutionId ?? targetNumId,
+            metaPayload: mergedMeta,
+          };
+          const sameCodeIdx = memoryTeachers.findIndex(
+            (t) =>
+              ((t.institution_id || 'inst-001') === targetStringId || t.institutionId === targetNumId) &&
+              String(t.teacher_id || t.teacherId || t.metaPayload?.teacher_id || '') ===
+                String(mergedMeta.teacher_id || '')
+          );
+          if (sameCodeIdx >= 0) {
+            memoryTeachers[sameCodeIdx] = { ...memoryTeachers[sameCodeIdx], ...syncedEntry };
+          } else {
+            memoryTeachers.unshift(syncedEntry);
+          }
+          await persistCollectionAsync('teachers', memoryTeachers);
+        }
+        return savedRow;
+      });
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('teachers.update', err, async () => {
+        if (foundInMemory) {
+          memoryTeachers = prevTeachers;
+          await persistCollectionAsync('teachers', memoryTeachers);
+        }
+      });
+      return foundInMemory ? updatedRecord : null;
+    }
+  });
 }
 
 export async function updateStaff(id: string, data: any, tenantId?: string | number) {
-  const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
-  const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
+  const targetNumId = tenantId
+    ? await resolveInstitutionNumericId(tenantId)
+    : await resolveInstitutionNumericId(data?.institution_id || data?.institutionId);
+  const targetStringId = resolveInstitutionStringId(targetNumId);
 
-  let foundInMemory = false;
-  let updatedRecord: any = data;
-  memoryStaff = memoryStaff.map(s => {
-    const isMatch = s.id === id || s.staff_id === id || s.employee_id === id;
-    const isSameTenant = !targetStringId || (s.institution_id || 'inst-001') === targetStringId || s.institutionId === targetNumId;
-    if (isMatch && isSameTenant) {
-      foundInMemory = true;
-      const { metaPayload: _existingMeta, ...sWithoutMeta } = s || {};
-      const { metaPayload: _incomingMeta, ...dataWithoutMeta } = data || {};
-      const mergedMeta: any = { ...(s?.metaPayload || {}), ...sWithoutMeta, ...dataWithoutMeta };
-      delete mergedMeta.metaPayload;
-      updatedRecord = {
-        ...sWithoutMeta,
-        ...dataWithoutMeta,
-        metaPayload: mergedMeta,
-      };
-      return updatedRecord;
-    }
-    return s;
-  });
+  return withKeyLock(`staff:${targetStringId}`, async () => {
+    const safePatch: Record<string, any> = { ...(data || {}) };
+    delete safePatch.institution_id;
+    delete safePatch.institutionId;
+    delete safePatch.id;
+    delete safePatch.db_id;
+    delete safePatch.staff_id;
+    delete safePatch.staffId;
+    delete safePatch.employee_id;
+    delete safePatch.metaPayload;
+    safePatch.updated_at = new Date().toISOString();
 
-  if (!foundInMemory) {
-    return await createStaff({
-      ...data,
-      id: data.id || id,
-      institution_id: targetStringId || data.institution_id || 'inst-001',
-    });
-  }
-  await persistCollectionAsync('staff', memoryStaff);
-
-  if (!isSqlAvailable()) return updatedRecord;
-  try {
-    await withDbRetry(async () => {
-      const numId = Number(id);
-      const updatePayload: any = {
-        metaPayload: updatedRecord.metaPayload || updatedRecord,
-      };
-      if (data.name_en) updatePayload.fullNameEn = data.name_en;
-      if (data.mobile) updatePayload.mobile = data.mobile;
-      if (data.email) updatePayload.email = data.email;
-      if (data.status) updatePayload.status = data.status;
-
-      const strMatch = or(eq(staff.staffId, id), sql`${staff.metaPayload}->>'id' = ${String(id)}`);
-      if (!isNaN(numId)) {
-        const cond = targetNumId !== null ? and(eq(staff.id, numId), eq(staff.institutionId, targetNumId)) : eq(staff.id, numId);
-        await db.update(staff).set(updatePayload).where(cond);
-      } else {
-        const cond = targetNumId !== null ? and(strMatch, eq(staff.institutionId, targetNumId)) : strMatch;
-        await db.update(staff).set(updatePayload).where(cond);
+    const prevStaff = [...memoryStaff];
+    let foundInMemory = false;
+    let updatedRecord: any = null;
+    memoryStaff = memoryStaff.map(s => {
+      const meta = (s as any)?.metaPayload || {};
+      const isMatch =
+        String(s.id) === String(id) ||
+        String(meta.id || '') === String(id) ||
+        String(s.staff_id || (s as any).staffId || s.employee_id || meta.staff_id || meta.employee_id || '') === String(id);
+      const isSameTenant = !tenantId || (s.institution_id || 'inst-001') === targetStringId || s.institutionId === targetNumId;
+      if (isMatch && isSameTenant) {
+        foundInMemory = true;
+        const { metaPayload: _existingMeta, ...sWithoutMeta } = s || {};
+        const mergedMeta: any = {
+          ...meta,
+          ...sWithoutMeta,
+          ...safePatch,
+          id: meta.id || s.id,
+          staff_id: meta.staff_id || s.staff_id || (s as any).staffId || s.employee_id,
+          employee_id: meta.employee_id || s.employee_id || s.staff_id || (s as any).staffId,
+          institution_id: targetStringId,
+        };
+        delete mergedMeta.metaPayload;
+        updatedRecord = {
+          ...sWithoutMeta,
+          ...safePatch,
+          institution_id: targetStringId,
+          institutionId: targetNumId,
+          metaPayload: mergedMeta,
+        };
+        return updatedRecord;
       }
+      return s;
     });
-    return updatedRecord;
-  } catch {
-    return updatedRecord;
-  }
+
+    if (foundInMemory) {
+      await persistCollectionAsync('staff', memoryStaff);
+    }
+
+    if (!isSqlAvailable()) {
+      return foundInMemory ? updatedRecord : null;
+    }
+
+    try {
+      return await withDbRetry(async () => {
+        const numId = Number(id);
+        let existingSqlRow: any = null;
+        if (!isNaN(numId) && Number.isInteger(numId)) {
+          const cond = tenantId ? and(eq(staff.id, numId), eq(staff.institutionId, targetNumId)) : eq(staff.id, numId);
+          const rows = await db.select().from(staff).where(cond);
+          existingSqlRow = rows[0] || null;
+        }
+        if (!existingSqlRow) {
+          const strMatch = or(
+            eq(staff.staffId, String(id)),
+            sql`${staff.metaPayload}->>'id' = ${String(id)}`
+          );
+          const cond = tenantId ? and(strMatch, eq(staff.institutionId, targetNumId)) : strMatch;
+          const rows = await db.select().from(staff).where(cond);
+          existingSqlRow = rows[0] || null;
+        }
+
+        if (!existingSqlRow) {
+          return foundInMemory ? updatedRecord : null;
+        }
+
+        const existingMeta =
+          existingSqlRow.metaPayload && typeof existingSqlRow.metaPayload === 'object'
+            ? existingSqlRow.metaPayload
+            : {};
+        const mergedMeta: any = {
+          ...existingMeta,
+          ...safePatch,
+          id: existingMeta.id || String(existingSqlRow.id),
+          staff_id: existingSqlRow.staffId || existingMeta.staff_id || existingMeta.employee_id,
+          employee_id: existingSqlRow.staffId || existingMeta.employee_id || existingMeta.staff_id,
+          institution_id: targetStringId,
+        };
+        delete mergedMeta.metaPayload;
+
+        const updatePayload: any = {
+          metaPayload: mergedMeta,
+          updatedAt: new Date(),
+        };
+        if (safePatch.name_en || safePatch.name_bn) {
+          updatePayload.fullNameEn = safePatch.name_en || safePatch.name_bn;
+        }
+        if (safePatch.mobile !== undefined) updatePayload.mobile = safePatch.mobile;
+        if (safePatch.email !== undefined) updatePayload.email = safePatch.email;
+        if (safePatch.status) updatePayload.status = safePatch.status;
+
+        const result = await db
+          .update(staff)
+          .set(updatePayload)
+          .where(and(eq(staff.id, existingSqlRow.id), eq(staff.institutionId, existingSqlRow.institutionId ?? targetNumId)))
+          .returning();
+
+        const savedRow = result[0] || updatedRecord;
+        if (!foundInMemory && savedRow) {
+          memoryStaff.unshift({
+            ...mergedMeta,
+            db_id: existingSqlRow.id,
+            institutionId: existingSqlRow.institutionId ?? targetNumId,
+            metaPayload: mergedMeta,
+          });
+          await persistCollectionAsync('staff', memoryStaff);
+        }
+        return savedRow;
+      });
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('staff.update', err, async () => {
+        if (foundInMemory) {
+          memoryStaff = prevStaff;
+          await persistCollectionAsync('staff', memoryStaff);
+        }
+      });
+      return foundInMemory ? updatedRecord : null;
+    }
+  });
 }
 
 export async function deleteStaff(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevStaff = [...memoryStaff];
   memoryStaff = memoryStaff.filter(s => {
     const isMatch = s.id === id || s.staff_id === id || s.employee_id === id || String(s.id) === id;
     if (!isMatch) return true;
@@ -417,7 +623,11 @@ export async function deleteStaff(id: string, tenantId?: string | number) {
       }
     });
     return { success: true };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('staff.delete', err, async () => {
+      memoryStaff = prevStaff;
+      await persistCollectionAsync('staff', memoryStaff);
+    });
     return { success: true };
   }
 }

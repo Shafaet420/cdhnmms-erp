@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Edit2, Save, X } from 'lucide-react';
 import { Student } from '../../../types';
 import { compressImageToDataUrl, isImageFile } from '../../../utils/fileCompression';
@@ -10,6 +10,7 @@ import {
   normalizeDigitsOnly,
   isValidBirthRegNo,
 } from '../../../utils/numberValidation';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface StudentEditModalProps {
   showEditModal: boolean;
@@ -32,7 +33,7 @@ export const StudentEditModal: React.FC<StudentEditModalProps> = ({
   updateStudent,
   showToast,
 }) => {
-  const [isSaving, setIsSaving] = useState(false);
+  const { isSubmitting: isSaving, runWithLock } = useSubmitLock();
 
   if (!showEditModal || !editingStudent) return null;
 
@@ -45,8 +46,10 @@ export const StudentEditModal: React.FC<StudentEditModalProps> = ({
             শিক্ষার্থীর তথ্য সম্পাদন (Edit Student)
           </h3>
           <button
+            type="button"
+            disabled={isSaving}
             onClick={() => setShowEditModal(false)}
-            className="p-1 rounded-lg text-emerald-100 hover:bg-white/10 hover:text-white"
+            className="p-1 rounded-lg text-emerald-100 hover:bg-white/10 hover:text-white disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
@@ -99,8 +102,7 @@ export const StudentEditModal: React.FC<StudentEditModalProps> = ({
               }
             }
 
-            setIsSaving(true);
-            try {
+            await runWithLock(async () => {
               const ok = await updateStudent(editingStudent.id, {
                 ...editingStudent,
                 name_bn: trimmedNameBn,
@@ -113,9 +115,7 @@ export const StudentEditModal: React.FC<StudentEditModalProps> = ({
               if (ok !== false) {
                 setShowEditModal(false);
               }
-            } finally {
-              setIsSaving(false);
-            }
+            });
           }}
           className="p-6 space-y-4 max-h-[75vh] overflow-y-auto"
         >
@@ -442,19 +442,19 @@ export const StudentEditModal: React.FC<StudentEditModalProps> = ({
           <div className="pt-4 mt-6 border-t border-slate-200 dark:border-slate-700 flex justify-end gap-3 sticky bottom-0 bg-white dark:bg-slate-900 py-4">
             <button
               type="button"
+              disabled={isSaving}
               onClick={() => setShowEditModal(false)}
-              className="px-5 py-2.5 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              className="px-5 py-2.5 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="px-5 py-2.5 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-xl shadow-sm transition-colors flex items-center gap-2"
-            >
-              <Save className="w-4 h-4" />
-              {isSaving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isSaving}
+              label="সংরক্ষণ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Save className="w-4 h-4" />}
+              className="px-5 py-2.5 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm"
+            />
           </div>
         </form>
       </div>

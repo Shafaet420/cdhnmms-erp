@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Institution, AcademicClass, AcademicSubject } from '../../../types';
-import { Users, X, Sparkles } from 'lucide-react';
+import { Save, Users, X, Sparkles } from 'lucide-react';
 import {
   normalizeBdMobile,
   isValidBdMobile,
@@ -8,6 +8,7 @@ import {
   normalizeDigitsOnly,
 } from '../../../utils/numberValidation';
 import { ProfilePhotoUploader } from '../../common/ProfilePhotoUploader';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface AddTeacherStaffModalProps {
   modalType: 'teacher' | 'staff';
@@ -18,8 +19,8 @@ interface AddTeacherStaffModalProps {
   classes: AcademicClass[];
   subjects: AcademicSubject[];
   canEditSensitiveHr?: boolean;
-  onAddTeacher: (data: any) => void;
-  onAddStaff: (data: any) => void;
+  onAddTeacher: (data: any) => Promise<any> | any;
+  onAddStaff: (data: any) => Promise<any> | any;
   showToast: (msg: string, type?: any) => void;
   onClose: () => void;
 }
@@ -81,8 +82,11 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
     }));
   }, [institution.id, institution.address_bn, institution.address, isMadrasa, modalType]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const trimmedNameBn = formData.name_bn.trim();
     const trimmedDesignation = formData.designation.trim();
     if (!trimmedNameBn || !formData.mobile.trim()) {
@@ -93,6 +97,12 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
     const normalizedMobile = normalizeBdMobile(formData.mobile);
     if (!isValidBdMobile(normalizedMobile)) {
       showToast('অনুগ্রহ করে সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)', 'warning');
+      return;
+    }
+
+    const trimmedEmail = formData.email.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      showToast('অনুগ্রহ করে সঠিক ইমেইল ঠিকানা দিন অথবা ঘরটি খালি রাখুন।', 'warning');
       return;
     }
 
@@ -108,49 +118,71 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
       return;
     }
 
-    const emailDomain = institution.domain || `${(institution.code || 'edu').toLowerCase()}.edu.bd`;
+    const rawDomain = (institution.domain || '')
+      .replace(/^https?:\/\//i, '')
+      .split('/')[0]
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9.-]/g, '');
+    const codeSlug = (institution.code || 'edu')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '') || 'edu';
+    const emailDomain = rawDomain && rawDomain.includes('.') ? rawDomain : `${codeSlug}.edu.bd`;
+    const buildFallbackEmail = (fallbackPrefix: string) => {
+      const asciiLocal = (formData.name_en || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '')
+        .replace(/^\.+|\.+$/g, '')
+        .slice(0, 40);
+      return `${asciiLocal || fallbackPrefix}@${emailDomain}`;
+    };
 
-    if (modalType === 'teacher') {
-      onAddTeacher({
-        institution_id: activeInstitutionId || institution.id || 'inst-001',
-        name_bn: trimmedNameBn,
-        name_en: (formData.name_en || trimmedNameBn).trim(),
-        designation: trimmedDesignation || (isMadrasa ? 'সহকারী শিক্ষক / উস্তাদ' : 'সহকারী শিক্ষক'),
-        department: formData.department.trim() || (isMadrasa ? 'হিফজ ও দ্বীনিয়াত' : 'সাধারণ শিক্ষা বিভাগ'),
-        qualification: formData.qualification.trim(),
-        experience_years: Math.max(0, Number(formData.experience_years) || 0),
-        joining_date: formData.joining_date,
-        ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
-        mobile: normalizedMobile,
-        email: formData.email.trim() || `${(formData.name_en || 'teacher').toLowerCase().replace(/\s+/g, '')}@${emailDomain}`,
-        gender: formData.gender,
-        blood_group: formData.blood_group,
-        address: formData.address.trim(),
-        assigned_classes: formData.assigned_classes,
-        assigned_subjects: formData.assigned_subjects,
-        status: 'active',
-        photo_url: formData.photo_url.trim(),
-      });
-    } else {
-      onAddStaff({
-        institution_id: activeInstitutionId || institution.id || 'inst-001',
-        name_bn: trimmedNameBn,
-        name_en: (formData.name_en || trimmedNameBn).trim(),
-        designation: trimmedDesignation || 'অফিস সহকারী',
-        department: formData.department.trim() || 'সাধারণ প্রশাসন',
-        ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
-        mobile: normalizedMobile,
-        email: formData.email.trim() || `${(formData.name_en || 'staff').toLowerCase().replace(/\s+/g, '')}@${emailDomain}`,
-        gender: formData.gender,
-        blood_group: formData.blood_group,
-        address: formData.address.trim(),
-        photo_url: formData.photo_url.trim(),
-        status: 'active',
-        joining_date: formData.joining_date,
-      });
-    }
+    await runWithLock(async () => {
+      let created: any = null;
+      if (modalType === 'teacher') {
+        created = await onAddTeacher({
+          institution_id: activeInstitutionId || institution.id || 'inst-001',
+          name_bn: trimmedNameBn,
+          name_en: (formData.name_en || trimmedNameBn).trim(),
+          designation: trimmedDesignation || (isMadrasa ? 'সহকারী শিক্ষক / উস্তাদ' : 'সহকারী শিক্ষক'),
+          department: formData.department.trim() || (isMadrasa ? 'হিফজ ও দ্বীনিয়াত' : 'সাধারণ শিক্ষা বিভাগ'),
+          qualification: formData.qualification.trim(),
+          experience_years: Math.max(0, Number(formData.experience_years) || 0),
+          joining_date: formData.joining_date,
+          ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
+          mobile: normalizedMobile,
+          email: trimmedEmail || buildFallbackEmail('teacher'),
+          gender: formData.gender,
+          blood_group: formData.blood_group,
+          address: formData.address.trim(),
+          assigned_classes: formData.assigned_classes,
+          assigned_subjects: formData.assigned_subjects,
+          status: 'active',
+          photo_url: formData.photo_url.trim(),
+        });
+      } else {
+        created = await onAddStaff({
+          institution_id: activeInstitutionId || institution.id || 'inst-001',
+          name_bn: trimmedNameBn,
+          name_en: (formData.name_en || trimmedNameBn).trim(),
+          designation: trimmedDesignation || 'অফিস সহকারী',
+          department: formData.department.trim() || 'সাধারণ প্রশাসন',
+          ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
+          mobile: normalizedMobile,
+          email: trimmedEmail || buildFallbackEmail('staff'),
+          gender: formData.gender,
+          blood_group: formData.blood_group,
+          address: formData.address.trim(),
+          photo_url: formData.photo_url.trim(),
+          status: 'active',
+          joining_date: formData.joining_date,
+        });
+      }
 
-    onClose();
+      if (created !== null && created !== false) {
+        onClose();
+      }
+    });
   };
 
   return (
@@ -163,14 +195,15 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
           </h3>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="p-1 rounded-lg text-emerald-100 hover:bg-white/10"
+            className="p-1 rounded-lg text-emerald-100 hover:bg-white/10 disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-xs max-h-[78vh] overflow-y-auto">
+        <form noValidate onSubmit={handleSubmit} className="p-5 space-y-3.5 text-xs max-h-[78vh] overflow-y-auto">
           {/* Type Switcher */}
           <div className="flex p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-2">
             <button
@@ -361,17 +394,19 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
           <div className="flex justify-end gap-2 pt-2 border-t">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800"
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
+            <ActionSubmitButton
+              isSubmitting={isSubmitting}
+              label="সংরক্ষণ করুন"
+              loadingLabel="সংরক্ষণ হচ্ছে..."
+              icon={<Save className="w-3.5 h-3.5" />}
               className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
-            >
-              সংরক্ষণ করুন
-            </button>
+            />
           </div>
         </form>
       </div>

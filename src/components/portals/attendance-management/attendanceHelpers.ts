@@ -20,16 +20,7 @@ export interface LivePunchFeedback {
   avatar?: string;
 }
 
-export const DEFAULT_BIOMETRIC_DEVICES: BiometricDevice[] = [
-  {
-    id: 'dev-1',
-    name: 'Main Gate ZKTeco',
-    ip: '192.168.1.201',
-    port: '4370',
-    status: 'connected',
-    lastSync: 'প্রস্তুত',
-  },
-];
+export const DEFAULT_BIOMETRIC_DEVICES: BiometricDevice[] = [];
 
 export function getTodayBangladeshISOClient(now: Date = new Date()): string {
   try {

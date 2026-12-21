@@ -1,10 +1,10 @@
 import React from 'react';
 import { CheckCircle2, Globe, Lock, X } from 'lucide-react';
 import { Student, StudentPerformance } from '../../../types';
-import { getCategoryLabel, SamplePerformancePreset } from './studentPerformanceHelpers';
 import { PerformanceStudentSelectorStep } from './upload-modal/PerformanceStudentSelectorStep';
 import { PerformanceMediaUploadStep } from './upload-modal/PerformanceMediaUploadStep';
 import { PerformanceDetailsStep } from './upload-modal/PerformanceDetailsStep';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface PerformanceUploadModalProps {
   isOpen: boolean;
@@ -13,7 +13,6 @@ interface PerformanceUploadModalProps {
   isMadrasa: boolean;
   classes: any[];
   studentsForModal: Student[];
-  samplePresets: SamplePerformancePreset[];
   formClassId: string;
   setFormClassId: (val: string) => void;
   formStudentIds: string[];
@@ -48,7 +47,7 @@ interface PerformanceUploadModalProps {
   isUploadingVideo?: boolean;
   uploadedVideoInfo?: string;
   onVideoUrlInput: (url: string) => void;
-  onSavePerformance: (e: React.FormEvent) => void;
+  onSavePerformance: (e: React.FormEvent) => void | Promise<void>;
 }
 
 export const PerformanceUploadModal: React.FC<PerformanceUploadModalProps> = ({
@@ -58,7 +57,6 @@ export const PerformanceUploadModal: React.FC<PerformanceUploadModalProps> = ({
   isMadrasa,
   classes,
   studentsForModal,
-  samplePresets,
   formClassId,
   setFormClassId,
   formStudentIds,
@@ -95,7 +93,17 @@ export const PerformanceUploadModal: React.FC<PerformanceUploadModalProps> = ({
   onVideoUrlInput,
   onSavePerformance,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
   if (!isOpen) return null;
+
+  const isBusy = isSubmitting || isUploadingVideo;
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isUploadingVideo) return;
+    await runWithLock(() => onSavePerformance(e));
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
@@ -115,48 +123,15 @@ export const PerformanceUploadModal: React.FC<PerformanceUploadModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={isBusy}
             onClick={onClose}
-            className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-white rounded-full bg-slate-100 dark:bg-slate-800 transition-colors"
+            className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-white rounded-full bg-slate-100 dark:bg-slate-800 transition-colors disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Quick Sample Presets */}
-        {!editingItem && (
-          <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-2">
-            <span className="text-[11px] font-bold text-amber-900 dark:text-amber-300 block">
-              ⚡ দ্রুত নমুনা দিয়ে ফরম পূরণ করুন (ক্লিক করুন):
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {samplePresets.map((preset, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setFormTitle(preset.title);
-                    setFormCategory(preset.category);
-                    setFormMediaType(preset.media_type);
-                    setFormBadge(preset.badge);
-                    setFormScore(preset.score);
-                    setFormRemarks(preset.remarks);
-                    if (preset.media_type === 'video') {
-                      onVideoUrlInput(preset.url);
-                    } else {
-                      setFormMediaUrl(preset.url);
-                      setFormThumbnailUrl(preset.url);
-                    }
-                  }}
-                  className="px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold hover:border-amber-500 transition-colors cursor-pointer shadow-2xs"
-                >
-                  {getCategoryLabel(preset.category)}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <form onSubmit={onSavePerformance} className="space-y-6 text-xs">
+        <form onSubmit={handleFormSubmit} className="space-y-6 text-xs">
           <PerformanceStudentSelectorStep
             classes={classes}
             studentsForModal={studentsForModal}
@@ -238,18 +213,19 @@ export const PerformanceUploadModal: React.FC<PerformanceUploadModalProps> = ({
           <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-200 dark:border-slate-800">
             <button
               type="button"
+              disabled={isBusy}
               onClick={onClose}
-              className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
             >
               বাতিল
             </button>
-            <button
-              type="submit"
-              className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-black rounded-xl shadow-md transition-all flex items-center gap-2 cursor-pointer"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{editingItem ? 'হালনাগাদ সংরক্ষণ করুন' : 'পারফরম্যান্স পাবলিশ করুন'}</span>
-            </button>
+            <ActionSubmitButton
+              isSubmitting={isBusy}
+              label={editingItem ? 'হালনাগাদ সংরক্ষণ করুন' : 'পারফরম্যান্স পাবলিশ করুন'}
+              loadingLabel={isUploadingVideo ? 'ভিডিও আপলোড হচ্ছে...' : 'সংরক্ষণ হচ্ছে...'}
+              icon={<CheckCircle2 className="w-4 h-4" />}
+              className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-black rounded-xl shadow-md cursor-pointer"
+            />
           </div>
         </form>
       </div>

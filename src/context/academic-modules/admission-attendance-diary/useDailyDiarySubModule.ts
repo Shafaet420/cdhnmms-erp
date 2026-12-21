@@ -93,19 +93,19 @@ export function useDailyDiarySubModule({
         if (json?.success && Array.isArray(json?.data?.dailyDiaries)) {
           mergeServerDiaries(json.data.dailyDiaries, targetInst);
         }
+        addAuditLog(
+          'CREATE',
+          'DAILY_DIARY',
+          newEntry.id,
+          `${entry.subject_name} এর জন্য দৈনিক পাঠ ও বাড়ির কাজ যুক্ত করা হয়েছে।`
+        );
+        showToast('দৈনিক পাঠ (ডাইরী) সফলভাবে প্রকাশ করা হয়েছে।', 'success');
       })
       .catch((err) => {
         console.warn('Atomic daily diary create fallback:', err);
         setDailyDiaries((prev) => prev.filter((d) => d.id !== newEntry.id));
         showToast('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন। ডাইরী সংরক্ষণ করা যায়নি।', 'error');
       });
-    addAuditLog(
-      'CREATE',
-      'DAILY_DIARY',
-      newEntry.id,
-      `${entry.subject_name} এর জন্য দৈনিক পাঠ ও বাড়ির কাজ যুক্ত করা হয়েছে।`
-    );
-    showToast('দৈনিক পাঠ (ডাইরী) সফলভাবে প্রকাশ করা হয়েছে।', 'success');
     return newEntry;
   };
 
@@ -139,13 +139,13 @@ export function useDailyDiarySubModule({
         if (json?.success && Array.isArray(json?.data?.dailyDiaries)) {
           mergeServerDiaries(json.data.dailyDiaries, targetInst);
         }
+        showToast('ডাইরী তথ্য সফলভাবে আপডেট করা হয়েছে।', 'success');
       })
       .catch((err) => {
         console.warn('Atomic daily diary update fallback:', err);
         setDailyDiaries((prev) => prev.map((d) => (d.id === id ? previousEntry : d)));
         showToast('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন। ডাইরী আপডেট বাতিল করা হয়েছে।', 'error');
       });
-    showToast('ডাইরী তথ্য সফলভাবে আপডেট করা হয়েছে।', 'success');
   };
 
   const deleteDailyDiary = (id: string) => {
@@ -178,6 +178,7 @@ export function useDailyDiarySubModule({
         if (json?.success && Array.isArray(json?.data?.dailyDiaries)) {
           mergeServerDiaries(json.data.dailyDiaries, targetInst);
         }
+        showToast('ডাইরী এন্ট্রি মুছে ফেলা হয়েছে।', 'info');
       })
       .catch((err) => {
         console.warn('Atomic daily diary delete fallback:', err);
@@ -186,7 +187,6 @@ export function useDailyDiarySubModule({
         );
         showToast('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন। ডাইরী মুছে ফেলা যায়নি।', 'error');
       });
-    showToast('ডাইরী এন্ট্রি মুছে ফেলা হয়েছে।', 'info');
   };
 
   const resolveActiveStudentKey = (explicitStudentId?: string): string | undefined => {

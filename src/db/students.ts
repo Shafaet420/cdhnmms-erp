@@ -1,5 +1,5 @@
 import { eq, and, or, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from './index.ts';
 import { students } from './schema.ts';
 import { initialStudents } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
@@ -95,6 +95,7 @@ async function createStudentUnlocked(data: any, instNumericId: number, instStrin
   delete (newStudent.metaPayload as any)._preserve_student_id;
   delete (newStudent.metaPayload as any).metaPayload;
 
+  const prevStudents = [...memoryStudents];
   if (existingSameIdIdx >= 0) {
     memoryStudents[existingSameIdIdx] = { ...memoryStudents[existingSameIdIdx], ...newStudent };
   } else {
@@ -170,7 +171,11 @@ async function createStudentUnlocked(data: any, instNumericId: number, instStrin
       ...newStudent,
       db_id: result[0]?.id,
     };
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('students.create', err, async () => {
+      memoryStudents = prevStudents;
+      await persistCollectionAsync('students', memoryStudents);
+    });
     return newStudent;
   }
 }
@@ -235,6 +240,7 @@ export async function deleteStudent(id: string, tenantId?: string | number) {
   const lockKey = `students:${targetStringId || 'global'}`;
 
   return withKeyLock(lockKey, async () => {
+    const prevStudents = [...memoryStudents];
     memoryStudents = memoryStudents.filter(s => {
       const isMatch = s.id === id || s.student_id === id || (s as any).studentId === id;
       if (!isMatch) return true;
@@ -261,7 +267,11 @@ export async function deleteStudent(id: string, tenantId?: string | number) {
         const result = await db.delete(students).where(cond).returning();
         return result[0];
       });
-    } catch {
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('students.delete', err, async () => {
+        memoryStudents = prevStudents;
+        await persistCollectionAsync('students', memoryStudents);
+      });
       return { success: true };
     }
   });
@@ -282,6 +292,7 @@ export async function updateStudent(id: string, data: any, tenantId?: string | n
     delete safePatch.studentId;
     safePatch.updated_at = new Date().toISOString();
 
+    const prevStudents = [...memoryStudents];
     let foundInMemory = false;
     let updatedRecord: any = null;
     memoryStudents = memoryStudents.map(s => {
@@ -377,7 +388,13 @@ export async function updateStudent(id: string, data: any, tenantId?: string | n
           .returning();
         return result[0] || updatedRecord;
       });
-    } catch {
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('students.update', err, async () => {
+        if (foundInMemory) {
+          memoryStudents = prevStudents;
+          await persistCollectionAsync('students', memoryStudents);
+        }
+      });
       return foundInMemory ? updatedRecord : null;
     }
   });

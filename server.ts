@@ -291,12 +291,34 @@ async function startServer() {
 
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath, { index: false }));
+    const NO_CACHE_STATIC_FILES = new Set([
+      'index.html',
+      'sw.js',
+      'registerSW.js',
+      'push-sw.js',
+      'manifest.webmanifest',
+    ]);
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const baseName = path.basename(filePath);
+          if (NO_CACHE_STATIC_FILES.has(baseName)) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        },
+      })
+    );
     app.get('*', async (req, res) => {
       if (!isHtmlNavigationPath(req)) {
         return res.status(404).end();
       }
       if (fs.existsSync(distIndexHtml)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         try {
           const rawHtml = await fs.promises.readFile(distIndexHtml, 'utf-8');
           const personalized = await resolveHtmlForTenantHost(req, rawHtml);

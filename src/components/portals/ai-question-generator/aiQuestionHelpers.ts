@@ -1,6 +1,3 @@
-import { Institution } from '../../../types';
-import { getInitialQuestionBank } from './aiQuestionSeedBank';
-
 export interface QuestionItem {
   id: string;
   institution_id?: string;
@@ -34,42 +31,6 @@ export interface GeneratedPaper {
   short_questions: QuestionItem[];
   answer_rubric?: string;
   created_at: string;
-}
-
-export { getInitialQuestionBank };
-
-export function buildDefaultPaper(params: {
-  bank: QuestionItem[];
-  institution: Institution;
-  sessionLabel: string;
-  isMadrasa: boolean;
-  firstClassName?: string;
-  firstSubjectName?: string;
-  firstSubjectCode?: string;
-}): GeneratedPaper {
-  const { bank, institution, sessionLabel, isMadrasa, firstClassName, firstSubjectName, firstSubjectCode } = params;
-  return {
-    id: `paper-demo-${institution.id || '01'}`,
-    institution_id: institution.id || 'inst-001',
-    title: `১ম সাময়িক পরীক্ষা প্রশ্নপত্র ${sessionLabel}`,
-    class_name: firstClassName || '১ম শ্রেণি',
-    subject_name: firstSubjectName || (isMadrasa ? 'কুরআনুল কারীম ও তাজবীদ' : 'বাংলা সাহিত্য ও ব্যাকরণ'),
-    subject_code: firstSubjectCode || '১০১',
-    exam_name: `১ম সাময়িক পরীক্ষা ${sessionLabel}`,
-    duration: '২ ঘণ্টা ৩০ মিনিট',
-    full_marks: 100,
-    general_instructions: [
-      'প্রশ্নপত্রের ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।',
-      'ক বিভাগ (সৃজনশীল) থেকে যেকোনো ৪টি এবং খ বিভাগ (সংক্ষিপ্ত) থেকে যেকোনো ৪টি প্রশ্নের উত্তর দাও।',
-      'গ বিভাগ (বহুনির্বাচনী)-এর সকল প্রশ্নের উত্তর দেওয়া আবশ্যক।',
-      'স্পষ্ট ও পরিচ্ছন্ন হস্তাক্ষরে উত্তরপত্র প্রস্তুত করতে হবে।',
-    ],
-    cq_questions: [bank[0], bank[1], bank[5]].filter(Boolean),
-    mcq_questions: [bank[2], bank[3], bank[4]].filter(Boolean),
-    short_questions: [bank[6], bank[7], bank[8]].filter(Boolean),
-    answer_rubric: `১ম সাময়িক পরীক্ষা ${sessionLabel} - পূর্ণাঙ্গ উত্তরমালা ও মার্কিং গাইডলাইন প্রস্তুত রয়েছে।`,
-    created_at: `${sessionLabel}-০৩-১০`,
-  };
 }
 
 export function buildGeneratedPaper(params: {
@@ -176,7 +137,7 @@ export function buildGeneratedPaper(params: {
     cq_questions: finalCqs,
     mcq_questions: finalMcqs,
     short_questions: finalShorts,
-    answer_rubric: `এআই নির্মিত মডেল উত্তর ও মূল্যায়ন মানদণ্ড: ${selectedSubjectName || ''} (${examName})`,
+    answer_rubric: `প্রতিষ্ঠানের প্রশ্নব্যাংক থেকে সংকলিত উত্তরমালা: ${selectedSubjectName || ''} (${examName})`,
     created_at: new Date().toISOString().split('T')[0],
   };
 }

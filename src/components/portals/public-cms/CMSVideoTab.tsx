@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { CMSVideoItem, Institution } from '../../../types';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface CMSVideoTabProps {
   institution: Institution;
@@ -36,6 +37,7 @@ export const CMSVideoTab: React.FC<CMSVideoTabProps> = ({
   deleteVideoItem,
   showToast,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
   const [videoForm, setVideoForm] = useState({
     title: '',
     category: (isMadrasa ? 'Quran Recitation' : 'Documentary') as CMSVideoItem['category'],
@@ -73,7 +75,7 @@ export const CMSVideoTab: React.FC<CMSVideoTabProps> = ({
     }
   };
 
-  const handleSaveVideo = (e: React.FormEvent) => {
+  const handleSaveVideo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!videoForm.title.trim()) {
       showToast('অনুগ্রহ করে ভিডিওর শিরোনাম লিখুন', 'warning');
@@ -88,43 +90,45 @@ export const CMSVideoTab: React.FC<CMSVideoTabProps> = ({
       return;
     }
 
-    const ytId = extractYouTubeId(videoForm.video_url) || undefined;
-    const finalThumb = videoForm.thumbnail_url || (ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : '');
+    await runWithLock(async () => {
+      const ytId = extractYouTubeId(videoForm.video_url) || undefined;
+      const finalThumb = videoForm.thumbnail_url || (ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : '');
 
-    if (editingVideoId) {
-      updateVideoItem(editingVideoId, {
-        title: videoForm.title.trim(),
-        category: videoForm.category,
-        video_url: videoForm.video_url.trim(),
-        youtube_id: ytId,
-        thumbnail_url: finalThumb,
-        date: videoForm.date,
-        duration: videoForm.duration.trim(),
-        description: videoForm.description.trim(),
-      });
-      setEditingVideoId(null);
-    } else {
-      addVideoItem({
-        institution_id: institution.id,
-        title: videoForm.title.trim(),
-        category: videoForm.category,
-        video_url: videoForm.video_url.trim(),
-        youtube_id: ytId,
-        thumbnail_url: finalThumb,
-        date: videoForm.date,
-        duration: videoForm.duration.trim(),
-        description: videoForm.description.trim(),
-      });
-    }
+      if (editingVideoId) {
+        await updateVideoItem(editingVideoId, {
+          title: videoForm.title.trim(),
+          category: videoForm.category,
+          video_url: videoForm.video_url.trim(),
+          youtube_id: ytId,
+          thumbnail_url: finalThumb,
+          date: videoForm.date,
+          duration: videoForm.duration.trim(),
+          description: videoForm.description.trim(),
+        });
+        setEditingVideoId(null);
+      } else {
+        await addVideoItem({
+          institution_id: institution.id,
+          title: videoForm.title.trim(),
+          category: videoForm.category,
+          video_url: videoForm.video_url.trim(),
+          youtube_id: ytId,
+          thumbnail_url: finalThumb,
+          date: videoForm.date,
+          duration: videoForm.duration.trim(),
+          description: videoForm.description.trim(),
+        });
+      }
 
-    setVideoForm({
-      title: '',
-      category: isMadrasa ? 'Quran Recitation' : 'Documentary',
-      video_url: '',
-      thumbnail_url: '',
-      date: new Date().toISOString().split('T')[0],
-      duration: '',
-      description: '',
+      setVideoForm({
+        title: '',
+        category: isMadrasa ? 'Quran Recitation' : 'Documentary',
+        video_url: '',
+        thumbnail_url: '',
+        date: new Date().toISOString().split('T')[0],
+        duration: '',
+        description: '',
+      });
     });
   };
 
@@ -172,7 +176,7 @@ export const CMSVideoTab: React.FC<CMSVideoTabProps> = ({
           )}
         </div>
 
-        <form onSubmit={handleSaveVideo} className="space-y-4 text-xs">
+        <form noValidate onSubmit={handleSaveVideo} className="space-y-4 text-xs">
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
               ভিডিওর শিরোনাম (বাংলা) <span className="text-rose-500">*</span>
@@ -260,13 +264,13 @@ export const CMSVideoTab: React.FC<CMSVideoTabProps> = ({
             />
           </div>
 
-          <button
-            type="submit"
-            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md transition-all flex items-center justify-center gap-2 text-sm"
-          >
-            <Save className="w-4 h-4" />
-            <span>{editingVideoId ? 'ভিডিও তথ্য সংরক্ষণ করুন' : 'ভিডিও গ্যালারিতে যোগ করুন'}</span>
-          </button>
+          <ActionSubmitButton
+            isSubmitting={isSubmitting}
+            label={editingVideoId ? 'ভিডিও তথ্য সংরক্ষণ করুন' : 'ভিডিও গ্যালারিতে যোগ করুন'}
+            loadingLabel="সংরক্ষণ হচ্ছে..."
+            icon={<Save className="w-4 h-4" />}
+            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md text-sm"
+          />
         </form>
       </div>
 
@@ -283,12 +287,16 @@ export const CMSVideoTab: React.FC<CMSVideoTabProps> = ({
               key={vid.id}
               className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900 shadow-xs flex flex-col justify-between"
             >
-              <div className="relative h-36 bg-slate-900">
-                <img
-                  src={vid.thumbnail_url || 'https://images.unsplash.com/photo-1585036156171-384164a8c675?w=800&auto=format&fit=crop&q=80'}
-                  alt={vid.title}
-                  className="w-full h-full object-cover opacity-85"
-                />
+              <div className="relative h-36 bg-slate-900 flex items-center justify-center">
+                {vid.thumbnail_url ? (
+                  <img
+                    src={vid.thumbnail_url}
+                    alt={vid.title}
+                    className="w-full h-full object-cover opacity-85"
+                  />
+                ) : (
+                  <Video className="w-10 h-10 text-slate-600" />
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent flex flex-col justify-between p-3 text-white">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white flex items-center gap-1">

@@ -1,5 +1,5 @@
 import { and, eq, desc, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry } from '../index.ts';
+import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from '../index.ts';
 import { websiteEvents } from '../schema.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from '../tenant.ts';
 import { cmsMemory, normalizeEventRow, savePersistedCMSEventsAsync } from './cmsStoreAndNormalizers.ts';
@@ -51,6 +51,7 @@ export async function createEvent(data: any) {
     location: data.location,
   });
 
+  const prevEvents = [...cmsMemory.events];
   const existingIdx = cmsMemory.events.findIndex(
     e => String(e.id) === String(newE.id) && (e.institution_id || 'inst-001') === instStringId
   );
@@ -102,7 +103,11 @@ export async function createEvent(data: any) {
         .returning();
     });
     return normalizeEventRow(result[0]);
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.events.create', err, async () => {
+      cmsMemory.events = prevEvents;
+      await savePersistedCMSEventsAsync();
+    });
     return newE;
   }
 }
@@ -111,11 +116,12 @@ export async function updateEventDb(id: string, data: any, tenantId?: string | n
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
-  const { institution_id: _ignoredInstStr, institutionId: _ignoredInstNum, ...safeData } = data || {};
-  let updatedRecord = safeData;
+  const { institution_id: _ignoredInstStr, institutionId: _ignoredInstNum, metaPayload: _ignoredMeta, ...safeData } = data || {};
+  const prevEvents = [...cmsMemory.events];
+  let updatedRecord: any = null;
   let foundInMemory = false;
   cmsMemory.events = cmsMemory.events.map(e => {
-    const isMatch = String(e.id) === String(id);
+    const isMatch = String(e.id) === String(id) || String((e as any).metaPayload?.id || '') === String(id);
     const isSameTenant = !targetStringId || (e.institution_id || 'inst-001') === targetStringId || e.institutionId === targetNumId;
     if (isMatch && isSameTenant) {
       foundInMemory = true;
@@ -131,38 +137,60 @@ export async function updateEventDb(id: string, data: any, tenantId?: string | n
     return e;
   });
 
-  if (!foundInMemory) {
-    return await createEvent({
-      ...safeData,
-      id: safeData.id || id,
-      institution_id: targetStringId || 'inst-001',
-    });
+  if (foundInMemory) {
+    await savePersistedCMSEventsAsync();
   }
-  await savePersistedCMSEventsAsync();
 
-  if (!isSqlAvailable()) return updatedRecord;
+  if (!isSqlAvailable()) return foundInMemory ? updatedRecord : null;
   try {
-    await withDbRetry(async () => {
+    return await withDbRetry(async () => {
       const numId = Number(id);
-      const setPayload = {
-        title: updatedRecord.title,
-        description: updatedRecord.content || updatedRecord.description,
-        location: updatedRecord.location,
-        metaPayload: updatedRecord,
-      };
-      if (!isNaN(numId)) {
+      let existingSqlRow: any = null;
+      if (!isNaN(numId) && Number.isInteger(numId)) {
         const cond = targetNumId !== null ? and(eq(websiteEvents.id, numId), eq(websiteEvents.institutionId, targetNumId)) : eq(websiteEvents.id, numId);
-        await db.update(websiteEvents).set(setPayload).where(cond);
-      } else {
-        const cond = targetNumId !== null
-          ? and(sql`${websiteEvents.metaPayload}->>'id' = ${String(id)}`, eq(websiteEvents.institutionId, targetNumId))
-          : sql`${websiteEvents.metaPayload}->>'id' = ${String(id)}`;
-        await db.update(websiteEvents).set(setPayload).where(cond);
+        const rows = await db.select().from(websiteEvents).where(cond);
+        existingSqlRow = rows[0] || null;
+      }
+      if (!existingSqlRow) {
+        const idMatch = sql`${websiteEvents.metaPayload}->>'id' = ${String(id)}`;
+        const cond = targetNumId !== null ? and(idMatch, eq(websiteEvents.institutionId, targetNumId)) : idMatch;
+        const rows = await db.select().from(websiteEvents).where(cond);
+        existingSqlRow = rows[0] || null;
+      }
+      if (!existingSqlRow) {
+        return foundInMemory ? updatedRecord : null;
+      }
+
+      const existingNormalized = normalizeEventRow(existingSqlRow);
+      const mergedRecord = normalizeEventRow({
+        ...existingNormalized,
+        ...safeData,
+        id: existingNormalized.id || String(existingSqlRow.id),
+        institution_id: targetStringId || existingNormalized.institution_id || 'inst-001',
+        institutionId: targetNumId ?? existingSqlRow.institutionId ?? 1,
+      });
+      const setPayload = {
+        title: mergedRecord.title,
+        description: mergedRecord.content || mergedRecord.description,
+        location: mergedRecord.location,
+        metaPayload: mergedRecord,
+        updatedAt: new Date(),
+      };
+      await db.update(websiteEvents).set(setPayload).where(eq(websiteEvents.id, existingSqlRow.id));
+      if (!foundInMemory) {
+        cmsMemory.events.unshift(mergedRecord);
+        await savePersistedCMSEventsAsync();
+      }
+      return mergedRecord;
+    });
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.events.update', err, async () => {
+      if (foundInMemory) {
+        cmsMemory.events = prevEvents;
+        await savePersistedCMSEventsAsync();
       }
     });
-    return updatedRecord;
-  } catch {
-    return updatedRecord;
+    return foundInMemory ? updatedRecord : null;
   }
 }
 
@@ -170,6 +198,7 @@ export async function deleteEvent(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
+  const prevEvents = [...cmsMemory.events];
   cmsMemory.events = cmsMemory.events.filter(e => {
     const isMatch = e.id === id || String(e.id) === String(id);
     if (!isMatch) return true;
@@ -198,7 +227,11 @@ export async function deleteEvent(id: string, tenantId?: string | number) {
         return result[0] || { success: true };
       }
     });
-  } catch {
+  } catch (err) {
+    await handleSqlWriteErrorWithRollback('cms.events.delete', err, async () => {
+      cmsMemory.events = prevEvents;
+      await savePersistedCMSEventsAsync();
+    });
     return { success: true };
   }
 }

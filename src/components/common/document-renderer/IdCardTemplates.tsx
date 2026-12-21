@@ -4,14 +4,26 @@ import { IdCardTemplateId } from '../../../types';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
 import { toBengaliDigits } from '../../../services/documentEngine';
 import { ModestGenderAvatarSvg } from '../EmployeeAvatar';
-import { DocumentTemplateSharedProps, ISLAMIC_PATTERN_BG } from './documentRendererHelpers';
+import { DocumentTemplateSharedProps } from './documentRendererHelpers';
 import {
   extractIdCardData,
+  getIdCardTemplateMeta,
   IdCardNormalizedData,
   IdCardPalette,
+  IslamicPatternKind,
   resolveIdCardPalette,
-  resolveIdCardTemplateId,
+  resolveRoleIdCardTemplateId,
 } from './idCardTemplateCatalog';
+import {
+  GeometricCornerFlourishes,
+  GirihStarOverlay,
+  MashrabiyaLatticeOverlay,
+  MihrabArchWave,
+  OrnamentalDivider,
+  OttomanStarOverlay,
+  RubElHizbWatermark,
+  SecurityFriezeBand,
+} from './islamicGeometricPatterns';
 
 export interface IdCardTemplatesProps extends DocumentTemplateSharedProps {
   templateOverride?: IdCardTemplateId;
@@ -20,6 +32,16 @@ export interface IdCardTemplatesProps extends DocumentTemplateSharedProps {
   secondaryColorOverride?: string;
   accentColorOverride?: string;
 }
+
+const PatternLayer: React.FC<{
+  kind: IslamicPatternKind;
+  stroke: string;
+  opacity?: number;
+}> = ({ kind, stroke, opacity = 0.16 }) => {
+  if (kind === 'ottoman') return <OttomanStarOverlay stroke={stroke} opacity={opacity} />;
+  if (kind === 'mashrabiya') return <MashrabiyaLatticeOverlay stroke={stroke} opacity={opacity} />;
+  return <GirihStarOverlay stroke={stroke} opacity={opacity} />;
+};
 
 const PhotoFrame: React.FC<{
   validPhotoUrl: string;
@@ -51,26 +73,32 @@ const PhotoFrame: React.FC<{
   </div>
 );
 
-const QrBlock: React.FC<{ qrDataUrl: string; accentColor: string; compact?: boolean }> = ({
-  qrDataUrl,
-  accentColor,
-  compact = false,
-}) => (
+const QrBlock: React.FC<{
+  qrDataUrl: string;
+  accentColor: string;
+  goldColor: string;
+  compact?: boolean;
+}> = ({ qrDataUrl, accentColor, goldColor, compact = false }) => (
   <div
-    className="inline-flex flex-col items-center rounded-lg p-1 bg-white border"
-    style={{ borderColor: `${accentColor}40` }}
+    className="inline-flex flex-col items-center rounded-lg p-1.5 bg-white border relative shadow-2xs"
+    style={{ borderColor: `${goldColor}90` }}
   >
+    {/* Subtle corner hairline ticks */}
+    <span className="absolute -top-0.5 -left-0.5 w-2 h-2 border-t-2 border-l-2 rounded-tl-xs" style={{ borderColor: accentColor }} />
+    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 border-t-2 border-r-2 rounded-tr-xs" style={{ borderColor: accentColor }} />
+    <span className="absolute -bottom-0.5 -left-0.5 w-2 h-2 border-b-2 border-l-2 rounded-bl-xs" style={{ borderColor: accentColor }} />
+    <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 border-b-2 border-r-2 rounded-br-xs" style={{ borderColor: accentColor }} />
     {qrDataUrl ? (
       <img
         src={qrDataUrl}
         alt="QR Verify"
-        className={compact ? 'w-12 h-12 object-contain' : 'w-14 h-14 object-contain'}
+        className={compact ? 'w-11 h-11 object-contain' : 'w-14 h-14 object-contain'}
       />
     ) : (
-      <QrCode className={compact ? 'w-11 h-11 text-slate-700' : 'w-12 h-12 text-slate-700'} />
+      <QrCode className={compact ? 'w-10 h-10 text-slate-700' : 'w-12 h-12 text-slate-700'} />
     )}
     <span
-      className="text-[6px] font-mono font-bold tracking-wider uppercase mt-0.5 leading-none"
+      className="text-[5.5px] font-mono font-bold tracking-widest uppercase mt-0.5 leading-none"
       style={{ color: accentColor }}
     >
       SCAN VERIFY
@@ -80,130 +108,70 @@ const QrBlock: React.FC<{ qrDataUrl: string; accentColor: string; compact?: bool
 
 const VerticalBackCard: React.FC<{
   palette: IdCardPalette;
+  patternKind: IslamicPatternKind;
   meta: IdCardNormalizedData;
   institution: DocumentTemplateSharedProps['institution'];
   qrDataUrl: string;
-  patterned?: boolean;
-}> = ({ palette, meta, institution, qrDataUrl, patterned = true }) => (
-  <div className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border border-slate-200 bg-white print:shadow-none mx-auto flex flex-col justify-between text-slate-800">
+}> = ({ palette, patternKind, meta, institution, qrDataUrl }) => (
+  <div
+    className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border print:shadow-none mx-auto flex flex-col justify-between text-slate-800 select-none"
+    style={{ backgroundColor: palette.paperBg, borderColor: `${palette.goldFoil}70` }}
+  >
+    {/* Inner museum hairline frame */}
     <div
-      className="text-white text-center py-2.5 px-3 relative"
-      style={{
-        background: `linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})`,
-        backgroundImage: patterned
-          ? `${ISLAMIC_PATTERN_BG}, linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})`
-          : undefined,
-      }}
+      className="absolute inset-1.5 rounded-xl border pointer-events-none z-20"
+      style={{ borderColor: `${palette.goldFoil}45` }}
+    />
+
+    {/* Patterned Islamic Header */}
+    <div
+      className="text-white text-center pt-3 pb-3 px-4 relative overflow-hidden shrink-0"
+      style={{ background: `linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})` }}
     >
-      <h4 className="text-[11px] font-bold tracking-wider">জরুরি নির্দেশনাবলী</h4>
+      <PatternLayer kind={patternKind} stroke={palette.goldFoil} opacity={0.2} />
+      <div className="relative z-10">
+        <p className="text-[7.5px] uppercase tracking-[0.2em] font-semibold" style={{ color: palette.goldFoil }}>
+          OFFICIAL VERIFICATION
+        </p>
+        <h4 className="text-[11.5px] font-bold tracking-wide mt-0.5">জরুরি নির্দেশনাবলী</h4>
+      </div>
       <div
-        className="h-1 w-12 mx-auto mt-1 rounded-full"
-        style={{ backgroundColor: palette.accent }}
+        className="absolute bottom-0 inset-x-0 h-[2px]"
+        style={{ background: `linear-gradient(90deg, transparent, ${palette.goldFoil}, transparent)` }}
       />
     </div>
 
-    <div className="p-4 flex-1 flex flex-col">
-      <ul className="text-[9.5px] text-slate-700 space-y-1.5 list-none">
+    {/* Body with centered Rub el Hizb watermark */}
+    <div className="p-4 flex-1 flex flex-col relative">
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <RubElHizbWatermark color={palette.primary} opacity={0.055} size={156} />
+      </div>
+
+      <ul className="text-[9.2px] text-slate-700 space-y-1.5 list-none relative z-10">
         {meta.instructions.map((line, i) => (
           <li key={i} className="flex gap-1.5 leading-snug">
-            <span className="font-bold shrink-0" style={{ color: palette.primary }}>
-              {['১.', '২.', '৩.', '৪.'][i] || '•'}
+            <span className="font-bold shrink-0 tabular-nums" style={{ color: palette.primary }}>
+              {['১.', '২.', '৩.', '৪.'][i] || '✦'}
             </span>
             <span>{line}</span>
           </li>
         ))}
       </ul>
 
-      <div className="mt-auto pt-3 flex flex-col items-center shrink-0">
-        <QrBlock qrDataUrl={qrDataUrl} accentColor={palette.primary} />
+      <div className="mt-auto pt-3 flex flex-col items-center shrink-0 relative z-10">
+        <OrnamentalDivider color={palette.goldFoil} className="w-3/4 flex items-center gap-2 mb-2" />
+        <QrBlock qrDataUrl={qrDataUrl} accentColor={palette.primary} goldColor={palette.goldFoil} />
       </div>
     </div>
 
+    {/* Signature & Institution Footer */}
     <div
-      className="p-3 pt-3.5 border-t flex justify-between items-end gap-2"
+      className="px-3.5 py-2.5 border-t flex justify-between items-end gap-2 relative z-10"
       style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
     >
       <div className="text-left shrink-0">
         <div
           className="w-16 border-b mb-1 h-4 flex items-end justify-center"
-          style={{ borderColor: palette.primary }}
-        >
-          {meta.signatureUrl && isSafeClientUrl(meta.signatureUrl, true) && (
-            <img
-              src={meta.signatureUrl}
-              className="h-full object-contain"
-              alt="Signature"
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = 'none';
-              }}
-            />
-          )}
-        </div>
-        <p className="text-[8px] font-bold" style={{ color: palette.secondary }}>
-          {meta.authorityLabel}
-        </p>
-      </div>
-      <div className="text-right min-w-0">
-        <p className="text-[8px] font-bold truncate" style={{ color: palette.primary }}>
-          {institution?.name_en || institution?.name_bn}
-        </p>
-        <p className="text-[7px] text-slate-500 truncate">{institution?.website || institution?.email || ''}</p>
-      </div>
-    </div>
-  </div>
-);
-
-const HorizontalBackCard: React.FC<{
-  palette: IdCardPalette;
-  meta: IdCardNormalizedData;
-  institution: DocumentTemplateSharedProps['institution'];
-  qrDataUrl: string;
-  styleVariant: 'aurora' | 'ribbon';
-}> = ({ palette, meta, institution, qrDataUrl, styleVariant }) => (
-  <div className="w-[340px] h-[215px] rounded-2xl relative overflow-hidden shadow-lg border border-slate-200 bg-white print:shadow-none mx-auto flex flex-col justify-between text-slate-800">
-    {styleVariant === 'ribbon' && (
-      <div
-        className="absolute inset-y-0 left-0 w-2.5"
-        style={{ background: `linear-gradient(180deg, ${palette.headerStart}, ${palette.headerEnd})` }}
-      />
-    )}
-    <div
-      className={`text-white py-2 px-4 flex items-center justify-between ${styleVariant === 'ribbon' ? 'pl-5' : ''}`}
-      style={{ background: `linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})` }}
-    >
-      <h4 className="text-[10px] font-bold tracking-wide">জরুরি নির্দেশনাবলী ও ভেরিফিকেশন</h4>
-      <span
-        className="text-[8px] font-bold px-2 py-0.5 rounded-full"
-        style={{ backgroundColor: palette.accent, color: palette.badgeText }}
-      >
-        {meta.roleBadgeEn}
-      </span>
-    </div>
-
-    <div className={`px-4 py-2.5 flex-1 flex items-center gap-3 ${styleVariant === 'ribbon' ? 'pl-5' : ''}`}>
-      <ul className="text-[8.5px] text-slate-700 space-y-1 list-none flex-1">
-        {meta.instructions.map((line, i) => (
-          <li key={i} className="flex gap-1 leading-snug">
-            <span className="font-bold shrink-0" style={{ color: palette.primary }}>
-              {['১.', '২.', '৩.', '৪.'][i] || '•'}
-            </span>
-            <span>{line}</span>
-          </li>
-        ))}
-      </ul>
-      <div className="shrink-0">
-        <QrBlock qrDataUrl={qrDataUrl} accentColor={palette.primary} compact />
-      </div>
-    </div>
-
-    <div
-      className={`px-4 py-2 border-t flex justify-between items-end gap-2 ${styleVariant === 'ribbon' ? 'pl-5' : ''}`}
-      style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
-    >
-      <div className="text-left shrink-0">
-        <div
-          className="w-16 border-b mb-0.5 h-3.5 flex items-end justify-center"
           style={{ borderColor: palette.primary }}
         >
           {meta.signatureUrl && isSafeClientUrl(meta.signatureUrl, true) && (
@@ -226,11 +194,126 @@ const HorizontalBackCard: React.FC<{
         <p className="text-[8px] font-bold truncate" style={{ color: palette.primary }}>
           {institution?.name_en || institution?.name_bn}
         </p>
-        <p className="text-[7px] text-slate-500 truncate">
+        <p className="text-[7px] text-slate-500 truncate">{institution?.website || institution?.email || ''}</p>
+      </div>
+    </div>
+
+    <SecurityFriezeBand primary={palette.headerStart} accent={palette.goldFoil} height={9} />
+  </div>
+);
+
+const HorizontalBackCard: React.FC<{
+  palette: IdCardPalette;
+  patternKind: IslamicPatternKind;
+  meta: IdCardNormalizedData;
+  institution: DocumentTemplateSharedProps['institution'];
+  qrDataUrl: string;
+  styleVariant: 'samarkand' | 'ribbon';
+}> = ({ palette, patternKind, meta, institution, qrDataUrl, styleVariant }) => (
+  <div
+    className="w-[340px] h-[215px] rounded-2xl relative overflow-hidden shadow-lg border print:shadow-none mx-auto flex flex-col justify-between text-slate-800 select-none"
+    style={{ backgroundColor: palette.paperBg, borderColor: `${palette.goldFoil}70` }}
+  >
+    <div
+      className="absolute inset-1 rounded-xl border pointer-events-none z-20"
+      style={{ borderColor: `${palette.goldFoil}40` }}
+    />
+
+    {styleVariant === 'ribbon' && (
+      <div
+        className="absolute inset-y-0 left-0 w-3 overflow-hidden"
+        style={{ background: `linear-gradient(180deg, ${palette.headerStart}, ${palette.headerEnd})` }}
+      >
+        <MashrabiyaLatticeOverlay stroke={palette.goldFoil} opacity={0.3} />
+        <div className="absolute inset-y-0 right-0 w-[1.5px]" style={{ backgroundColor: palette.goldFoil }} />
+      </div>
+    )}
+
+    <div
+      className={`text-white py-2 px-4 flex items-center justify-between relative overflow-hidden shrink-0 ${
+        styleVariant === 'ribbon' ? 'pl-5' : ''
+      }`}
+      style={{ background: `linear-gradient(125deg, ${palette.headerStart}, ${palette.headerEnd})` }}
+    >
+      <PatternLayer kind={patternKind} stroke={palette.goldFoil} opacity={0.2} />
+      <h4 className="text-[10px] font-bold tracking-wide relative z-10">জরুরি নির্দেশনাবলী ও ভেরিফিকেশন</h4>
+      <span
+        className="text-[7.5px] font-bold px-2 py-0.5 rounded-xs uppercase tracking-wider relative z-10 border"
+        style={{
+          backgroundColor: palette.badgeBg,
+          color: palette.badgeText,
+          borderColor: `${palette.goldFoil}90`,
+        }}
+      >
+        {meta.roleBadgeEn}
+      </span>
+      <div
+        className="absolute bottom-0 inset-x-0 h-[1.5px]"
+        style={{ background: `linear-gradient(90deg, transparent, ${palette.goldFoil}, transparent)` }}
+      />
+    </div>
+
+    <div
+      className={`px-4 py-2 flex-1 flex items-center gap-3 relative ${
+        styleVariant === 'ribbon' ? 'pl-5' : ''
+      }`}
+    >
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <RubElHizbWatermark color={palette.primary} opacity={0.05} size={112} />
+      </div>
+      <ul className="text-[8.3px] text-slate-700 space-y-1 list-none flex-1 relative z-10">
+        {meta.instructions.map((line, i) => (
+          <li key={i} className="flex gap-1 leading-snug">
+            <span className="font-bold shrink-0 tabular-nums" style={{ color: palette.primary }}>
+              {['১.', '২.', '৩.', '৪.'][i] || '✦'}
+            </span>
+            <span>{line}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="shrink-0 relative z-10">
+        <QrBlock qrDataUrl={qrDataUrl} accentColor={palette.primary} goldColor={palette.goldFoil} compact />
+      </div>
+    </div>
+
+    <div
+      className={`px-4 py-1.5 border-t flex justify-between items-end gap-2 relative z-10 ${
+        styleVariant === 'ribbon' ? 'pl-5' : ''
+      }`}
+      style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
+    >
+      <div className="text-left shrink-0">
+        <div
+          className="w-16 border-b mb-0.5 h-3.5 flex items-end justify-center"
+          style={{ borderColor: palette.primary }}
+        >
+          {meta.signatureUrl && isSafeClientUrl(meta.signatureUrl, true) && (
+            <img
+              src={meta.signatureUrl}
+              className="h-full object-contain"
+              alt="Signature"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                (e.target as HTMLElement).style.display = 'none';
+              }}
+            />
+          )}
+        </div>
+        <p className="text-[7px] font-bold" style={{ color: palette.secondary }}>
+          {meta.authorityLabel}
+        </p>
+      </div>
+      <div className="text-right min-w-0">
+        <p className="text-[7.8px] font-bold truncate" style={{ color: palette.primary }}>
+          {institution?.name_en || institution?.name_bn}
+        </p>
+        <p className="text-[6.8px] text-slate-500 truncate">
           {institution?.address_bn || institution?.website || ''}
         </p>
       </div>
     </div>
+
+    <SecurityFriezeBand primary={palette.headerStart} accent={palette.goldFoil} height={7} />
   </div>
 );
 
@@ -248,7 +331,8 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
   secondaryColorOverride,
   accentColorOverride,
 }) => {
-  const templateId = resolveIdCardTemplateId(templateOverride || institution?.id_card_template);
+  const templateId = resolveRoleIdCardTemplateId(documentType, institution, templateOverride);
+  const templateMeta = getIdCardTemplateMeta(templateId);
   const palette = resolveIdCardPalette(templateId, institution, {
     useBrandColors: useBrandColorsOverride,
     primaryColor: primaryColorOverride,
@@ -260,70 +344,122 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
   const logoUrl = rawLogo && isSafeClientUrl(rawLogo, true) ? rawLogo : '';
   const safePhotoUrl = validPhotoUrl && isSafeClientUrl(validPhotoUrl, true) ? validPhotoUrl : '';
 
-  // 1. EMERALD ARCH (Vertical Classic Vibrant)
+  // 1. ROYAL EMERALD MIHRAB (Vertical Deep Emerald + Gold Girih + Double Mihrab Crest)
   if (templateId === 'emerald_arch') {
     return (
-      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto">
+      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto select-none">
         <div
-          className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border border-slate-200 text-white print:shadow-none mx-auto"
+          className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border text-white print:shadow-none mx-auto flex flex-col"
           style={{
-            background: `linear-gradient(155deg, ${palette.headerStart}, ${palette.headerEnd})`,
-            backgroundImage: `${ISLAMIC_PATTERN_BG}, linear-gradient(155deg, ${palette.headerStart}, ${palette.headerEnd})`,
+            background: `linear-gradient(160deg, ${palette.headerStart} 0%, ${palette.headerEnd} 100%)`,
+            borderColor: `${palette.goldFoil}80`,
           }}
         >
-          <div className="absolute top-0 inset-x-0 h-[138px] bg-white rounded-b-[50%] shadow-sm flex flex-col items-center pt-3 z-0">
-            {logoUrl && (
-              <img
-                src={logoUrl}
-                alt="Logo"
-                className="w-10 h-10 object-contain drop-shadow-xs mb-1"
-                referrerPolicy="no-referrer"
-                onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-              />
-            )}
-            <h3
-              className="font-bold text-[11.5px] leading-tight text-center px-4 line-clamp-2"
-              style={{ color: palette.primary }}
-            >
-              {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
-            </h3>
+          <GirihStarOverlay stroke={palette.goldFoil} opacity={0.17} scale={42} />
+
+          {/* Inner Gold-Foil Hairline Frame */}
+          <div
+            className="absolute inset-1.5 rounded-xl border pointer-events-none z-20"
+            style={{ borderColor: `${palette.goldFoil}55` }}
+          />
+
+          {/* Top Ivory Arch Crest with Double Gold Rim */}
+          <div
+            className="relative z-10 pt-3 pb-7 px-3.5 text-center shadow-xs overflow-hidden shrink-0"
+            style={{
+              backgroundColor: palette.paperBg,
+              borderBottomLeftRadius: '52% 28px',
+              borderBottomRightRadius: '52% 28px',
+              borderBottom: `2.5px solid ${palette.goldFoil}`,
+            }}
+          >
+            <GirihStarOverlay stroke={palette.primary} opacity={0.055} scale={34} />
+            <div className="relative z-10 flex flex-col items-center">
+              {logoUrl && (
+                <img
+                  src={logoUrl}
+                  alt="Logo"
+                  className="w-9 h-9 object-contain mb-1"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = 'none';
+                  }}
+                />
+              )}
+              <h3
+                className="font-bold text-[11px] leading-tight text-center px-2 line-clamp-2"
+                style={{ color: palette.primary }}
+              >
+                {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
+              </h3>
+              <p className="text-[7px] uppercase tracking-[0.16em] font-semibold mt-0.5" style={{ color: palette.accent }}>
+                {meta.roleBadgeBn}
+              </p>
+            </div>
           </div>
 
-          <div className="relative z-10 pt-[112px] flex flex-col items-center">
+          {/* Mihrab Photo Frame & Identity Block */}
+          <div className="relative z-10 -mt-5 flex flex-col items-center px-4 flex-1">
             <div className="relative">
-              <PhotoFrame
-                validPhotoUrl={safePhotoUrl}
-                meta={meta}
-                onPhotoError={onPhotoError}
-                className="w-24 h-28 p-1 rounded-t-[40px] rounded-b-xl shadow-md border-2"
-                imgClassName="w-full h-full object-cover rounded-t-[34px] rounded-b-lg"
-                fallbackBg="#ecfdf5"
-              />
+              <div
+                className="p-[2.5px] rounded-t-[44px] rounded-b-xl shadow-md"
+                style={{
+                  background: `linear-gradient(155deg, ${palette.goldFoil}, #fff7d6, ${palette.accent})`,
+                }}
+              >
+                <PhotoFrame
+                  validPhotoUrl={safePhotoUrl}
+                  meta={meta}
+                  onPhotoError={onPhotoError}
+                  className="w-[86px] h-[100px] p-0.5 rounded-t-[41px] rounded-b-[10px] bg-white"
+                  imgClassName="w-full h-full object-cover rounded-t-[38px] rounded-b-lg"
+                  fallbackBg="#ecfdf5"
+                />
+              </div>
               <div className="absolute -bottom-2.5 inset-x-0 flex justify-center">
                 <span
-                  className="text-[9px] font-bold px-3 py-0.5 rounded-full border border-white shadow-sm uppercase"
-                  style={{ backgroundColor: palette.badgeBg, color: palette.badgeText }}
+                  className="text-[8px] font-bold px-3 py-0.5 rounded-xs border shadow-xs uppercase tracking-widest"
+                  style={{
+                    backgroundColor: palette.badgeBg,
+                    color: palette.badgeText,
+                    borderColor: '#ffffff',
+                  }}
                 >
                   {meta.roleBadgeEn}
                 </span>
               </div>
             </div>
 
-            <div className="mt-4 text-center px-4 w-full">
-              <h2 className="text-[16px] font-bold text-white mb-0.5 leading-tight truncate">{meta.nameBn}</h2>
-              <p className="text-[10px] text-white/85 font-medium mb-2.5 truncate">{meta.subtitle}</p>
+            <div className="mt-4 text-center w-full">
+              <h2 className="text-[15.5px] font-bold text-white leading-tight truncate">{meta.nameBn}</h2>
+              <p className="text-[9.5px] font-medium truncate mt-0.5" style={{ color: palette.goldFoil }}>
+                {meta.subtitle}
+              </p>
+              <OrnamentalDivider color={palette.goldFoil} className="w-4/5 mx-auto flex items-center gap-2 my-1.5" />
 
-              <div className="bg-white/15 backdrop-blur-xs rounded-xl p-2.5 border border-white/25 text-left grid grid-cols-2 gap-y-1.5 gap-x-2 text-[9.5px]">
-                <div className="col-span-2 flex items-center justify-between border-b border-white/20 pb-1">
-                  <span className="text-white/80">{meta.idLabel}:</span>
-                  <span className="font-bold font-mono tabular-nums" style={{ color: '#fde68a' }}>
+              <div
+                className="rounded-xl p-2.5 border text-left grid grid-cols-2 gap-y-1.5 gap-x-2 text-[9px]"
+                style={{
+                  backgroundColor: 'rgba(2, 24, 18, 0.36)',
+                  borderColor: `${palette.goldFoil}45`,
+                }}
+              >
+                <div
+                  className="col-span-2 flex items-center justify-between border-b pb-1"
+                  style={{ borderColor: `${palette.goldFoil}35` }}
+                >
+                  <span className="text-white/75 text-[8.5px]">{meta.idLabel}</span>
+                  <span className="font-bold font-mono tabular-nums tracking-wide" style={{ color: palette.goldFoil }}>
                     {meta.idValue}
                   </span>
                 </div>
                 {meta.fields.map((f, idx) => (
                   <div key={idx} className="flex flex-col min-w-0">
-                    <span className="text-[8px] text-white/75">{f.label}</span>
-                    <span className={`font-bold truncate tabular-nums ${f.highlight ? 'text-amber-200' : 'text-white'}`}>
+                    <span className="text-[7.5px] text-white/70">{f.label}</span>
+                    <span
+                      className="font-bold truncate tabular-nums"
+                      style={{ color: f.highlight ? palette.goldFoil : '#ffffff' }}
+                    >
                       {f.value}
                     </span>
                   </div>
@@ -331,80 +467,103 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
               </div>
             </div>
           </div>
+
+          <SecurityFriezeBand primary={palette.secondary} accent={palette.goldFoil} height={10} />
         </div>
 
-        <VerticalBackCard palette={palette} meta={meta} institution={institution} qrDataUrl={qrDataUrl} />
+        <VerticalBackCard
+          palette={palette}
+          patternKind={templateMeta.patternKind}
+          meta={meta}
+          institution={institution}
+          qrDataUrl={qrDataUrl}
+        />
       </div>
     );
   }
 
-  // 2. GOLDEN CRESCENT HERITAGE (Vertical Ornate Madrasa/Heritage)
+  // 2. AL-ANDALUS GOLDEN GIRIH (Vertical Archival Ivory + Ottoman Star Header + Mihrab Arch Wave + Corner Flourishes)
   if (templateId === 'golden_crescent') {
     return (
-      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto">
+      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto select-none">
         <div
-          className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border-2 print:shadow-none mx-auto flex flex-col"
-          style={{ backgroundColor: '#fffdf7', borderColor: palette.accent }}
+          className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border print:shadow-none mx-auto flex flex-col"
+          style={{ backgroundColor: palette.paperBg, borderColor: palette.goldFoil }}
         >
-          {/* Ornate Dual-Tone Header */}
+          <GirihStarOverlay stroke={palette.accent} opacity={0.055} scale={38} />
+          <GeometricCornerFlourishes color={palette.accent} opacity={0.55} />
+
+          {/* Archival Emerald-Bronze Header with 12-Point Ottoman Lattice & Pointed Mihrab Wave */}
           <div
-            className="pt-3.5 pb-10 px-3 text-center text-white relative"
+            className="pt-3.5 pb-11 px-4 text-center text-white relative overflow-hidden shrink-0"
             style={{
-              background: `linear-gradient(135deg, ${palette.headerStart} 0%, ${palette.primary} 65%, ${palette.headerEnd} 100%)`,
-              backgroundImage: `${ISLAMIC_PATTERN_BG}, linear-gradient(135deg, ${palette.headerStart} 0%, ${palette.primary} 65%, ${palette.headerEnd} 100%)`,
-              clipPath: 'polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%)',
+              background: `linear-gradient(135deg, ${palette.headerStart} 0%, ${palette.primary} 55%, ${palette.headerEnd} 100%)`,
             }}
           >
-            <div className="flex items-center justify-center gap-2 mb-1">
+            <OttomanStarOverlay stroke={palette.goldFoil} opacity={0.22} />
+            <div className="relative z-10 flex items-center justify-center gap-2 mb-0.5">
               {logoUrl && (
                 <img
                   src={logoUrl}
                   alt="Logo"
-                  className="w-8 h-8 object-contain rounded-full bg-white p-0.5 shadow-xs"
+                  className="w-8 h-8 object-contain rounded-full bg-white p-0.5 shadow-xs shrink-0"
                   referrerPolicy="no-referrer"
-                  onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = 'none';
+                  }}
                 />
               )}
-              <h3 className="text-[11px] font-bold leading-tight text-left line-clamp-2 max-w-[175px]">
+              <h3 className="text-[11px] font-bold leading-tight text-left line-clamp-2 max-w-[172px]">
                 {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
               </h3>
             </div>
-            <p className="text-[8px] text-amber-200 font-semibold tracking-wide">{meta.roleBadgeBn}</p>
+            <p className="relative z-10 text-[7.5px] font-semibold tracking-widest uppercase" style={{ color: palette.goldFoil }}>
+              {meta.roleBadgeBn}
+            </p>
+            <MihrabArchWave fill={palette.paperBg} stroke={palette.goldFoil} />
           </div>
 
-          {/* Photo Overlapping Wave */}
-          <div className="-mt-9 relative z-10 flex flex-col items-center px-4 flex-1">
+          {/* Centered Medallion Portrait & Structured Archival Grid */}
+          <div className="-mt-10 relative z-10 flex flex-col items-center px-4 flex-1">
+            <div className="absolute top-16 inset-x-0 flex justify-center pointer-events-none">
+              <RubElHizbWatermark color={palette.accent} opacity={0.07} size={148} />
+            </div>
+
             <div
-              className="p-1 rounded-full shadow-md"
-              style={{ background: `linear-gradient(135deg, ${palette.accent}, ${palette.primary})` }}
+              className="p-[2.5px] rounded-full shadow-md relative z-10"
+              style={{ background: `linear-gradient(135deg, ${palette.goldFoil}, ${palette.primary}, ${palette.goldFoil})` }}
             >
               <PhotoFrame
                 validPhotoUrl={safePhotoUrl}
                 meta={meta}
                 onPhotoError={onPhotoError}
-                className="w-[88px] h-[88px] p-0.5 rounded-full bg-white"
+                className="w-[86px] h-[86px] p-0.5 rounded-full bg-white"
                 imgClassName="w-full h-full object-cover rounded-full"
                 fallbackBg="#fef3c7"
               />
             </div>
 
             <span
-              className="-mt-2.5 text-[8.5px] font-bold px-3 py-0.5 rounded-full text-white shadow-xs uppercase tracking-wider"
-              style={{ backgroundColor: palette.accent }}
+              className="-mt-2.5 relative z-20 text-[8px] font-bold px-3 py-0.5 rounded-xs text-white shadow-xs uppercase tracking-widest border border-white/80"
+              style={{ backgroundColor: palette.badgeBg, color: palette.badgeText }}
             >
               {meta.roleBadgeEn}
             </span>
 
-            <h2 className="text-[15.5px] font-bold text-slate-900 mt-2 leading-tight text-center truncate w-full">
+            <h2 className="text-[15px] font-bold text-slate-900 mt-2 leading-tight text-center truncate w-full relative z-10">
               {meta.nameBn}
             </h2>
-            <p className="text-[9.5px] font-semibold truncate w-full text-center" style={{ color: palette.primary }}>
+            <p
+              className="text-[9px] font-semibold truncate w-full text-center relative z-10"
+              style={{ color: palette.primary }}
+            >
               {meta.subtitle}
             </p>
+            <OrnamentalDivider color={palette.accent} className="w-3/4 flex items-center gap-2 my-1 relative z-10" />
 
             <div
-              className="w-full mt-2.5 rounded-xl p-2.5 border text-[9.5px] space-y-1.5"
-              style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
+              className="w-full mt-1 rounded-xl p-2.5 border text-[9px] space-y-1.5 relative z-10"
+              style={{ backgroundColor: `${palette.surfaceTint}eb`, borderColor: palette.borderTint }}
             >
               <div className="flex justify-between items-center pb-1 border-b" style={{ borderColor: palette.borderTint }}>
                 <span className="text-slate-500 font-semibold">{meta.idLabel}</span>
@@ -415,10 +574,10 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
               <div className="grid grid-cols-2 gap-x-2 gap-y-1">
                 {meta.fields.map((f, idx) => (
                   <div key={idx} className="min-w-0">
-                    <span className="text-[8px] text-slate-500 block">{f.label}</span>
+                    <span className="text-[7.5px] text-slate-500 block">{f.label}</span>
                     <span
                       className="font-bold block truncate tabular-nums"
-                      style={{ color: f.highlight ? '#be123c' : '#1e293b' }}
+                      style={{ color: f.highlight ? '#9f1239' : '#0f172a' }}
                     >
                       {f.value}
                     </span>
@@ -428,87 +587,105 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
             </div>
           </div>
 
-          <div
-            className="h-3 w-full mt-auto"
-            style={{ background: `linear-gradient(90deg, ${palette.primary}, ${palette.accent}, ${palette.primary})` }}
-          />
+          <SecurityFriezeBand primary={palette.primary} accent={palette.goldFoil} height={11} />
         </div>
 
-        <VerticalBackCard palette={palette} meta={meta} institution={institution} qrDataUrl={qrDataUrl} />
+        <VerticalBackCard
+          palette={palette}
+          patternKind={templateMeta.patternKind}
+          meta={meta}
+          institution={institution}
+          qrDataUrl={qrDataUrl}
+        />
       </div>
     );
   }
 
-  // 3. SUNSET CORAL MODERN (Vertical Vibrant Diagonal Wave)
+  // 3. CORDOBA RUBY & GOLD ARCH (Vertical Burgundy-Ruby Mashrabiya Lattice + Mihrab Photo Frame)
   if (templateId === 'sunset_coral') {
     return (
-      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto">
-        <div className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border border-slate-200 bg-white print:shadow-none mx-auto flex flex-col">
-          {/* Colorful Wave SVG Header */}
+      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto select-none">
+        <div
+          className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border print:shadow-none mx-auto flex flex-col"
+          style={{ backgroundColor: palette.paperBg, borderColor: `${palette.goldFoil}80` }}
+        >
           <div
-            className="h-[132px] relative px-4 pt-3.5 text-white"
-            style={{ background: `linear-gradient(125deg, ${palette.headerStart}, ${palette.headerEnd})` }}
+            className="absolute inset-1.5 rounded-xl border pointer-events-none z-20"
+            style={{ borderColor: `${palette.goldFoil}45` }}
+          />
+
+          {/* Cordoba Ruby Header with Mashrabiya Lattice & Mihrab Arch Wave */}
+          <div
+            className="h-[132px] relative px-4 pt-3.5 text-white overflow-hidden shrink-0"
+            style={{ background: `linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})` }}
           >
+            <MashrabiyaLatticeOverlay stroke={palette.goldFoil} opacity={0.22} />
             <div className="flex items-center gap-2 relative z-10">
               {logoUrl && (
                 <img
                   src={logoUrl}
                   alt="Logo"
-                  className="w-9 h-9 object-contain rounded-xl bg-white p-1 shadow-xs shrink-0"
+                  className="w-8 h-8 object-contain rounded-lg bg-white p-0.5 shadow-xs shrink-0"
                   referrerPolicy="no-referrer"
-                  onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = 'none';
+                  }}
                 />
               )}
               <div className="min-w-0">
                 <h3 className="text-[11px] font-bold leading-tight line-clamp-2">
                   {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
                 </h3>
-                <p className="text-[8px] text-white/85 truncate">{institution?.name_en || ''}</p>
+                <p className="text-[7.5px] truncate" style={{ color: palette.goldFoil }}>
+                  {institution?.name_en || meta.roleBadgeBn}
+                </p>
               </div>
             </div>
-            <svg
-              viewBox="0 0 260 44"
-              className="absolute bottom-0 inset-x-0 w-full h-11"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <path d="M0,26 C70,48 180,2 260,24 L260,44 L0,44 Z" fill="#ffffff" />
-            </svg>
+            <MihrabArchWave fill={palette.paperBg} stroke={palette.goldFoil} />
           </div>
 
           <div className="-mt-11 relative z-10 flex flex-col items-center px-4 flex-1">
+            <div className="absolute top-16 inset-x-0 flex justify-center pointer-events-none">
+              <RubElHizbWatermark color={palette.primary} opacity={0.055} size={145} />
+            </div>
+
             <div
-              className="p-1 rounded-2xl shadow-md"
-              style={{ background: `linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})` }}
+              className="p-[2.5px] rounded-t-[34px] rounded-b-xl shadow-md relative z-10"
+              style={{ background: `linear-gradient(140deg, ${palette.goldFoil}, ${palette.primary})` }}
             >
               <PhotoFrame
                 validPhotoUrl={safePhotoUrl}
                 meta={meta}
                 onPhotoError={onPhotoError}
-                className="w-[86px] h-[94px] p-0.5 rounded-xl bg-white"
-                imgClassName="w-full h-full object-cover rounded-lg"
-                fallbackBg="#fff1f2"
+                className="w-[82px] h-[92px] p-0.5 rounded-t-[31px] rounded-b-[10px] bg-white"
+                imgClassName="w-full h-full object-cover rounded-t-[29px] rounded-b-lg"
+                fallbackBg="#fdf2f4"
               />
             </div>
 
-            <div className="mt-2 text-center w-full">
+            <div className="mt-2 text-center w-full relative z-10">
               <span
-                className="inline-block text-[8.5px] font-bold px-2.5 py-0.5 rounded-full text-white uppercase tracking-wide mb-1"
-                style={{ backgroundColor: palette.badgeBg }}
+                className="inline-block text-[7.5px] font-bold px-2.5 py-0.5 rounded-xs uppercase tracking-widest mb-1"
+                style={{ backgroundColor: palette.badgeBg, color: palette.badgeText }}
               >
                 {meta.roleBadgeBn}
               </span>
-              <h2 className="text-[15.5px] font-bold text-slate-900 leading-tight truncate">{meta.nameBn}</h2>
-              <p className="text-[9.5px] text-slate-500 font-medium truncate">{meta.subtitle}</p>
+              <h2 className="text-[15px] font-bold text-slate-900 leading-tight truncate">{meta.nameBn}</h2>
+              <p className="text-[9px] text-slate-500 font-medium truncate">{meta.subtitle}</p>
             </div>
 
-            <div className="w-full mt-2.5 grid grid-cols-2 gap-1.5 text-[9px]">
+            <div className="w-full mt-2 grid grid-cols-2 gap-1.5 text-[8.8px] relative z-10">
               <div
-                className="col-span-2 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-white"
-                style={{ background: `linear-gradient(90deg, ${palette.headerStart}, ${palette.headerEnd})` }}
+                className="col-span-2 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-white border"
+                style={{
+                  background: `linear-gradient(90deg, ${palette.headerStart}, ${palette.headerEnd})`,
+                  borderColor: `${palette.goldFoil}60`,
+                }}
               >
-                <span className="font-medium text-white/90">{meta.idLabel}</span>
-                <span className="font-bold font-mono tabular-nums">{meta.idValue}</span>
+                <span className="font-medium text-white/90 text-[8.5px]">{meta.idLabel}</span>
+                <span className="font-bold font-mono tabular-nums" style={{ color: palette.goldFoil }}>
+                  {meta.idValue}
+                </span>
               </div>
               {meta.fields.map((f, idx) => (
                 <div
@@ -516,7 +693,7 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
                   className="rounded-lg px-2 py-1 border min-w-0"
                   style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
                 >
-                  <span className="text-[7.5px] text-slate-500 block">{f.label}</span>
+                  <span className="text-[7.2px] text-slate-500 block">{f.label}</span>
                   <span
                     className="font-bold block truncate tabular-nums"
                     style={{ color: f.highlight ? palette.primary : '#0f172a' }}
@@ -528,87 +705,114 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
             </div>
           </div>
 
-          <div
-            className="h-2.5 w-full mt-auto"
-            style={{ background: `linear-gradient(90deg, ${palette.headerStart}, ${palette.headerEnd})` }}
-          />
+          <SecurityFriezeBand primary={palette.headerEnd} accent={palette.goldFoil} height={10} />
         </div>
 
-        <VerticalBackCard palette={palette} meta={meta} institution={institution} qrDataUrl={qrDataUrl} patterned={false} />
+        <VerticalBackCard
+          palette={palette}
+          patternKind={templateMeta.patternKind}
+          meta={meta}
+          institution={institution}
+          qrDataUrl={qrDataUrl}
+        />
       </div>
     );
   }
 
-  // 4. SAPPHIRE SKY DYNAMIC (Vertical Geometric School/Cadet)
+  // 4. OTTOMAN LAPIS & GOLD (Vertical Deep Lapis Navy + 12-Point Starburst + Architectural Gold Frame)
   if (templateId === 'sapphire_sky') {
     return (
-      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto">
-        <div className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border border-slate-200 bg-white print:shadow-none mx-auto flex flex-col">
-          {/* Geometric Angled Top */}
+      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[540px] min-w-[540px] mx-auto select-none">
+        <div
+          className="w-[260px] h-[400px] rounded-2xl relative overflow-hidden shadow-lg border print:shadow-none mx-auto flex flex-col"
+          style={{ backgroundColor: palette.paperBg, borderColor: `${palette.goldFoil}75` }}
+        >
+          <OttomanStarOverlay stroke={palette.primary} opacity={0.04} />
           <div
-            className="h-[120px] relative px-4 pt-3.5 text-white overflow-hidden"
-            style={{ background: `linear-gradient(135deg, ${palette.secondary}, ${palette.headerStart}, ${palette.headerEnd})` }}
+            className="absolute inset-1.5 rounded-xl border pointer-events-none z-20"
+            style={{ borderColor: `${palette.goldFoil}45` }}
+          />
+
+          {/* Ottoman Lapis Geometric Header */}
+          <div
+            className="h-[124px] relative px-4 pt-3.5 text-white overflow-hidden shrink-0"
+            style={{ background: `linear-gradient(145deg, ${palette.headerStart}, ${palette.headerEnd})` }}
           >
-            <div
-              className="absolute -right-6 -top-6 w-24 h-24 rounded-full opacity-25"
-              style={{ backgroundColor: palette.accent }}
-            />
+            <OttomanStarOverlay stroke={palette.goldFoil} opacity={0.22} />
             <div className="flex items-center gap-2 relative z-10">
               {logoUrl && (
                 <img
                   src={logoUrl}
                   alt="Logo"
-                  className="w-9 h-9 object-contain rounded-lg bg-white p-0.5 shadow-xs shrink-0"
+                  className="w-8 h-8 object-contain rounded-lg bg-white p-0.5 shadow-xs shrink-0"
                   referrerPolicy="no-referrer"
-                  onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = 'none';
+                  }}
                 />
               )}
               <div className="min-w-0">
                 <h3 className="text-[11px] font-bold leading-tight line-clamp-2">
                   {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
                 </h3>
-                <p className="text-[8px] text-sky-100 truncate">
+                <p className="text-[7.5px] font-semibold tracking-wider" style={{ color: palette.goldFoil }}>
                   সেশন {institution?.current_session || toBengaliDigits(new Date().getFullYear())}
                 </p>
               </div>
             </div>
-            <div
-              className="absolute bottom-0 inset-x-0 h-5 bg-white"
-              style={{ clipPath: 'polygon(0 100%, 100% 0, 100% 100%)' }}
-            />
+            {/* Pointed Ottoman Arch Cutout */}
+            <svg
+              viewBox="0 0 260 32"
+              preserveAspectRatio="none"
+              className="absolute bottom-0 inset-x-0 w-full h-8 pointer-events-none"
+              aria-hidden="true"
+            >
+              <polygon points="0,32 0,14 130,30 260,14 260,32" fill={palette.paperBg} />
+              <polyline points="0,14 130,30 260,14" fill="none" stroke={palette.goldFoil} strokeWidth="2" />
+            </svg>
           </div>
 
           <div className="-mt-10 relative z-10 flex flex-col items-center px-4 flex-1">
             <div className="relative">
-              <PhotoFrame
-                validPhotoUrl={safePhotoUrl}
-                meta={meta}
-                onPhotoError={onPhotoError}
-                className="w-[88px] h-[94px] p-1 rounded-2xl bg-white shadow-md border-2"
-                imgClassName="w-full h-full object-cover rounded-xl"
-                fallbackBg="#eff6ff"
-              />
+              <div
+                className="p-[2.5px] rounded-xl shadow-md"
+                style={{ background: `linear-gradient(135deg, ${palette.goldFoil}, ${palette.primary}, ${palette.goldFoil})` }}
+              >
+                <PhotoFrame
+                  validPhotoUrl={safePhotoUrl}
+                  meta={meta}
+                  onPhotoError={onPhotoError}
+                  className="w-[84px] h-[92px] p-0.5 rounded-[10px] bg-white"
+                  imgClassName="w-full h-full object-cover rounded-lg"
+                  fallbackBg="#eff4fc"
+                />
+              </div>
               <span
-                className="absolute -bottom-2 left-1/2 -translate-x-1/2 text-[8px] font-bold px-2.5 py-0.5 rounded-md text-white uppercase shadow-xs whitespace-nowrap"
-                style={{ backgroundColor: palette.badgeBg }}
+                className="absolute -bottom-2 left-1/2 -translate-x-1/2 text-[7.5px] font-bold px-2.5 py-0.5 rounded-xs uppercase tracking-widest shadow-xs whitespace-nowrap border"
+                style={{
+                  backgroundColor: palette.badgeBg,
+                  color: palette.badgeText,
+                  borderColor: palette.goldFoil,
+                }}
               >
                 {meta.roleBadgeEn}
               </span>
             </div>
 
-            <h2 className="text-[15.5px] font-bold text-slate-900 mt-3.5 leading-tight text-center truncate w-full">
+            <h2 className="text-[15px] font-bold text-slate-900 mt-3.5 leading-tight text-center truncate w-full">
               {meta.nameBn}
             </h2>
-            <p className="text-[9.5px] font-semibold truncate w-full text-center" style={{ color: palette.primary }}>
+            <p className="text-[9px] font-semibold truncate w-full text-center" style={{ color: palette.primary }}>
               {meta.subtitle}
             </p>
+            <OrnamentalDivider color={palette.goldFoil} className="w-3/4 flex items-center gap-2 my-1" />
 
-            <div className="w-full mt-2.5 space-y-1.5 text-[9.5px]">
+            <div className="w-full mt-1 space-y-1.5 text-[9px]">
               <div
                 className="flex items-center justify-between px-2.5 py-1.5 rounded-lg border"
                 style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
               >
-                <span className="text-slate-600 font-semibold">{meta.idLabel}</span>
+                <span className="text-slate-600 font-semibold text-[8.5px]">{meta.idLabel}</span>
                 <span className="font-bold font-mono tabular-nums" style={{ color: palette.primary }}>
                   {meta.idValue}
                 </span>
@@ -617,12 +821,13 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
                 {meta.fields.map((f, idx) => (
                   <div
                     key={idx}
-                    className="rounded-lg px-2 py-1 bg-slate-50 border border-slate-200/80 min-w-0"
+                    className="rounded-lg px-2 py-1 bg-white border min-w-0"
+                    style={{ borderColor: palette.borderTint }}
                   >
-                    <span className="text-[7.5px] text-slate-500 block">{f.label}</span>
+                    <span className="text-[7.2px] text-slate-500 block">{f.label}</span>
                     <span
                       className="font-bold block truncate tabular-nums"
-                      style={{ color: f.highlight ? '#dc2626' : '#0f172a' }}
+                      style={{ color: f.highlight ? '#b91c1c' : '#0f172a' }}
                     >
                       {f.value}
                     </span>
@@ -632,94 +837,126 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
             </div>
           </div>
 
-          <div
-            className="mt-auto py-1.5 px-3 text-center text-[8px] font-bold text-white tracking-wider"
-            style={{ background: `linear-gradient(90deg, ${palette.secondary}, ${palette.primary})` }}
-          >
-            {institution?.name_en || institution?.code || 'VERIFIED DIGITAL ID'}
-          </div>
+          <SecurityFriezeBand primary={palette.secondary} accent={palette.goldFoil} height={10} />
         </div>
 
-        <VerticalBackCard palette={palette} meta={meta} institution={institution} qrDataUrl={qrDataUrl} patterned={false} />
+        <VerticalBackCard
+          palette={palette}
+          patternKind={templateMeta.patternKind}
+          meta={meta}
+          institution={institution}
+          qrDataUrl={qrDataUrl}
+        />
       </div>
     );
   }
 
-  // 5. AURORA LANDSCAPE PRO (Horizontal 340x215)
+  // 5. SAMARKAND TURQUOISE LANDSCAPE (Horizontal 340x215 + Girih Banner + Mihrab Portrait + Frieze)
   if (templateId === 'aurora_landscape') {
     return (
-      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[700px] min-w-[700px] mx-auto">
-        <div className="w-[340px] h-[215px] rounded-2xl relative overflow-hidden shadow-lg border border-slate-200 bg-white print:shadow-none mx-auto flex flex-col">
-          {/* Vibrant Aurora Banner */}
+      <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[700px] min-w-[700px] mx-auto select-none">
+        <div
+          className="w-[340px] h-[215px] rounded-2xl relative overflow-hidden shadow-lg border print:shadow-none mx-auto flex flex-col"
+          style={{ backgroundColor: palette.paperBg, borderColor: `${palette.goldFoil}75` }}
+        >
           <div
-            className="px-3.5 py-2.5 text-white flex items-center justify-between gap-2 relative"
+            className="absolute inset-1 rounded-xl border pointer-events-none z-20"
+            style={{ borderColor: `${palette.goldFoil}40` }}
+          />
+
+          {/* Samarkand Girih Top Banner */}
+          <div
+            className="px-3.5 py-2.5 text-white flex items-center justify-between gap-2 relative overflow-hidden shrink-0"
             style={{ background: `linear-gradient(120deg, ${palette.headerStart}, ${palette.headerEnd})` }}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <GirihStarOverlay stroke={palette.goldFoil} opacity={0.22} scale={36} />
+            <div className="flex items-center gap-2 min-w-0 relative z-10">
               {logoUrl && (
                 <img
                   src={logoUrl}
                   alt="Logo"
                   className="w-8 h-8 object-contain rounded-lg bg-white p-0.5 shadow-xs shrink-0"
                   referrerPolicy="no-referrer"
-                  onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = 'none';
+                  }}
                 />
               )}
               <div className="min-w-0">
-                <h3 className="text-[11px] font-bold leading-tight truncate">
+                <h3 className="text-[10.8px] font-bold leading-tight truncate">
                   {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
                 </h3>
-                <p className="text-[7.5px] text-white/85 truncate">{institution?.name_en || ''}</p>
+                <p className="text-[7.2px] truncate" style={{ color: palette.goldFoil }}>
+                  {institution?.name_en || meta.roleBadgeBn}
+                </p>
               </div>
             </div>
             <span
-              className="text-[8px] font-bold px-2 py-0.5 rounded-full uppercase shrink-0 bg-white/20 border border-white/30"
+              className="text-[7.5px] font-bold px-2 py-0.5 rounded-xs uppercase tracking-widest shrink-0 relative z-10 border"
+              style={{
+                backgroundColor: 'rgba(255,255,255,0.14)',
+                borderColor: `${palette.goldFoil}90`,
+                color: '#ffffff',
+              }}
             >
               {meta.roleBadgeEn}
             </span>
+            <div
+              className="absolute bottom-0 inset-x-0 h-[2px]"
+              style={{ background: `linear-gradient(90deg, transparent, ${palette.goldFoil}, transparent)` }}
+            />
           </div>
 
-          {/* Horizontal Body */}
-          <div className="flex-1 p-3 flex items-center gap-3">
-            <div className="shrink-0 flex flex-col items-center">
+          {/* Horizontal Body with Rub el Hizb Watermark */}
+          <div className="flex-1 px-3.5 py-2.5 flex items-center gap-3 relative">
+            <div className="absolute right-2 bottom-1 pointer-events-none">
+              <RubElHizbWatermark color={palette.primary} opacity={0.06} size={110} />
+            </div>
+
+            <div className="shrink-0 flex flex-col items-center relative z-10">
               <div
-                className="p-0.5 rounded-xl shadow-sm"
-                style={{ background: `linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})` }}
+                className="p-[2px] rounded-t-[28px] rounded-b-lg shadow-sm"
+                style={{ background: `linear-gradient(145deg, ${palette.goldFoil}, ${palette.primary})` }}
               >
                 <PhotoFrame
                   validPhotoUrl={safePhotoUrl}
                   meta={meta}
                   onPhotoError={onPhotoError}
-                  className="w-[74px] h-[88px] p-0.5 rounded-[10px] bg-white"
-                  imgClassName="w-full h-full object-cover rounded-lg"
-                  fallbackBg="#eef2ff"
+                  className="w-[72px] h-[86px] p-0.5 rounded-t-[26px] rounded-b-md bg-white"
+                  imgClassName="w-full h-full object-cover rounded-t-[24px] rounded-b-sm"
+                  fallbackBg="#eef8f7"
                 />
               </div>
               <span
-                className="mt-1.5 text-[7.5px] font-mono font-bold px-2 py-0.5 rounded-md tabular-nums"
-                style={{ backgroundColor: palette.surfaceTint, color: palette.primary }}
+                className="mt-1.5 text-[7.5px] font-mono font-bold px-2 py-0.5 rounded-xs tabular-nums border"
+                style={{
+                  backgroundColor: palette.surfaceTint,
+                  color: palette.primary,
+                  borderColor: palette.borderTint,
+                }}
               >
                 {meta.idValue}
               </span>
             </div>
 
-            <div className="flex-1 min-w-0 flex flex-col justify-center">
+            <div className="flex-1 min-w-0 flex flex-col justify-center relative z-10">
               <h2 className="text-[14px] font-bold text-slate-900 leading-tight truncate">{meta.nameBn}</h2>
-              <p className="text-[9px] font-semibold truncate mb-2" style={{ color: palette.primary }}>
+              <p className="text-[8.8px] font-semibold truncate" style={{ color: palette.primary }}>
                 {meta.subtitle}
               </p>
+              <OrnamentalDivider color={palette.goldFoil} className="w-full flex items-center gap-1.5 my-1" />
 
-              <div className="grid grid-cols-2 gap-1.5 text-[8.5px]">
+              <div className="grid grid-cols-2 gap-1.5 text-[8.3px]">
                 {meta.fields.map((f, idx) => (
                   <div
                     key={idx}
                     className="rounded-lg px-2 py-1 border min-w-0"
-                    style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
+                    style={{ backgroundColor: `${palette.surfaceTint}e0`, borderColor: palette.borderTint }}
                   >
-                    <span className="text-[7px] text-slate-500 block">{f.label}</span>
+                    <span className="text-[6.8px] text-slate-500 block">{f.label}</span>
                     <span
                       className="font-bold block truncate tabular-nums"
-                      style={{ color: f.highlight ? '#be123c' : '#0f172a' }}
+                      style={{ color: f.highlight ? '#b91c1c' : '#0f172a' }}
                     >
                       {f.value}
                     </span>
@@ -729,103 +966,134 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
             </div>
           </div>
 
-          <div
-            className="h-2 w-full"
-            style={{ background: `linear-gradient(90deg, ${palette.headerStart}, ${palette.accent}, ${palette.headerEnd})` }}
-          />
+          <SecurityFriezeBand primary={palette.headerStart} accent={palette.goldFoil} height={8} />
         </div>
 
         <HorizontalBackCard
           palette={palette}
+          patternKind={templateMeta.patternKind}
           meta={meta}
           institution={institution}
           qrDataUrl={qrDataUrl}
-          styleVariant="aurora"
+          styleVariant="samarkand"
         />
       </div>
     );
   }
 
-  // 6. SOLAR GOLD RIBBON (Horizontal 340x215)
+  // 6. MADINA GOLDEN RIBBON (Horizontal 340x215 + Gold Mashrabiya Left Ribbon + Ivory Archival Canvas)
   return (
-    <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[700px] min-w-[700px] mx-auto">
+    <div className="erp-a4-single-page grid grid-cols-2 gap-4 w-[700px] min-w-[700px] mx-auto select-none">
       <div
-        className="w-[340px] h-[215px] rounded-2xl relative overflow-hidden shadow-lg border border-slate-200 print:shadow-none mx-auto flex"
-        style={{ backgroundColor: '#fffdf9' }}
+        className="w-[340px] h-[215px] rounded-2xl relative overflow-hidden shadow-lg border print:shadow-none mx-auto flex flex-col"
+        style={{ backgroundColor: palette.paperBg, borderColor: `${palette.goldFoil}80` }}
       >
-        {/* Left Colorful Vertical Ribbon */}
-        <div
-          className="w-[96px] shrink-0 flex flex-col items-center justify-between py-3 px-2 text-white relative"
-          style={{
-            background: `linear-gradient(180deg, ${palette.headerStart}, ${palette.headerEnd})`,
-            backgroundImage: `${ISLAMIC_PATTERN_BG}, linear-gradient(180deg, ${palette.headerStart}, ${palette.headerEnd})`,
-          }}
-        >
-          <span className="text-[7.5px] font-bold uppercase tracking-wider bg-black/20 px-2 py-0.5 rounded-full">
-            {meta.roleBadgeEn}
-          </span>
-          <PhotoFrame
-            validPhotoUrl={safePhotoUrl}
-            meta={meta}
-            onPhotoError={onPhotoError}
-            className="w-[72px] h-[84px] p-0.5 rounded-xl bg-white shadow-md border-2 border-amber-300"
-            imgClassName="w-full h-full object-cover rounded-lg"
-            fallbackBg="#fef2f2"
-          />
-          <span className="text-[7.5px] font-mono font-bold text-amber-100 truncate max-w-full tabular-nums">
-            {meta.idValue}
-          </span>
-        </div>
+        <div className="flex-1 flex min-h-0 relative">
+          {/* Left Gold-Embossed Mashrabiya Vertical Ribbon */}
+          <div
+            className="w-[100px] shrink-0 flex flex-col items-center justify-between py-2.5 px-2 text-white relative overflow-hidden"
+            style={{ background: `linear-gradient(180deg, ${palette.headerStart}, ${palette.headerEnd})` }}
+          >
+            <MashrabiyaLatticeOverlay stroke={palette.goldFoil} opacity={0.26} />
+            <div className="absolute inset-y-0 right-0 w-[2px]" style={{ backgroundColor: palette.goldFoil }} />
 
-        {/* Right Content Canvas */}
-        <div className="flex-1 min-w-0 p-3 flex flex-col justify-between">
-          <div className="flex items-center gap-2 pb-1.5 border-b" style={{ borderColor: palette.borderTint }}>
-            {logoUrl && (
-              <img
-                src={logoUrl}
-                alt="Logo"
-                className="w-7 h-7 object-contain shrink-0"
-                referrerPolicy="no-referrer"
-                onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+            <span
+              className="relative z-10 text-[7.2px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-xs border"
+              style={{
+                backgroundColor: 'rgba(0,0,0,0.25)',
+                borderColor: `${palette.goldFoil}85`,
+                color: palette.goldFoil,
+              }}
+            >
+              {meta.roleBadgeEn}
+            </span>
+
+            <div
+              className="relative z-10 p-[2px] rounded-t-[26px] rounded-b-lg shadow-md"
+              style={{ background: `linear-gradient(145deg, ${palette.goldFoil}, #fff7d6, ${palette.accent})` }}
+            >
+              <PhotoFrame
+                validPhotoUrl={safePhotoUrl}
+                meta={meta}
+                onPhotoError={onPhotoError}
+                className="w-[70px] h-[82px] p-0.5 rounded-t-[24px] rounded-b-md bg-white"
+                imgClassName="w-full h-full object-cover rounded-t-[22px] rounded-b-sm"
+                fallbackBg="#faf6ec"
               />
-            )}
-            <div className="min-w-0">
-              <h3 className="text-[10.5px] font-bold leading-tight truncate" style={{ color: palette.primary }}>
-                {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
-              </h3>
-              <p className="text-[7.5px] text-slate-500 truncate">{meta.roleBadgeBn}</p>
+            </div>
+
+            <span
+              className="relative z-10 text-[7.2px] font-mono font-bold truncate max-w-full tabular-nums"
+              style={{ color: palette.goldFoil }}
+            >
+              {meta.idValue}
+            </span>
+          </div>
+
+          {/* Right Ivory Archival Canvas */}
+          <div className="flex-1 min-w-0 p-3 flex flex-col justify-between relative">
+            <div className="absolute right-1.5 bottom-1 pointer-events-none">
+              <RubElHizbWatermark color={palette.accent} opacity={0.07} size={104} />
+            </div>
+
+            <div
+              className="flex items-center gap-2 pb-1.5 border-b relative z-10"
+              style={{ borderColor: palette.borderTint }}
+            >
+              {logoUrl && (
+                <img
+                  src={logoUrl}
+                  alt="Logo"
+                  className="w-7 h-7 object-contain shrink-0"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = 'none';
+                  }}
+                />
+              )}
+              <div className="min-w-0">
+                <h3 className="text-[10.5px] font-bold leading-tight truncate" style={{ color: palette.primary }}>
+                  {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
+                </h3>
+                <p className="text-[7.2px] font-semibold truncate" style={{ color: palette.accent }}>
+                  {meta.roleBadgeBn}
+                </p>
+              </div>
+            </div>
+
+            <div className="my-0.5 relative z-10">
+              <h2 className="text-[14px] font-bold text-slate-900 leading-tight truncate">{meta.nameBn}</h2>
+              <p className="text-[8.8px] font-semibold truncate" style={{ color: palette.accent }}>
+                {meta.subtitle}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 text-[8.2px] relative z-10">
+              {meta.fields.map((f, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-lg px-2 py-1 border min-w-0"
+                  style={{ backgroundColor: `${palette.surfaceTint}e5`, borderColor: palette.borderTint }}
+                >
+                  <span className="text-[6.8px] text-slate-500 block">{f.label}</span>
+                  <span
+                    className="font-bold block truncate tabular-nums"
+                    style={{ color: f.highlight ? '#9f1239' : '#0f172a' }}
+                  >
+                    {f.value}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
-
-          <div className="my-1">
-            <h2 className="text-[14px] font-bold text-slate-900 leading-tight truncate">{meta.nameBn}</h2>
-            <p className="text-[9px] font-semibold truncate" style={{ color: palette.accent }}>
-              {meta.subtitle}
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-1.5 text-[8.5px]">
-            {meta.fields.map((f, idx) => (
-              <div
-                key={idx}
-                className="rounded-lg px-2 py-1 border min-w-0"
-                style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderTint }}
-              >
-                <span className="text-[7px] text-slate-500 block">{f.label}</span>
-                <span
-                  className="font-bold block truncate tabular-nums"
-                  style={{ color: f.highlight ? palette.primary : '#0f172a' }}
-                >
-                  {f.value}
-                </span>
-              </div>
-            ))}
-          </div>
         </div>
+
+        <SecurityFriezeBand primary={palette.headerStart} accent={palette.goldFoil} height={8} />
       </div>
 
       <HorizontalBackCard
         palette={palette}
+        patternKind={templateMeta.patternKind}
         meta={meta}
         institution={institution}
         qrDataUrl={qrDataUrl}

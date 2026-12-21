@@ -21,40 +21,16 @@ export const PublicDownloadsTab: React.FC<PublicDownloadsTabProps> = ({
   const instDownloads = (downloads || []).filter(
     (d) => (d.institution_id || 'inst-001') === currentInstId
   );
-  const items =
-    instDownloads.length > 0
-      ? instDownloads.map((d) => ({
-          id: d.id,
-          title: d.title,
-          type: d.category,
-          size: d.file_size,
-          date: d.upload_date,
-          file_name: d.file_name,
-          file_url: d.file_url,
-          description: d.description,
-        }))
-      : [
-          {
-            id: 'fallback-1',
-            title: `${institution.name_bn} — ভর্তি আবেদন ফরম ও নির্দেশিকা ${institution.current_session || new Date().getFullYear()}`,
-            type: 'Form',
-            size: '১.২ মেগাবাইট',
-            date: `${institution.current_session || new Date().getFullYear()}`,
-            file_name: `${(institution.code || 'inst').toLowerCase()}_admission_form.html`,
-            file_url: undefined,
-            description: 'অনলাইন ও অফলাইন ভর্তির নিয়মাবলী ও প্রয়োজনীয় কাগজপত্রের তালিকা।',
-          },
-          {
-            id: 'fallback-2',
-            title: `${institution.name_bn} — বার্ষিক পাঠ্যক্রম ও একাডেমিক সিলেবাস ${institution.current_session || new Date().getFullYear()}`,
-            type: 'Syllabus',
-            size: '২.৪ মেগাবাইট',
-            date: `${institution.current_session || new Date().getFullYear()}`,
-            file_name: `${(institution.code || 'inst').toLowerCase()}_syllabus.html`,
-            file_url: undefined,
-            description: 'সকল শ্রেণি ও বিভাগের নির্ধারিত পাঠ্যবই ও মানবণ্টন।',
-          },
-        ];
+  const items = instDownloads.map((d) => ({
+    id: d.id,
+    title: d.title,
+    type: d.category,
+    size: d.file_size,
+    date: d.upload_date,
+    file_name: d.file_name,
+    file_url: d.file_url,
+    description: d.description,
+  }));
 
   return (
     <main className="max-w-6xl mx-auto px-4 py-8 space-y-6 animate-in fade-in duration-300">
@@ -71,6 +47,17 @@ export const PublicDownloadsTab: React.FC<PublicDownloadsTabProps> = ({
           </p>
         </div>
 
+        {items.length === 0 ? (
+          <div className="py-12 px-6 text-center rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+            <FileText className="w-10 h-10 mx-auto text-slate-400" />
+            <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
+              এখনো কোনো ডাউনলোডযোগ্য ফাইল প্রকাশিত হয়নি
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              প্রতিষ্ঠান প্রশাসক ওয়েবসাইট CMS ডাউনলোড সেন্টারে ফরম, সিলেবাস বা প্রসপেক্টাস যুক্ত করলে তা স্বয়ংক্রিয়ভাবে এখানে প্রদর্শিত হবে।
+            </p>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {items.map((item) => (
             <div
@@ -118,7 +105,7 @@ export const PublicDownloadsTab: React.FC<PublicDownloadsTabProps> = ({
                         `<tr><td style="padding:6px 10px;border:1px solid #cbd5e1;">${escapeHtmlText(c.name_bn)}</td><td style="padding:6px 10px;border:1px solid #cbd5e1;">৳${escapeHtmlText(c.admission_fee || 0)}</td><td style="padding:6px 10px;border:1px solid #cbd5e1;">৳${escapeHtmlText(c.monthly_tuition_fee || 0)}</td></tr>`
                     )
                     .join('');
-                  const htmlDoc = `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"/><title>${escapeHtmlText(item.title)}</title><style>body{font-family:sans-serif;padding:32px;color:#0f172a;max-width:800px;margin:0 auto;}h1{margin:0 0 4px;color:${safeColor};}table{width:100%;border-collapse:collapse;margin-top:16px;}</style></head><body><h1>${escapeHtmlText(institution.name_bn)}</h1><p>${escapeHtmlText(institution.name_en)} | EIIN/Code: ${escapeHtmlText(institution.eiin_or_reg_no || institution.code)}</p><p>${escapeHtmlText(institution.address_bn || institution.address)} | ফোন: ${escapeHtmlText(institution.phone)}</p><hr/><h2>${escapeHtmlText(item.title)}</h2><p>ক্যাটাগরি: ${escapeHtmlText(item.type)} | প্রকাশের তারিখ: ${escapeHtmlText(item.date)}</p><p>${escapeHtmlText(item.description || '')}</p><h3>শ্রেণি ও ফি কাঠামো (${escapeHtmlText(institution.current_session || new Date().getFullYear())})</h3><table><thead><tr><th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">শ্রেণি</th><th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">ভর্তি ফি</th><th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">মাসিক বেতন</th></tr></thead><tbody>${classRows}</tbody></table><p style="margin-top:24px;font-size:12px;color:#475569;">স্বাক্ষরিত: ${escapeHtmlText(institution.principal_name)} (${escapeHtmlText(institution.principal_designation || 'প্রধান')})</p></body></html>`;
+                  const htmlDoc = `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"/><title>${escapeHtmlText(item.title)}</title><style>body{font-family:sans-serif;padding:32px;color:#0f172a;max-width:800px;margin:0 auto;}h1{margin:0 0 4px;color:${safeColor};}table{width:100%;border-collapse:collapse;margin-top:16px;}</style></head><body><h1>${escapeHtmlText(institution.name_bn)}</h1><p>${escapeHtmlText(institution.name_en)} | EIIN/Code: ${escapeHtmlText(institution.eiin_or_reg_no || institution.code)}</p><p>${escapeHtmlText(institution.address_bn || institution.address)} | ফোন: ${escapeHtmlText(institution.phone || 'নির্ধারিত নয়')}</p><hr/><h2>${escapeHtmlText(item.title)}</h2><p>ক্যাটাগরি: ${escapeHtmlText(item.type)} | প্রকাশের তারিখ: ${escapeHtmlText(item.date)}</p><p>${escapeHtmlText(item.description || '')}</p><h3>শ্রেণি ও ফি কাঠামো (${escapeHtmlText(institution.current_session || new Date().getFullYear())})</h3><table><thead><tr><th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">শ্রেণি</th><th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">ভর্তি ফি</th><th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">মাসিক বেতন</th></tr></thead><tbody>${classRows}</tbody></table><p style="margin-top:24px;font-size:12px;color:#475569;">স্বাক্ষরিত: ${escapeHtmlText(institution.principal_name)} (${escapeHtmlText(institution.principal_designation || 'প্রধান')})</p></body></html>`;
                   const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement('a');
@@ -138,6 +125,7 @@ export const PublicDownloadsTab: React.FC<PublicDownloadsTabProps> = ({
             </div>
           ))}
         </div>
+        )}
       </div>
     </main>
   );

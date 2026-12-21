@@ -34,6 +34,19 @@ export const extractNonSecretSessionMarker = (token: string | null | undefined):
   return `sid:${raw.length}:${raw.slice(-8)}`;
 };
 
+/**
+ * Checks whether a client-side session marker (`sid:...`) or signed session token (`cdh_sess.v1....`)
+ * represents an active authenticated session.
+ */
+export const isValidSessionMarker = (value: string | null | undefined): boolean => {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return (
+    (trimmed.startsWith('sid:') && trimmed.length > 4) ||
+    (trimmed.startsWith('cdh_sess.v1.') && trimmed.length > 16)
+  );
+};
+
 // Keys that can be safely evicted if storage quota is exceeded
 const PURGEABLE_KEYS = [
   'cdhnms_db_snapshots',
@@ -195,11 +208,32 @@ export const getApiHeaders = (
 };
 
 let pendingSessionRefresh: Promise<string | null> | null = null;
+let lastSessionRefreshFailedAt = 0;
+let lastSessionExpiredEventAt = 0;
+const SESSION_REFRESH_FAILURE_COOLDOWN_MS = 4000;
+const SESSION_EXPIRED_EVENT_THROTTLE_MS = 3000;
+
+export const resetSessionRefreshCooldown = (): void => {
+  lastSessionRefreshFailedAt = 0;
+  lastSessionExpiredEventAt = 0;
+};
+
+const notifySessionExpired = (status: number): void => {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastSessionExpiredEventAt < SESSION_EXPIRED_EVENT_THROTTLE_MS) return;
+  lastSessionExpiredEventAt = now;
+  window.dispatchEvent(
+    new CustomEvent('cdhnms_session_expired', {
+      detail: { status },
+    })
+  );
+};
 
 /**
  * Ensures a valid HMAC-SHA256 server session token is present in safeStorage.
  * If missing or forceRefresh is true (e.g. after a 401 response), automatically re-issues
- * a signed session token from /api/auth/session using the current user's stored session proof.
+ * a signed session token from /api/auth/session using the current user's HttpOnly session cookie.
  */
 export const ensureServerSessionToken = async (
   institutionId?: string,
@@ -212,6 +246,14 @@ export const ensureServerSessionToken = async (
 
   // Clean up any legacy authProof artifact from older builds
   safeStorage.removeItem('cdhnms_session_auth_proof');
+
+  if (
+    !forceRefresh &&
+    lastSessionRefreshFailedAt > 0 &&
+    Date.now() - lastSessionRefreshFailedAt < SESSION_REFRESH_FAILURE_COOLDOWN_MS
+  ) {
+    return null;
+  }
 
   if (pendingSessionRefresh) {
     return pendingSessionRefresh;
@@ -259,6 +301,7 @@ export const ensureServerSessionToken = async (
       if (res.ok) {
         const data = await res.json();
         if (data?.success && data.sessionToken) {
+          lastSessionRefreshFailedAt = 0;
           const sessionMarker =
             typeof data?.session?.sessionId === 'string' && data.session.sessionId.trim()
               ? `sid:${data.session.sessionId.trim()}`
@@ -276,7 +319,53 @@ export const ensureServerSessionToken = async (
           return data.sessionToken as string;
         }
       } else if (res.status === 401 || res.status === 403) {
+        // Silent recovery for Firebase Auth users (e.g. Google/Email sign-in) whose server cookie expired
+        try {
+          const { auth } = await import('../lib/firebase-client');
+          const fbUser = auth?.currentUser;
+          if (fbUser) {
+            const idToken = await fbUser.getIdToken(true);
+            if (idToken) {
+              const fbRes = await fetch('/api/users/login', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'XMLHttpRequest',
+                  'x-institution-id': targetInst,
+                  Authorization: `Bearer ${idToken}`,
+                },
+                body: JSON.stringify({ institution_id: targetInst }),
+              });
+              if (fbRes.ok) {
+                const fbData = await fbRes.json();
+                if (fbData?.success && fbData.sessionToken) {
+                  lastSessionRefreshFailedAt = 0;
+                  const sessionMarker =
+                    typeof fbData?.session?.sessionId === 'string' && fbData.session.sessionId.trim()
+                      ? `sid:${fbData.session.sessionId.trim()}`
+                      : extractNonSecretSessionMarker(fbData.sessionToken);
+                  safeStorage.setItem('cdhnms_current_session_token', fbData.sessionToken);
+                  safeStorage.setItem(`cdhnms_active_session_${uid}`, sessionMarker);
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(
+                      new CustomEvent('cdhnms_session_token_refreshed', {
+                        detail: { uid, sessionToken: sessionMarker },
+                      })
+                    );
+                  }
+                  invalidateSettingsBundleCache(targetInst);
+                  return fbData.sessionToken as string;
+                }
+              }
+            }
+          }
+        } catch {
+          // Proceed to clean session-expired notification
+        }
+        lastSessionRefreshFailedAt = Date.now();
         safeStorage.removeItem('cdhnms_current_session_token');
+        notifySessionExpired(res.status);
         return null;
       }
     } catch {

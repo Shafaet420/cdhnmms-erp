@@ -14,6 +14,8 @@ import {
 import { resolveAuthorizedTenantId } from '../serverHelpers.ts';
 import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import { rateLimiter } from '../../middleware/security.ts';
+import { getServerGeminiClient } from '../geminiClient.ts';
 import {
   EXAM_FINAL_AUTHORITY_ROLES,
   EXAM_MARKS_WRITE_ROLES,
@@ -632,6 +634,332 @@ export function registerExamAdvancedRoutes(app: Express) {
         return res.status(500).json({
           success: false,
           error: toSafeClientError(error, 'প্রশ্নব্যাংক সংরক্ষণ করা যায়নি।'),
+        });
+      }
+    }
+  );
+
+  // -------------------------------------------------------------
+  // 4. Real Server-Side Gemini AI Question Paper Generator
+  // -------------------------------------------------------------
+  app.post(
+    '/api/exams/ai-generate-paper',
+    rateLimiter(60000, 12, 'ai_question_paper'),
+    verifyTenantGuard,
+    requireRoles(EXAM_MARKS_WRITE_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        const tenantId = resolveAuthorizedTenantId(req);
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+
+        const examName = String(body.examName || '').trim().slice(0, 120);
+        const classId = String(body.classId || '').trim().slice(0, 60);
+        const subjectId = String(body.subjectId || '').trim().slice(0, 60);
+        const className = String(body.className || 'নির্বাচিত শ্রেণি').trim().slice(0, 80);
+        const subjectName = String(body.subjectName || 'পাঠ্য বিষয়').trim().slice(0, 100);
+        const subjectCode = String(body.subjectCode || '১০১').trim().slice(0, 30);
+        const examDuration = String(body.examDuration || '২ ঘণ্টা ৩০ মিনিট').trim().slice(0, 60);
+        const syllabusTopic = String(body.syllabusTopic || '').trim().slice(0, 400);
+        const isMadrasa = Boolean(body.isMadrasa);
+        const paperFormat = (['mixed', 'cq_only', 'mcq_only', 'madrasah_special'].includes(String(body.paperFormat))
+          ? String(body.paperFormat)
+          : 'mixed') as 'mixed' | 'cq_only' | 'mcq_only' | 'madrasah_special';
+        const difficultyRatio = (['standard', 'easy', 'hard'].includes(String(body.difficultyRatio))
+          ? String(body.difficultyRatio)
+          : 'standard') as 'standard' | 'easy' | 'hard';
+        const fullMarks = Math.max(10, Math.min(200, Math.round(Number(body.fullMarks) || 100)));
+
+        if (!examName) {
+          return res.status(400).json({
+            success: false,
+            error: 'অনুগ্রহ করে পরীক্ষার নাম প্রদান করুন।',
+          });
+        }
+
+        const wantCq = paperFormat !== 'mcq_only';
+        const wantMcq = paperFormat !== 'cq_only';
+        const wantShort = paperFormat === 'mixed' || paperFormat === 'madrasah_special';
+
+        const cqTarget = wantCq ? Math.max(1, Math.min(8, Math.round(Number(body.cqCount) || 4))) : 0;
+        const mcqTarget = wantMcq ? Math.max(1, Math.min(15, Math.round(Number(body.mcqCount) || 8))) : 0;
+        const shortTarget = wantShort ? Math.max(1, Math.min(8, Math.round(Number(body.shortCount) || 4))) : 0;
+
+        const sampleRefs = Array.isArray(body.sampleQuestions)
+          ? body.sampleQuestions
+              .slice(0, 6)
+              .map((s: unknown) => String(s || '').trim().slice(0, 180))
+              .filter(Boolean)
+          : [];
+
+        let ai;
+        try {
+          ai = getServerGeminiClient();
+        } catch {
+          return res.status(503).json({
+            success: false,
+            error: 'সার্ভারে Gemini AI সেবা বর্তমানে কনফিগার করা নেই। প্রতিষ্ঠানের প্রশ্নব্যাংক মোড ব্যবহার করুন অথবা পরে চেষ্টা করুন।',
+          });
+        }
+
+        const difficultyLabel =
+          difficultyRatio === 'easy'
+            ? 'সহজ ও মৌলিক ধারণাভিত্তিক'
+            : difficultyRatio === 'hard'
+            ? 'উচ্চতর দক্ষতা ও মেধাভিত্তিক'
+            : 'সুষম (সহজ, মাঝারি ও কঠিন সমন্বিত)';
+
+        const promptLines = [
+          `বাংলাদেশের ${isMadrasa ? 'মাদরাসা শিক্ষাবোর্ড / ইসলামিক' : 'জাতীয় শিক্ষাক্রম (NCTB)'} মানদণ্ডে একটি সম্পূর্ণ পরীক্ষার প্রশ্নপত্র তৈরি করো।`,
+          `পরীক্ষার নাম: ${examName}`,
+          `শ্রেণি: ${className}`,
+          `বিষয়: ${subjectName} (কোড: ${subjectCode})`,
+          `পূর্ণমান: ${fullMarks}, সময়: ${examDuration}`,
+          `কঠিন্যের মাত্রা: ${difficultyLabel}`,
+          syllabusTopic ? `নির্দিষ্ট অধ্যায় / সিলেবাস নির্দেশনা: ${syllabusTopic}` : '',
+          `প্রয়োজনীয় প্রশ্নসংখ্যা:`,
+          `- সৃজনশীল (CQ): ${cqTarget}টি (প্রতিটিতে উদ্দীপক ও ক=১, খ=২, গ=৩, ঘ=৪ নম্বরের ৪টি উপপ্রশ্ন থাকবে)`,
+          `- বহুনির্বাচনী (MCQ): ${mcqTarget}টি (প্রতিটিতে ক, খ, গ, ঘ এই ৪টি অপশন ও ঠিক ১টি সঠিক উত্তর থাকবে)`,
+          `- সংক্ষিপ্ত / ${isMadrasa ? 'তাহফিজ ও ব্যাখ্যামূলক' : 'ব্যাখ্যামূলক'} প্রশ্ন: ${shortTarget}টি (প্রতিটি ২ বা ৫ নম্বরের)`,
+          sampleRefs.length > 0
+            ? `প্রতিষ্ঠানের নিজস্ব প্রশ্নব্যাংকের স্টাইল রেফারেন্স (হুবহু কপি না করে মানদণ্ড অনুসরণ করো):\n${sampleRefs.map((q: string, idx: number) => `${idx + 1}. ${q}`).join('\n')}`
+            : '',
+          'সব টেক্সট শুদ্ধ ও প্রাঞ্জল বাংলায় লেখো (ইংরেজি বা আরবি বিষয় হলে সংশ্লিষ্ট ভাষা যথাযথভাবে ব্যবহার করো)।',
+        ].filter(Boolean);
+
+        const responseSchema = {
+          type: 'object',
+          properties: {
+            general_instructions: {
+              type: 'array',
+              items: { type: 'string' },
+            },
+            answer_rubric: { type: 'string' },
+            cq_questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  chapter: { type: 'string' },
+                  difficulty: { type: 'string', enum: ['সহজ', 'মাঝারি', 'কঠিন'] },
+                  stimulus: { type: 'string' },
+                  question_text: { type: 'string' },
+                  marks: { type: 'integer' },
+                  model_answer: { type: 'string' },
+                  sub_questions: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        label: { type: 'string' },
+                        text: { type: 'string' },
+                        marks: { type: 'integer' },
+                      },
+                      required: ['label', 'text', 'marks'],
+                    },
+                  },
+                },
+                required: ['chapter', 'difficulty', 'stimulus', 'question_text', 'marks', 'sub_questions'],
+              },
+            },
+            mcq_questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  chapter: { type: 'string' },
+                  difficulty: { type: 'string', enum: ['সহজ', 'মাঝারি', 'কঠিন'] },
+                  question_text: { type: 'string' },
+                  correct_key: { type: 'string', enum: ['ক', 'খ', 'গ', 'ঘ'] },
+                  options: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        key: { type: 'string' },
+                        text: { type: 'string' },
+                      },
+                      required: ['key', 'text'],
+                    },
+                  },
+                },
+                required: ['chapter', 'difficulty', 'question_text', 'correct_key', 'options'],
+              },
+            },
+            short_questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  chapter: { type: 'string' },
+                  difficulty: { type: 'string', enum: ['সহজ', 'মাঝারি', 'কঠিন'] },
+                  question_text: { type: 'string' },
+                  marks: { type: 'integer' },
+                  model_answer: { type: 'string' },
+                },
+                required: ['chapter', 'difficulty', 'question_text', 'marks'],
+              },
+            },
+          },
+          required: ['general_instructions', 'answer_rubric', 'cq_questions', 'mcq_questions', 'short_questions'],
+        };
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction:
+            'You are an experienced Bangladeshi school and madrasah curriculum exam paper setter. Output strictly valid JSON matching the requested schema.',
+          input: promptLines.join('\n'),
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: responseSchema,
+          },
+          store: false,
+        });
+
+        const rawText = String(interaction.output_text || '').trim();
+        if (!rawText) {
+          return res.status(502).json({
+            success: false,
+            error: 'Gemini AI থেকে কোনো প্রশ্নপত্র পাওয়া যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
+          });
+        }
+
+        let parsed: any;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          return res.status(502).json({
+            success: false,
+            error: 'Gemini AI থেকে প্রাপ্ত প্রশ্নপত্রের ফরম্যাট যাচাই করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+          });
+        }
+
+        const nowTs = Date.now();
+        const normalizeDiff = (v: unknown): 'সহজ' | 'মাঝারি' | 'কঠিন' =>
+          v === 'সহজ' || v === 'কঠিন' ? v : 'মাঝারি';
+
+        const cqQuestions = (Array.isArray(parsed.cq_questions) ? parsed.cq_questions : [])
+          .slice(0, cqTarget)
+          .map((q: any, idx: number) => ({
+            id: `qb-ai-cq-${nowTs}-${idx}`,
+            institution_id: tenantId,
+            class_id: classId,
+            subject_id: subjectId,
+            chapter: String(q?.chapter || syllabusTopic || 'পাঠ্যবই').trim().slice(0, 120),
+            type: 'CQ' as const,
+            difficulty: normalizeDiff(q?.difficulty),
+            bloom: 'প্রয়োগমূলক' as const,
+            marks: Math.max(1, Math.min(20, Number(q?.marks) || 10)),
+            stimulus: String(q?.stimulus || '').trim().slice(0, 1500),
+            question_text: String(q?.question_text || 'উদ্দীপকটি পড়ে নিচের প্রশ্নগুলোর উত্তর দাও:').trim().slice(0, 500),
+            model_answer: String(q?.model_answer || '').trim().slice(0, 1500) || undefined,
+            sub_questions: Array.isArray(q?.sub_questions) && q.sub_questions.length > 0
+              ? q.sub_questions.slice(0, 4).map((sq: any, sIdx: number) => ({
+                  label: String(sq?.label || ['ক', 'খ', 'গ', 'ঘ'][sIdx] || 'ক').slice(0, 6),
+                  text: String(sq?.text || '').trim().slice(0, 400),
+                  marks: Math.max(1, Math.min(10, Number(sq?.marks) || sIdx + 1)),
+                }))
+              : undefined,
+          }))
+          .filter((q: any) => Boolean(q.question_text));
+
+        const mcqQuestions = (Array.isArray(parsed.mcq_questions) ? parsed.mcq_questions : [])
+          .slice(0, mcqTarget)
+          .map((q: any, idx: number) => {
+            const correctKey = ['ক', 'খ', 'গ', 'ঘ'].includes(String(q?.correct_key)) ? String(q.correct_key) : 'ক';
+            const keys = ['ক', 'খ', 'গ', 'ঘ'];
+            const rawOpts = Array.isArray(q?.options) ? q.options.slice(0, 4) : [];
+            const options = keys.map((k, oIdx) => {
+              const found = rawOpts.find((o: any) => String(o?.key || '').trim() === k) || rawOpts[oIdx];
+              return {
+                key: k,
+                text: String(found?.text || `অপশন ${k}`).trim().slice(0, 200),
+                isCorrect: k === correctKey,
+              };
+            });
+            return {
+              id: `qb-ai-mcq-${nowTs}-${idx}`,
+              institution_id: tenantId,
+              class_id: classId,
+              subject_id: subjectId,
+              chapter: String(q?.chapter || syllabusTopic || 'পাঠ্যবই').trim().slice(0, 120),
+              type: 'MCQ' as const,
+              difficulty: normalizeDiff(q?.difficulty),
+              bloom: 'জ্ঞানমূলক' as const,
+              marks: 1,
+              question_text: String(q?.question_text || '').trim().slice(0, 500),
+              options,
+            };
+          })
+          .filter((q: any) => Boolean(q.question_text));
+
+        const shortQuestions = (Array.isArray(parsed.short_questions) ? parsed.short_questions : [])
+          .slice(0, shortTarget)
+          .map((q: any, idx: number) => ({
+            id: `qb-ai-short-${nowTs}-${idx}`,
+            institution_id: tenantId,
+            class_id: classId,
+            subject_id: subjectId,
+            chapter: String(q?.chapter || syllabusTopic || 'পাঠ্যবই').trim().slice(0, 120),
+            type: (isMadrasa && paperFormat === 'madrasah_special' ? 'Tahfiz' : 'Short') as 'Tahfiz' | 'Short',
+            difficulty: normalizeDiff(q?.difficulty),
+            bloom: 'অনুধাবনমূলক' as const,
+            marks: Math.max(1, Math.min(10, Number(q?.marks) || 2)),
+            question_text: String(q?.question_text || '').trim().slice(0, 500),
+            model_answer: String(q?.model_answer || '').trim().slice(0, 1000) || undefined,
+          }))
+          .filter((q: any) => Boolean(q.question_text));
+
+        const generalInstructions = Array.isArray(parsed.general_instructions) && parsed.general_instructions.length > 0
+          ? parsed.general_instructions
+              .slice(0, 6)
+              .map((s: unknown) => String(s || '').trim().slice(0, 240))
+              .filter(Boolean)
+          : ['প্রশ্নপত্রের ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।', 'সকল প্রশ্নের উত্তর স্পষ্ট ও পরিচ্ছন্ন হস্তাক্ষরে দাও।'];
+
+        const paper = {
+          id: `paper-ai-${nowTs}`,
+          institution_id: tenantId,
+          title: `${examName} - ${subjectName} প্রশ্নপত্র`,
+          class_name: className,
+          subject_name: subjectName,
+          subject_code: subjectCode,
+          exam_name: examName,
+          duration: examDuration,
+          full_marks: fullMarks,
+          general_instructions: generalInstructions,
+          cq_questions: cqQuestions,
+          mcq_questions: mcqQuestions,
+          short_questions: shortQuestions,
+          answer_rubric:
+            String(parsed.answer_rubric || '').trim().slice(0, 1500) ||
+            `Gemini AI নির্মিত মূল্যায়ন নির্দেশিকা: ${subjectName} (${examName})`,
+          created_at: new Date().toISOString().split('T')[0],
+        };
+
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'CREATE',
+          module: 'AIQuestionGenerator',
+          target_id: paper.id,
+          details: `Gemini AI দিয়ে প্রশ্নপত্র তৈরি: ${subjectName} (${className}) — CQ: ${cqQuestions.length}, MCQ: ${mcqQuestions.length}, সংক্ষিপ্ত: ${shortQuestions.length}`,
+          severity: 'info',
+          compliance_tag: 'AI_QUESTION_PAPER_GENERATED',
+        });
+
+        return res.json({
+          success: true,
+          data: {
+            paper,
+            generatedQuestions: [...cqQuestions, ...mcqQuestions, ...shortQuestions],
+          },
+        });
+      } catch (error: any) {
+        console.error('Gemini AI question generation error:', error);
+        return res.status(502).json({
+          success: false,
+          error: toSafeClientError(error, 'Gemini AI দিয়ে প্রশ্নপত্র তৈরি করতে সমস্যা হয়েছে। অনুগ্রহ করে পরে আবার চেষ্টা করুন।'),
         });
       }
     }

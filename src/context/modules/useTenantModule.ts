@@ -437,19 +437,26 @@ export const useTenantActions = ({
                 if (apiItem && apiTime >= pendingTime) {
                   safeStorage.removeItem(pendingKey);
                 } else {
-                  fetchWithAuthRetry(
-                    `/api/institutions/${encodeURIComponent(targetId)}`,
-                    {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: pendingRaw,
-                    },
-                    targetId
-                  )
-                    .then((r) => {
-                      if (r.ok) safeStorage.removeItem(pendingKey);
-                    })
-                    .catch(() => {});
+                  const hasLoggedInSession = Boolean(safeStorage.getItem('cdhnms_user_details'));
+                  if (hasLoggedInSession) {
+                    fetchWithAuthRetry(
+                      `/api/institutions/${encodeURIComponent(targetId)}`,
+                      {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: pendingRaw,
+                      },
+                      targetId
+                    )
+                      .then((r) => {
+                        if (r.ok || (r.status >= 400 && r.status < 500 && r.status !== 401)) {
+                          safeStorage.removeItem(pendingKey);
+                        }
+                      })
+                      .catch(() => {});
+                  } else {
+                    safeStorage.removeItem(pendingKey);
+                  }
                   return { ...prev, ...(apiItem || {}), ...pendingInst };
                 }
               } catch {
@@ -473,14 +480,33 @@ export const useTenantActions = ({
       .finally(() => {
         setIsTenantHydrated(true);
       });
+  }, [isSuperAdminUser, currentUserRole, currentUserDetails?.id, isDomainBound]);
+
+  // Hydrate Website Config on mount, login change, and institution switch (including guest URL hash switches)
+  useEffect(() => {
+    let isCancelled = false;
+
+    const shouldAcceptIncomingConfig = (incoming: any, existing: any): boolean => {
+      if (!incoming || typeof incoming !== 'object') return false;
+      if (!existing?.updated_at) return true;
+      if (!incoming.updated_at) return false;
+      return String(incoming.updated_at) >= String(existing.updated_at);
+    };
 
     if (isSuperAdminUser) {
-      fetch('/api/website-config/all', { headers })
+      const superTenantId = activeInstitutionId || institutionRef.current?.id || 'inst-001';
+      fetchWithAuthRetry('/api/website-config/all', {}, superTenantId)
         .then((res) => res.json())
         .then((data) => {
+          if (isCancelled) return;
           if (data.success && data.data && typeof data.data === 'object') {
             setAllWebsiteConfigs((prev) => {
-              const merged = { ...prev, ...data.data };
+              const merged = { ...prev };
+              for (const [instKey, incomingCfg] of Object.entries(data.data as Record<string, WebsiteConfig>)) {
+                if (shouldAcceptIncomingConfig(incomingCfg, prev[instKey])) {
+                  merged[instKey] = incomingCfg;
+                }
+              }
               safeStorage.setItem('cdhnms_all_website_configs', JSON.stringify(merged));
               return merged;
             });
@@ -493,11 +519,18 @@ export const useTenantActions = ({
         activeInstitutionId ||
         institutionRef.current?.id ||
         'inst-001';
-      fetch('/api/website-config', { headers: getApiHeaders(targetTenantId) })
+      fetch('/api/website-config', {
+        credentials: 'same-origin',
+        headers: getApiHeaders(targetTenantId),
+      })
         .then((res) => res.json())
         .then((data) => {
+          if (isCancelled) return;
           if (data.success && data.data && typeof data.data === 'object') {
             setAllWebsiteConfigs((prev) => {
+              if (!shouldAcceptIncomingConfig(data.data, prev[targetTenantId])) {
+                return prev;
+              }
               const merged = { ...prev, [targetTenantId]: data.data };
               safeStorage.setItem('cdhnms_all_website_configs', JSON.stringify(merged));
               return merged;
@@ -506,7 +539,11 @@ export const useTenantActions = ({
         })
         .catch((err) => console.warn('Sync from /api/website-config skipped:', err));
     }
-  }, [isSuperAdminUser, currentUserRole, currentUserDetails?.id, isDomainBound]);
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isSuperAdminUser, currentUserRole, currentUserDetails?.id, currentUserDetails?.institution_id, activeInstitutionId, institution?.id, isDomainBound]);
 
   // URL Routing & Tenant Sync Effect (handles #/inst/:id on preview hosts and keeps clean URLs on custom domains)
   useEffect(() => {
@@ -572,6 +609,8 @@ export const useTenantActions = ({
       activeInstitutionId ||
       'inst-001';
     const nowIso = new Date().toISOString();
+    const previousInst = latestInst;
+    const previousInstitutions = institutions;
     const next = { ...latestInst, ...updated, id: targetId, updated_at: updated?.updated_at || nowIso };
     institutionRef.current = next;
     const pendingKey = `cdhnms_inst_pending_${targetId}`;
@@ -638,12 +677,39 @@ export const useTenantActions = ({
           }
           return true;
         }
+        const errJson = await res.json().catch(() => null);
+        if (res.status >= 400 && res.status < 500) {
+          safeStorage.removeItem(pendingKey);
+          if (previousInst) {
+            institutionRef.current = previousInst;
+            setInstitution(previousInst);
+            safeStorage.setItem('cdhnms_institution', JSON.stringify(previousInst));
+          }
+          if (Array.isArray(previousInstitutions) && previousInstitutions.length > 0) {
+            setInstitutions(previousInstitutions);
+            safeStorage.setItem('cdhnms_institutions', JSON.stringify(previousInstitutions));
+          }
+          if (res.status !== 401) {
+            const msg =
+              errJson?.error ||
+              (res.status === 429
+                ? 'অতিরিক্ত অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
+                : 'সার্ভারে সেটিংস সংরক্ষণ অনুমোদিত হয়নি। অনুগ্রহ করে তথ্য যাচাই করুন।');
+            showToast(msg, 'error');
+          }
+        } else {
+          showToast(
+            errJson?.error || 'সার্ভারে সেটিংস সংরক্ষণে সাময়িক ত্রুটি হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+            'error'
+          );
+        }
         break;
       } catch (err) {
         if (attempt === 0) {
           await new Promise((resolve) => setTimeout(resolve, 600));
         } else {
           console.warn('Institution saved locally; server API sync deferred:', err);
+          showToast('সার্ভারের সাথে সংযোগ পাওয়া যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।', 'error');
         }
       }
     }
@@ -760,6 +826,8 @@ export const useTenantActions = ({
       secondary_color: newInst.secondary_color || '#0f172a',
       accent_color: newInst.accent_color || '#d97706',
       id_card_template: newInst.id_card_template || 'emerald_arch',
+      teacher_id_card_template: newInst.teacher_id_card_template || newInst.id_card_template || 'sapphire_sky',
+      staff_id_card_template: newInst.staff_id_card_template || newInst.teacher_id_card_template || 'solar_ribbon',
       id_card_use_brand_colors: Boolean(newInst.id_card_use_brand_colors),
       status: 'active',
       current_session: String(newInst.current_session || '').trim() || String(new Date().getFullYear()),

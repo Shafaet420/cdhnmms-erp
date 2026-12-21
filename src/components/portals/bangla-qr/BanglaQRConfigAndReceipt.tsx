@@ -3,11 +3,12 @@ import { Sliders, Save, Printer, X } from 'lucide-react';
 import { printElement } from '../../../utils/printUtils';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
 import { BanglaQRMerchantConfig } from './BanglaQRHeaderAndTenantBar';
+import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
 interface BanglaQRConfigTabProps {
   merchantConfig: BanglaQRMerchantConfig;
   setMerchantConfig: React.Dispatch<React.SetStateAction<BanglaQRMerchantConfig>>;
-  onSaveConfig: (e: React.FormEvent) => void;
+  onSaveConfig: (e: React.FormEvent) => void | Promise<void>;
 }
 
 export const BanglaQRConfigTab: React.FC<BanglaQRConfigTabProps> = ({
@@ -15,6 +16,13 @@ export const BanglaQRConfigTab: React.FC<BanglaQRConfigTabProps> = ({
   setMerchantConfig,
   onSaveConfig,
 }) => {
+  const { isSubmitting, runWithLock } = useSubmitLock();
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runWithLock(() => onSaveConfig(e));
+  };
+
   return (
     <div className="bg-white dark:bg-slate-800 p-6 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-6">
       <div className="pb-4 border-b border-slate-100 dark:border-slate-700">
@@ -27,7 +35,7 @@ export const BanglaQRConfigTab: React.FC<BanglaQRConfigTabProps> = ({
         </p>
       </div>
 
-      <form onSubmit={onSaveConfig} className="space-y-4 text-xs">
+      <form onSubmit={handleFormSubmit} className="space-y-4 text-xs">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -148,13 +156,13 @@ export const BanglaQRConfigTab: React.FC<BanglaQRConfigTabProps> = ({
         </div>
 
         <div className="pt-2">
-          <button
-            type="submit"
-            className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs flex items-center gap-2 cursor-pointer transition-colors"
-          >
-            <Save className="w-4 h-4" />
-            <span>মার্চেন্ট সেটিংস সংরক্ষণ করুন</span>
-          </button>
+          <ActionSubmitButton
+            isSubmitting={isSubmitting}
+            label="মার্চেন্ট সেটিংস সংরক্ষণ করুন"
+            loadingLabel="সংরক্ষণ হচ্ছে..."
+            icon={<Save className="w-4 h-4" />}
+            className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs cursor-pointer"
+          />
         </div>
       </form>
     </div>

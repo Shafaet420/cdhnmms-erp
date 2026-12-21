@@ -2,7 +2,10 @@ import React from 'react';
 import { Layers } from 'lucide-react';
 import { useERP } from '../../../context/ERPContext';
 import { DocumentRenderer } from '../../common/DocumentRenderer';
-import { isHorizontalIdCardTemplate } from '../../common/document-renderer/idCardTemplateCatalog';
+import {
+  isHorizontalIdCardTemplate,
+  resolveRoleIdCardTemplateId,
+} from '../../common/document-renderer/idCardTemplateCatalog';
 import { toBengaliDigits } from '../../../services/documentEngine';
 import { DocTypeOption } from './documentOptions';
 
@@ -32,7 +35,7 @@ export const BulkPrintCanvas: React.FC<BulkPrintCanvasProps> = ({
   const { institution } = useERP();
   const isHorizontalIdCard =
     (bulkDocId === 'student-id' || targetDoc.category === 'id_card') &&
-    isHorizontalIdCardTemplate(institution?.id_card_template);
+    isHorizontalIdCardTemplate(resolveRoleIdCardTemplateId(targetDoc.rendererDocType, institution));
 
   return (
     <>
