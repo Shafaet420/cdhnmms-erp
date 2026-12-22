@@ -1,4 +1,4 @@
-import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import { db, isSqlConfigured, withSqlWrite, withSequenceHeal } from './index.ts';
 import { users } from './schema.ts';
 import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts';
 
@@ -31,27 +31,31 @@ async function upsertMemoryUser(uid: string, email: string): Promise<FallbackUse
 }
 
 export async function getOrCreateUser(uid: string, email: string) {
-  if (!isSqlAvailable()) {
+  if (!isSqlConfigured || !db) {
     return await upsertMemoryUser(uid, email);
   }
   try {
-    return await withDbRetry(async () => {
-      const result = await db.insert(users)
-        .values({
-          uid,
-          email,
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: {
+    return await withSqlWrite(() =>
+      withSequenceHeal('users', async () => {
+        const result = await db
+          .insert(users)
+          .values({
+            uid,
             email,
-          },
-        })
-        .returning();
+          })
+          .onConflictDoUpdate({
+            target: users.uid,
+            set: {
+              email,
+            },
+          })
+          .returning();
 
-      return result[0];
-    });
-  } catch {
+        return result[0];
+      })
+    );
+  } catch (err: any) {
+    console.error('[users.getOrCreateUser] SQL upsert failed:', err?.message || err);
     return await upsertMemoryUser(uid, email);
   }
 }

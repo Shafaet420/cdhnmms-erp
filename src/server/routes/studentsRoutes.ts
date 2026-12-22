@@ -24,7 +24,7 @@ import {
   resolveEffectiveLearnerRole,
   matchesGuardianMobileIdentity,
 } from '../serverHelpers.ts';
-import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
+import { withKeyLock, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import {
   validateAndNormalizeStudentInput,
   parseRollNumeric,
@@ -216,7 +216,7 @@ export function registerStudentsRoutes(app: Express) {
 
       res.json({ success: true, data: responseData });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'শিক্ষার্থী তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -258,7 +258,7 @@ export function registerStudentsRoutes(app: Express) {
 
         res.json({ success: true, data: student });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'শিক্ষার্থী সংরক্ষণ করা যায়নি।');
       }
     }
   );
@@ -363,7 +363,7 @@ export function registerStudentsRoutes(app: Express) {
 
         res.json({ success: true, data: updated });
       } catch (e: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(e) });
+        return sendSafeErrorResponse(res, e, 'শিক্ষার্থীর তথ্য হালনাগাদ করা যায়নি।');
       }
     }
   );
@@ -460,7 +460,7 @@ export function registerStudentsRoutes(app: Express) {
 
         return res.status(result.status).json(result.body);
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ছাড়পত্র (TC) ইস্যু করা যায়নি।');
       }
     }
   );
@@ -502,7 +502,7 @@ export function registerStudentsRoutes(app: Express) {
 
         res.json({ success: true });
       } catch (e: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(e) });
+        return sendSafeErrorResponse(res, e, 'শিক্ষার্থী মুছে ফেলা যায়নি।');
       }
     }
   );

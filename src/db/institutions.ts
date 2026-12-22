@@ -1,8 +1,16 @@
 import fs from 'fs';
 import path from 'path';
-import { db, isSqlAvailable, withDbRetry, handleSqlWriteError, handleSqlWriteErrorWithRollback } from './index.ts';
+import {
+  db,
+  isSqlConfigured,
+  isSqlAvailable,
+  withDbRetry,
+  handleSqlWriteError,
+  handleSqlWriteErrorWithRollback,
+  extractSqlErrorInfo,
+} from './index.ts';
 import { institutions } from './schema.ts';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { initialInstitutions, initialInstitution } from '../mock/initialData.ts';
 import {
   resolveInstitutionNumericId,
@@ -129,6 +137,7 @@ export async function getInstitutions() {
       const merged = list.map((row) => {
         const meta = (row.metaPayload as any) || {};
         const stringId = meta.id || resolveInstitutionStringId(row.id);
+        registerDynamicTenantCode(stringId, row.id);
         const base = initialMap.get(stringId) || {};
         const mem = memoryInstitutions.find((m) => m.id === stringId) || {};
 
@@ -232,33 +241,74 @@ export async function getInstitutionById(instId: string | number) {
 export const getInstitutionsRaw = getInstitutions;
 export const getInstitutionRawById = getInstitutionById;
 
+async function syncInstitutionsSequence(): Promise<void> {
+  try {
+    await db.execute(
+      sql`SELECT setval(pg_get_serial_sequence('institutions', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM institutions), 1), true)`
+    );
+  } catch {
+    // Non-fatal if DB user lacks sequence setval privilege
+  }
+}
+
 export async function updateInstitutionDb(instId: string | number, updated: any) {
   const runMutation = async () => {
-    const numId = await resolveInstitutionNumericId(instId);
-    const strId = resolveInstitutionStringId(numId);
+    let numId = await resolveInstitutionNumericId(instId);
+    const requestedStrId =
+      typeof instId === 'string' && instId.trim().startsWith('inst-')
+        ? instId.trim()
+        : resolveInstitutionStringId(numId);
 
     const isSettingsSyncOnly =
       Object.keys(updated || {}).length === 1 && updated._tenant_settings_sync !== undefined;
 
     const nowIso = new Date().toISOString();
-    const initialBase = initialInstitutions.find((i) => i.id === strId) || {};
 
     let sqlExistingRow: any = null;
     let existingMeta: any = {};
 
-    if (isSqlAvailable()) {
+    if (isSqlConfigured && db) {
       try {
-        const existingRows = await withDbRetry(() =>
-          db.select().from(institutions).where(eq(institutions.id, numId))
+        const existingRows = await withDbRetry(
+          () => db.select().from(institutions).where(eq(institutions.id, numId)),
+          2,
+          300,
+          { bypassCooldown: true }
         );
         if (existingRows && existingRows.length > 0) {
           sqlExistingRow = existingRows[0];
           existingMeta = (sqlExistingRow.metaPayload as any) || {};
+        } else if (requestedStrId.startsWith('inst-')) {
+          // Recover authoritative DB row by meta_payload->>'id' if numeric mapping was cold/stale
+          const byCodeRows = await withDbRetry(
+            () =>
+              db
+                .select()
+                .from(institutions)
+                .where(sql`${institutions.metaPayload}->>'id' = ${requestedStrId}`)
+                .limit(1),
+            1,
+            250,
+            { bypassCooldown: true }
+          );
+          if (byCodeRows && byCodeRows.length > 0) {
+            sqlExistingRow = byCodeRows[0];
+            existingMeta = (sqlExistingRow.metaPayload as any) || {};
+            numId = sqlExistingRow.id;
+            registerDynamicTenantCode(requestedStrId, numId);
+          }
         }
-      } catch {
-        // Continue with disk/memory store if SQL query fails
+      } catch (lookupErr) {
+        // Defer error handling to the authoritative write below so rollback & client classification stay uniform
+        const info = extractSqlErrorInfo(lookupErr);
+        console.warn('[DB:institutions.update.lookup] Pre-read lookup failed:', info.primaryCode || info.primaryMessage);
       }
     }
+
+    const strId = (existingMeta?.id && String(existingMeta.id).startsWith('inst-'))
+      ? String(existingMeta.id)
+      : requestedStrId;
+    const initialBase = initialInstitutions.find((i) => i.id === strId) || {};
 
     const memExisting = memoryInstitutions.find(
       (i) => i.id === strId || i.id === instId || i.db_id === numId
@@ -309,43 +359,55 @@ export async function updateInstitutionDb(instId: string | number, updated: any)
     delete cleanResult._is_seed_only;
     delete cleanResult._persisted_from_disk;
 
-    if (!isSqlAvailable()) {
+    if (!isSqlConfigured || !db) {
       return cleanResult;
     }
 
     try {
-      return await withDbRetry(async () => {
-        const updateFields: any = {
-          metaPayload: cleanResult,
-          updatedAt: new Date(),
-        };
-
-        if (cleanResult.name_bn !== undefined) updateFields.name = cleanResult.name_bn;
-        if (cleanResult.name_en !== undefined) updateFields.shortName = cleanResult.name_en;
-        if (cleanResult.address_bn !== undefined) updateFields.address = cleanResult.address_bn;
-        if (cleanResult.phone !== undefined) updateFields.phone = cleanResult.phone;
-        if (cleanResult.email !== undefined) updateFields.email = cleanResult.email;
-        if (cleanResult.status !== undefined) updateFields.status = cleanResult.status;
-
-        if (sqlExistingRow) {
-          await db.update(institutions)
-            .set(updateFields)
-            .where(eq(institutions.id, numId));
-        } else {
-          await db.insert(institutions).values({
-            id: numId,
-            name: cleanResult.name_bn ?? 'শিক্ষা প্রতিষ্ঠান',
-            shortName: cleanResult.name_en ?? 'Institution',
-            address: cleanResult.address_bn ?? '',
-            phone: cleanResult.phone ?? '',
-            email: cleanResult.email ?? '',
-            status: cleanResult.status || 'Active',
+      return await withDbRetry(
+        async () => {
+          const updateFields: any = {
             metaPayload: cleanResult,
-          });
-        }
+            updatedAt: new Date(),
+          };
 
-        return cleanResult;
-      });
+          if (cleanResult.name_bn !== undefined) updateFields.name = cleanResult.name_bn;
+          if (cleanResult.name_en !== undefined) updateFields.shortName = cleanResult.name_en;
+          if (cleanResult.address_bn !== undefined) updateFields.address = cleanResult.address_bn;
+          if (cleanResult.phone !== undefined) updateFields.phone = cleanResult.phone;
+          if (cleanResult.email !== undefined) updateFields.email = cleanResult.email;
+          if (cleanResult.status !== undefined) updateFields.status = cleanResult.status;
+
+          // Atomic PostgreSQL UPSERT eliminates 23505 race conditions when pre-read misses or concurrent writes collide
+          await db
+            .insert(institutions)
+            .values({
+              id: numId,
+              name: cleanResult.name_bn ?? 'শিক্ষা প্রতিষ্ঠান',
+              shortName: cleanResult.name_en ?? 'Institution',
+              address: cleanResult.address_bn ?? '',
+              phone: cleanResult.phone ?? '',
+              email: cleanResult.email ?? '',
+              status: cleanResult.status || 'active',
+              metaPayload: cleanResult,
+              updatedAt: new Date(),
+            })
+            .onConflictDoUpdate({
+              target: institutions.id,
+              set: updateFields,
+            });
+
+          registerDynamicTenantCode(strId, numId);
+          if (!sqlExistingRow) {
+            await syncInstitutionsSequence();
+          }
+
+          return cleanResult;
+        },
+        2,
+        300,
+        { bypassCooldown: true }
+      );
     } catch (err) {
       await handleSqlWriteErrorWithRollback('institutions.update', err, async () => {
         memoryInstitutions = prevInstitutions;
@@ -372,28 +434,55 @@ export async function createInstitutionDb(data: any) {
       updated_at: nowIso,
     };
 
-    if (isSqlAvailable()) {
+    if (isSqlConfigured && db) {
+      const insertValues = {
+        name: fullObj.name_bn || fullObj.name || 'নতুন শিক্ষা প্রতিষ্ঠান',
+        shortName: fullObj.name_en || fullObj.shortName || 'New Institution',
+        address: fullObj.address_bn || fullObj.address || '',
+        phone: fullObj.phone || '',
+        email: fullObj.email || '',
+        status: fullObj.status || 'active',
+        metaPayload: fullObj,
+      };
+
       try {
-        const inserted = await withDbRetry(async () => {
-          return await db.insert(institutions).values({
-            name: fullObj.name_bn || fullObj.name || 'নতুন শিক্ষা প্রতিষ্ঠান',
-            shortName: fullObj.name_en || fullObj.shortName || 'New Institution',
-            address: fullObj.address_bn || fullObj.address || '',
-            phone: fullObj.phone || '',
-            email: fullObj.email || '',
-            status: fullObj.status || 'active',
-            metaPayload: fullObj,
-          }).returning();
-        });
+        let inserted: any[];
+        try {
+          inserted = await withDbRetry(
+            () => db.insert(institutions).values(insertValues).returning(),
+            2,
+            300,
+            { bypassCooldown: true }
+          );
+        } catch (insertErr: any) {
+          // Self-heal PostgreSQL serial sequence drift (23505 on institutions_pkey) once automatically
+          const info = extractSqlErrorInfo(insertErr);
+          if (info.codes.includes('23505') && /institutions_pkey/i.test(info.combinedMessage)) {
+            await syncInstitutionsSequence();
+            inserted = await withDbRetry(
+              () => db.insert(institutions).values(insertValues).returning(),
+              1,
+              300,
+              { bypassCooldown: true }
+            );
+          } else {
+            throw insertErr;
+          }
+        }
 
         if (inserted && inserted[0]) {
           fullObj.db_id = inserted[0].id;
           registerDynamicTenantCode(strId, inserted[0].id);
           // Persist db_id inside SQL metaPayload as well so subsequent merges stay exact
-          await withDbRetry(() =>
-            db.update(institutions)
-              .set({ metaPayload: fullObj, updatedAt: new Date() })
-              .where(eq(institutions.id, inserted[0].id))
+          await withDbRetry(
+            () =>
+              db
+                .update(institutions)
+                .set({ metaPayload: fullObj, updatedAt: new Date() })
+                .where(eq(institutions.id, inserted[0].id)),
+            1,
+            250,
+            { bypassCooldown: true }
           ).catch(() => {});
         }
       } catch (err) {

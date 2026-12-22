@@ -21,7 +21,7 @@ import {
   resolveCallerStudentIds,
   resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
-import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import {
@@ -104,7 +104,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'হাজিরা তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -188,7 +188,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'হাজিরা সংরক্ষণ করা যায়নি।');
       }
     }
   );
@@ -218,7 +218,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         });
         res.json({ success: true });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'হাজিরা রেকর্ড মুছে ফেলা যায়নি।');
       }
     }
   );
@@ -230,7 +230,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
       const list = await getExams(tenantId);
       res.json({ success: true, data: list });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'পরীক্ষার তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -265,7 +265,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
 
       res.json({ success: true, data: created });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'নতুন পরীক্ষা সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -341,7 +341,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
 
       res.json({ success: true, data: result.updated });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'পরীক্ষা হালনাগাদ করা যায়নি।');
     }
   });
 
@@ -391,7 +391,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
 
       res.json({ success: true });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'পরীক্ষা মুছে ফেলা যায়নি।');
     }
   });
 
@@ -541,10 +541,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
           data: { exam: outcome.exam, restoredMarksCount: outcome.restoredMarksCount },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'পরীক্ষা পুনরুদ্ধার করতে সার্ভারে সমস্যা হয়েছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'পরীক্ষা পুনরুদ্ধার করতে সার্ভারে সমস্যা হয়েছে।');
       }
     }
   );
@@ -610,7 +607,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
 
       res.json({ success: true, data: list });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'পরীক্ষার নম্বর লোড করা যায়নি।');
     }
   });
 
@@ -705,10 +702,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
 
         res.json({ success: true, data: outcome.recalculated });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'সার্ভারে নম্বর সংরক্ষণ করতে সমস্যা হয়েছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'সার্ভারে নম্বর সংরক্ষণ করতে সমস্যা হয়েছে।');
       }
     }
   );

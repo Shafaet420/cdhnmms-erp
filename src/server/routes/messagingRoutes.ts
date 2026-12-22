@@ -22,7 +22,7 @@ import {
   resolveEffectiveLearnerRole,
   isSafeMediaUrl,
 } from '../serverHelpers.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { classifyClientError, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import {
   checkInstitutionMessagingQuotaOnly,
@@ -346,12 +346,21 @@ export function registerMessagingRoutes(app: Express) {
         }
         console.error('WhatsApp API Error:', error?.message || error);
         const isTimeout = error?.name === 'AbortError';
-        res.status(isTimeout ? 504 : 502).json({
+        if (isTimeout) {
+          return res.status(504).json({
+            success: false,
+            code: 'PROVIDER_TIMEOUT',
+            error: 'হোয়াটসঅ্যাপ ক্লাউড API টাইমআউট হয়েছে। আপনার ক্রেডিট ফেরত দেওয়া হয়েছে। [কোড: PROVIDER_TIMEOUT]',
+            ...(refundedQuota ? { quota: refundedQuota } : {}),
+          });
+        }
+        const classified = classifyClientError(error, 'হোয়াটসঅ্যাপ বার্তা পাঠানো যায়নি। আপনার ক্রেডিট ফেরত দেওয়া হয়েছে।');
+        const statusCode = classified.code === 'SERVER_ERR' ? 502 : classified.statusCode;
+        const code = classified.code === 'SERVER_ERR' ? 'PROVIDER_FAILED' : classified.code;
+        return res.status(statusCode).json({
           success: false,
-          code: isTimeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_FAILED',
-          error: isTimeout
-            ? 'হোয়াটসঅ্যাপ ক্লাউড API টাইমআউট হয়েছে। আপনার ক্রেডিট ফেরত দেওয়া হয়েছে।'
-            : toSafeClientError(error, 'হোয়াটসঅ্যাপ বার্তা পাঠানো যায়নি। আপনার ক্রেডিট ফেরত দেওয়া হয়েছে।'),
+          code,
+          error: classified.message,
           ...(refundedQuota ? { quota: refundedQuota } : {}),
         });
       }
@@ -502,9 +511,12 @@ export function registerMessagingRoutes(app: Express) {
             reservedUnits
           ).catch(() => undefined);
         }
-        res.status(502).json({
+        const classified = classifyClientError(error, 'বাল্ক হোয়াটসঅ্যাপ বার্তা পাঠানো যায়নি।');
+        const statusCode = classified.code === 'SERVER_ERR' ? 502 : classified.statusCode;
+        return res.status(statusCode).json({
           success: false,
-          error: toSafeClientError(error, 'বাল্ক হোয়াটসঅ্যাপ বার্তা পাঠানো যায়নি।'),
+          code: classified.code,
+          error: classified.message,
           ...(refundedQuota ? { quota: refundedQuota } : {}),
         });
       }
@@ -553,7 +565,7 @@ export function registerMessagingRoutes(app: Express) {
       const convs = await getTenantConversations(tenantId, userId, role, allowedIds);
       res.json({ success: true, data: convs });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'কথোপকথন লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'কথোপকথন লোড করা যায়নি।');
     }
   });
 
@@ -606,7 +618,7 @@ export function registerMessagingRoutes(app: Express) {
       });
       res.json({ success: true, data: msgs });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'বার্তা থ্রেড লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'বার্তা থ্রেড লোড করা যায়নি।');
     }
   });
 
@@ -791,7 +803,7 @@ export function registerMessagingRoutes(app: Express) {
 
       res.status(201).json({ success: true, data: msg });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'বার্তা পাঠানো যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'বার্তা পাঠানো যায়নি।');
     }
   });
 
@@ -835,7 +847,7 @@ export function registerMessagingRoutes(app: Express) {
       const result = await markConversationMessagesRead(tenantId, conversation_id, user_id, allowedReaderIds);
       res.json(result);
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'বার্তা পঠিত হিসেবে চিহ্নিত করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'বার্তা পঠিত হিসেবে চিহ্নিত করা যায়নি।');
     }
   });
 }

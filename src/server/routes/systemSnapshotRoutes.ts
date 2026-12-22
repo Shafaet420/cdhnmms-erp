@@ -34,7 +34,7 @@ import {
   sanitizeTransactionWritePayload,
 } from '../financeValidators.ts';
 import { rateLimiter } from '../../middleware/security.ts';
-import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
+import { withKeyLock, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { sanitizeAllowedIpsList } from '../tenantPolicyGuard.ts';
 
@@ -107,7 +107,7 @@ export function registerSystemSnapshotRoutes(app: Express) {
       const snapshots = await getTenantSnapshotsDb(tenantId);
       res.json({ success: true, data: snapshots });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'ব্যাকআপ স্ন্যাপশট লোড করা যায়নি।');
     }
   });
 
@@ -128,7 +128,7 @@ export function registerSystemSnapshotRoutes(app: Express) {
       });
       res.json({ success: true, data: snapshots });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'ব্যাকআপ স্ন্যাপশট সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -571,7 +571,7 @@ export function registerSystemSnapshotRoutes(app: Express) {
 
       res.json({ success: true, restoredTenant: tenantId });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'ব্যাকআপ স্ন্যাপশট পুনরুদ্ধার করা যায়নি।');
     }
   });
 }

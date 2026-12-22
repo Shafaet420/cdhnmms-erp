@@ -26,7 +26,7 @@ import {
 import { getWebsiteConfig, getAllWebsiteConfigs, updateWebsiteConfigDb } from '../../db/websiteConfig.ts';
 import { extractTenantId, resolveInstitutionStringId } from '../../db/tenant.ts';
 import { ADMIN_INSTITUTION_ROLES, resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import { isNoticeVisibleForLearner } from './settingsBundleRoutes.ts';
@@ -113,7 +113,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: publicNotices });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'নোটিশ লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'নোটিশ লোড করা যায়নি।');
     }
   });
 
@@ -141,7 +141,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: notice });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'নোটিশ সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'নোটিশ সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -162,7 +162,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: updated });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e, 'নোটিশ আপডেট করা যায়নি।') });
+      return sendSafeErrorResponse(res, e, 'নোটিশ আপডেট করা যায়নি।');
     }
   });
 
@@ -179,7 +179,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e, 'নোটিশ মুছে ফেলা যায়নি।') });
+      return sendSafeErrorResponse(res, e, 'নোটিশ মুছে ফেলা যায়নি।');
     }
   });
 
@@ -196,7 +196,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: publicEvents });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ইভেন্ট লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ইভেন্ট লোড করা যায়নি।');
     }
   });
 
@@ -233,7 +233,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: eventItem });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ইভেন্ট সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ইভেন্ট সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -254,7 +254,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: updated });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e, 'ইভেন্ট আপডেট করা যায়নি।') });
+      return sendSafeErrorResponse(res, e, 'ইভেন্ট আপডেট করা যায়নি।');
     }
   });
 
@@ -271,7 +271,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e, 'ইভেন্ট মুছে ফেলা যায়নি।') });
+      return sendSafeErrorResponse(res, e, 'ইভেন্ট মুছে ফেলা যায়নি।');
     }
   });
 
@@ -288,7 +288,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: publicPages });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'পৃষ্ঠা লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'পৃষ্ঠা লোড করা যায়নি।');
     }
   });
 
@@ -321,7 +321,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: page });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'পৃষ্ঠা সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'পৃষ্ঠা সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -338,7 +338,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e, 'পৃষ্ঠা মুছে ফেলা যায়নি।') });
+      return sendSafeErrorResponse(res, e, 'পৃষ্ঠা মুছে ফেলা যায়নি।');
     }
   });
 
@@ -362,7 +362,7 @@ export function registerCmsRoutes(app: Express) {
         },
       });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e, 'মিডিয়া লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, e, 'মিডিয়া লোড করা যায়নি।');
     }
   });
 
@@ -412,7 +412,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: updated });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e, 'মিডিয়া সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, e, 'মিডিয়া সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -423,7 +423,7 @@ export function registerCmsRoutes(app: Express) {
       const config = await getWebsiteConfig(tenantId);
       res.json({ success: true, data: config });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ওয়েবসাইট কনফিগারেশন লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ওয়েবসাইট কনফিগারেশন লোড করা যায়নি।');
     }
   });
 
@@ -448,7 +448,7 @@ export function registerCmsRoutes(app: Express) {
       const singleConfig = await getWebsiteConfig(tenantId);
       res.json({ success: true, data: { [tenantId]: singleConfig } });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ওয়েবসাইট কনফিগারেশন লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ওয়েবসাইট কনফিগারেশন লোড করা যায়নি।');
     }
   });
 
@@ -501,7 +501,7 @@ export function registerCmsRoutes(app: Express) {
       });
       res.json({ success: true, data: updated });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ওয়েবসাইট কনফিগারেশন সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ওয়েবসাইট কনফিগারেশন সংরক্ষণ করা যায়নি।');
     }
   });
 }

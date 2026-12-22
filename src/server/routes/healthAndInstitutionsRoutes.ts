@@ -23,7 +23,7 @@ import {
 } from '../../db/institutions.ts';
 import { getTrustedRequestHost, stripWwwPrefix, validateSubdomainSlug } from '../domainService.ts';
 import { ADMIN_INSTITUTION_ROLES, isSafeMediaUrl } from '../serverHelpers.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { syncTeachersAfterInstitutionPrincipalUpdate } from '../principalSyncServer.ts';
 
@@ -189,7 +189,7 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       const defaultMatched = list.filter((i) => String(i.id || '').toLowerCase() === resolvedDefault);
       res.json({ success: true, data: defaultMatched.length > 0 ? defaultMatched : list.slice(0, 1) });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 
@@ -232,7 +232,7 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       );
       res.json({ success: true, data: sanitizeInstitutionForApi(matched, canSeeBindings) });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 
@@ -540,7 +540,7 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
 
       res.json({ success: true, data: sanitizeInstitutionForApi(updated, true) });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 
@@ -785,7 +785,7 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
         ...(provisionedAdmin ? { provisioned_admin: provisionedAdmin } : {}),
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 }

@@ -3,7 +3,8 @@ import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts
 import { resolveInstitutionStringId } from './tenant.ts';
 import { decryptSecretAtRest, encryptSecretAtRest } from '../server/secretCipher.ts';
 import type { PortalNotification } from '../types/securityAndComms.ts';
-import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
+import { isSqlConfigured } from './index.ts';
+import { readSqlKvJsonStrict, writeSqlKvJson } from './kvSqlBridge.ts';
 
 const ALLOWED_PUSH_ENDPOINT_DOMAINS = [
   'fcm.googleapis.com',
@@ -100,18 +101,51 @@ let subscriptionsStore: StoredWebPushSubscription[] = loadCollectionSync<StoredW
   SUBS_COLLECTION,
   []
 );
+let subsHydrated = !isSqlConfigured;
+let inFlightSubsHydration: Promise<boolean> | null = null;
+let subsPersistChain: Promise<void> = Promise.resolve();
+const pendingRemovedEndpoints = new Set<string>();
+
+export async function ensurePushSubscriptionsHydrated(): Promise<boolean> {
+  if (!isSqlConfigured || subsHydrated) return true;
+  if (!inFlightSubsHydration) {
+    inFlightSubsHydration = (async () => {
+      const res = await readSqlKvJsonStrict<StoredWebPushSubscription[]>('store:web_push_subscriptions', {
+        bypassCooldown: false,
+      });
+      if (!res.ok) return false;
+      if (res.found && Array.isArray(res.value)) {
+        const localEndpoints = new Set(subscriptionsStore.map((s) => s?.endpoint).filter(Boolean));
+        const merged = [...subscriptionsStore];
+        for (const item of res.value) {
+          if (item && item.endpoint && !localEndpoints.has(item.endpoint) && !pendingRemovedEndpoints.has(item.endpoint)) {
+            merged.push(item);
+            localEndpoints.add(item.endpoint);
+          }
+        }
+        subscriptionsStore = merged.slice(0, MAX_SUBSCRIPTIONS);
+      }
+      pendingRemovedEndpoints.clear();
+      subsHydrated = true;
+      return true;
+    })().finally(() => {
+      inFlightSubsHydration = null;
+    });
+  }
+  return inFlightSubsHydration;
+}
 
 void (async () => {
-  const sqlSubs = await readSqlKvJson<StoredWebPushSubscription[]>('store:web_push_subscriptions');
-  if (Array.isArray(sqlSubs) && sqlSubs.length > subscriptionsStore.length) {
-    subscriptionsStore = sqlSubs.slice(0, MAX_SUBSCRIPTIONS);
-  }
-  const sqlVapid = await readSqlKvJson<StoredVapidConfig>('store:web_push_vapid_config');
-  if (!vapidConfigCache && sqlVapid && sqlVapid.publicKey && sqlVapid.privateKey) {
-    const decryptedPrivate = decryptSecretAtRest(sqlVapid.privateKey);
+  await ensurePushSubscriptionsHydrated();
+  if (!isSqlConfigured) return;
+  const sqlVapidRes = await readSqlKvJsonStrict<StoredVapidConfig>('store:web_push_vapid_config', {
+    bypassCooldown: false,
+  });
+  if (sqlVapidRes.ok && sqlVapidRes.found && sqlVapidRes.value?.publicKey && sqlVapidRes.value?.privateKey) {
+    const decryptedPrivate = decryptSecretAtRest(sqlVapidRes.value.privateKey);
     if (decryptedPrivate) {
       vapidConfigCache = {
-        ...sqlVapid,
+        ...sqlVapidRes.value,
         privateKey: decryptedPrivate,
       };
     }
@@ -119,9 +153,23 @@ void (async () => {
 })();
 
 function saveSubscriptions(): void {
-  const snapshot = subscriptionsStore.slice(0, MAX_SUBSCRIPTIONS);
-  void persistCollectionAsync(SUBS_COLLECTION, snapshot);
-  void writeSqlKvJson('store:web_push_subscriptions', snapshot);
+  const localSnapshot = subscriptionsStore.slice(0, MAX_SUBSCRIPTIONS);
+  void persistCollectionAsync(SUBS_COLLECTION, localSnapshot);
+  if (!isSqlConfigured) return;
+
+  subsPersistChain = subsPersistChain
+    .catch(() => {})
+    .then(async () => {
+      if (!subsHydrated) {
+        const ok = await ensurePushSubscriptionsHydrated();
+        if (!ok) {
+          // Never overwrite existing Supabase subscriptions before hydration succeeds
+          return;
+        }
+      }
+      const mergedSnapshot = subscriptionsStore.slice(0, MAX_SUBSCRIPTIONS);
+      await writeSqlKvJson('store:web_push_subscriptions', mergedSnapshot);
+    });
 }
 
 export function resolvePortalGroupForRole(role: string): PushPortalGroup {
@@ -166,7 +214,14 @@ export function getOrCreateVapidConfig(): StoredVapidConfig {
       if (!String(existing.privateKey).startsWith('enc:v1:')) {
         const encRecord = { ...hydrated, privateKey: encryptSecretAtRest(decryptedPrivate) };
         void persistCollectionAsync(VAPID_COLLECTION, [encRecord]);
-        void writeSqlKvJson('store:web_push_vapid_config', encRecord);
+        if (isSqlConfigured) {
+          void (async () => {
+            const sqlCheck = await readSqlKvJsonStrict<StoredVapidConfig>('store:web_push_vapid_config');
+            if (sqlCheck.ok && !sqlCheck.found) {
+              await writeSqlKvJson('store:web_push_vapid_config', encRecord);
+            }
+          })();
+        }
       }
       return hydrated;
     }
@@ -186,7 +241,20 @@ export function getOrCreateVapidConfig(): StoredVapidConfig {
   vapidConfigCache = created;
   const encryptedCreated = { ...created, privateKey: encryptSecretAtRest(created.privateKey) };
   void persistCollectionAsync(VAPID_COLLECTION, [encryptedCreated]);
-  void writeSqlKvJson('store:web_push_vapid_config', encryptedCreated);
+  if (isSqlConfigured) {
+    void (async () => {
+      const sqlCheck = await readSqlKvJsonStrict<StoredVapidConfig>('store:web_push_vapid_config');
+      if (!sqlCheck.ok) return;
+      if (sqlCheck.found && sqlCheck.value?.publicKey && sqlCheck.value?.privateKey) {
+        const decrypted = decryptSecretAtRest(sqlCheck.value.privateKey);
+        if (decrypted) {
+          vapidConfigCache = { ...sqlCheck.value, privateKey: decrypted };
+          return;
+        }
+      }
+      await writeSqlKvJson('store:web_push_vapid_config', encryptedCreated);
+    })();
+  }
   return created;
 }
 
@@ -211,6 +279,7 @@ export function upsertPushSubscription(params: {
     )
   ).slice(0, 40);
 
+  pendingRemovedEndpoints.delete(endpoint);
   const portalGroup = resolvePortalGroupForRole(params.role);
   const existingIndex = subscriptionsStore.findIndex((s) => s.endpoint === endpoint);
 
@@ -272,6 +341,9 @@ export function removePushSubscriptionByEndpoint(
   });
 
   if (subscriptionsStore.length !== before) {
+    if (!subsHydrated) {
+      pendingRemovedEndpoints.add(clean);
+    }
     saveSubscriptions();
     return true;
   }

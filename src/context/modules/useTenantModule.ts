@@ -678,30 +678,41 @@ export const useTenantActions = ({
           return true;
         }
         const errJson = await res.json().catch(() => null);
-        if (res.status >= 400 && res.status < 500) {
-          safeStorage.removeItem(pendingKey);
-          if (previousInst) {
-            institutionRef.current = previousInst;
-            setInstitution(previousInst);
-            safeStorage.setItem('cdhnms_institution', JSON.stringify(previousInst));
-          }
-          if (Array.isArray(previousInstitutions) && previousInstitutions.length > 0) {
-            setInstitutions(previousInstitutions);
-            safeStorage.setItem('cdhnms_institutions', JSON.stringify(previousInstitutions));
-          }
-          if (res.status !== 401) {
-            const msg =
-              errJson?.error ||
-              (res.status === 429
-                ? 'অতিরিক্ত অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
-                : 'সার্ভারে সেটিংস সংরক্ষণ অনুমোদিত হয়নি। অনুগ্রহ করে তথ্য যাচাই করুন।');
-            showToast(msg, 'error');
-          }
-        } else {
+        safeStorage.removeItem(pendingKey);
+        if (previousInst) {
+          institutionRef.current = previousInst;
+          setInstitution(previousInst);
+          safeStorage.setItem('cdhnms_institution', JSON.stringify(previousInst));
+        }
+        if (Array.isArray(previousInstitutions) && previousInstitutions.length > 0) {
+          setInstitutions(previousInstitutions);
+          safeStorage.setItem('cdhnms_institutions', JSON.stringify(previousInstitutions));
+        }
+
+        if (res.status === 401) {
           showToast(
-            errJson?.error || 'সার্ভারে সেটিংস সংরক্ষণে সাময়িক ত্রুটি হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+            'আপনার লগইন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করে সেভ করুন। [কোড: AUTH_EXPIRED]',
             'error'
           );
+        } else if (res.status === 403) {
+          showToast(
+            errJson?.error || 'এই প্রতিষ্ঠানের সেটিংস পরিবর্তনের অনুমতি আপনার নেই। [কোড: FORBIDDEN]',
+            'error'
+          );
+        } else if (res.status === 429) {
+          showToast(
+            errJson?.error || 'অতিরিক্ত অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন। [কোড: RATE_LIMIT]',
+            'error'
+          );
+        } else {
+          const baseErr =
+            errJson?.error ||
+            (res.status >= 500
+              ? 'সার্ভার বা ডাটাবেসে সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+              : 'সার্ভারে সেটিংস সংরক্ষণ অনুমোদিত হয়নি। অনুগ্রহ করে তথ্য যাচাই করুন।');
+          const codeTag =
+            errJson?.code && !String(baseErr).includes('[কোড:') ? ` [কোড: ${errJson.code}]` : '';
+          showToast(`${baseErr}${codeTag}`, 'error');
         }
         break;
       } catch (err) {
@@ -814,6 +825,7 @@ export const useTenantActions = ({
       custom_domains: Array.isArray(newInst.custom_domains) ? newInst.custom_domains : [],
       domain_bindings: Array.isArray(newInst.domain_bindings) ? newInst.domain_bindings : [],
       principal_name: String(newInst.principal_name || '').trim() || 'মুহতামিম / অধ্যক্ষ',
+      principal_designation: String(newInst.principal_designation || '').trim() || 'মুহতামিম / অধ্যক্ষ',
       principal_speech:
         String(newInst.principal_speech || '').trim() ||
         'সকল প্রশংসা মহান আল্লাহর। আমাদের প্রতিষ্ঠানে আপনাকে স্বাগতম।',
@@ -862,8 +874,13 @@ export const useTenantActions = ({
 
       const payload = await res.json().catch(() => ({}));
       if (!res.ok || payload?.success === false) {
-        const error =
-          payload?.error || 'সার্ভারে নতুন প্রতিষ্ঠান সংরক্ষণ করা যায়নি। তথ্য যাচাই করে পুনরায় চেষ্টা করুন।';
+        const rawErr =
+          res.status === 401
+            ? 'আপনার লগইন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন। [কোড: AUTH_EXPIRED]'
+            : payload?.error || 'সার্ভারে নতুন প্রতিষ্ঠান সংরক্ষণ করা যায়নি। তথ্য যাচাই করে পুনরায় চেষ্টা করুন।';
+        const codeTag =
+          payload?.code && !String(rawErr).includes('[কোড:') ? ` [কোড: ${payload.code}]` : '';
+        const error = `${rawErr}${codeTag}`;
         showToast(error, 'error');
         return { ok: false, error };
       }

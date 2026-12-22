@@ -21,7 +21,7 @@ import {
   resolveCallerStudentIds,
   resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
-import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import { getTenantSettingsBundle } from '../../db/settings.ts';
@@ -243,7 +243,7 @@ export function registerFinanceRoutes(app: Express) {
 
       res.json({ success: true, data: tx });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'লেনদেন তালিকা লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'লেনদেন তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -285,10 +285,11 @@ export function registerFinanceRoutes(app: Express) {
       if (error?.code === 'DUPLICATE_TRANSACTION' || error?.statusCode === 409) {
         return res.status(409).json({
           success: false,
-          error: error.message || 'একই ভাউচার নম্বর দিয়ে পুরোনো লেনদেন পরিবর্তন করা যাবে না।',
+          code: error?.code || 'DB_CONFLICT_ERR',
+          error: error.message || 'একই ভাউচার নম্বর দিয়ে পুরোনো লেনদেন পরিবর্তন করা যাবে না। [কোড: DB_CONFLICT_ERR]',
         });
       }
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'লেনদেন সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'লেনদেন সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -323,7 +324,7 @@ export function registerFinanceRoutes(app: Express) {
 
       res.json({ success: true, data: inv });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ইনভয়েস তালিকা লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ইনভয়েস তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -429,10 +430,11 @@ export function registerFinanceRoutes(app: Express) {
       ) {
         return res.status(409).json({
           success: false,
-          error: error.message || 'একই রশিদ নম্বর বা আইডি দিয়ে পুরোনো ইনভয়েস পরিবর্তন করা যাবে না।',
+          code: error?.code || 'DB_CONFLICT_ERR',
+          error: error.message || 'একই রশিদ নম্বর বা আইডি দিয়ে পুরোনো ইনভয়েস পরিবর্তন করা যাবে না। [কোড: DB_CONFLICT_ERR]',
         });
       }
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ইনভয়েস তৈরি করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ইনভয়েস তৈরি করা যায়নি।');
     }
   });
 
@@ -524,7 +526,7 @@ export function registerFinanceRoutes(app: Express) {
       }
       res.json({ success: true, data: outcome.data });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'ইনভয়েস আপডেট করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ইনভয়েস আপডেট করা যায়নি।');
     }
   });
 
@@ -845,7 +847,7 @@ export function registerFinanceRoutes(app: Express) {
 
       return res.json({ success: true, data: result.data });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'অনলাইন পেমেন্ট প্রক্রিয়াকরণে ত্রুটি হয়েছে।') });
+      return sendSafeErrorResponse(res, error, 'অনলাইন পেমেন্ট প্রক্রিয়াকরণে ত্রুটি হয়েছে।');
     }
   });
 
@@ -1047,7 +1049,7 @@ export function registerFinanceRoutes(app: Express) {
         }
         return res.json({ success: true, data: result.data });
       } catch (error: any) {
-        return res.status(500).json({ success: false, error: toSafeClientError(error, 'পেমেন্ট যাচাই করতে সমস্যা হয়েছে।') });
+        return sendSafeErrorResponse(res, error, 'পেমেন্ট যাচাই করতে সমস্যা হয়েছে।');
       }
     }
   );

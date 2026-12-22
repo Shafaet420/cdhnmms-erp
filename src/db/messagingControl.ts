@@ -7,7 +7,8 @@ import {
   isStrongEncryptionKeyConfigured,
 } from '../server/secretCipher.ts';
 import { findInstitutionByIdExact } from './institutions.ts';
-import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
+import { isSqlConfigured, handleSqlWriteError } from './index.ts';
+import { readSqlKvJsonStrict, writeSqlKvJson } from './kvSqlBridge.ts';
 import type {
   GlobalMessagingConfigPublic,
   InstitutionMessagingQuota,
@@ -279,7 +280,22 @@ function loadStoreSync(): GlobalMessagingStoreData {
 }
 
 const store: GlobalMessagingStoreData = loadStoreSync();
-let hydratedFromDb = false;
+let hydratedFromDb = !isSqlConfigured;
+let inFlightHydration: Promise<boolean> | null = null;
+
+function snapshotStore(): GlobalMessagingStoreData {
+  return JSON.parse(JSON.stringify(store));
+}
+
+function restoreStore(prev: GlobalMessagingStoreData): void {
+  store.sms = prev.sms;
+  store.whatsapp = prev.whatsapp;
+  store.quotas = prev.quotas;
+  store.ledger = prev.ledger;
+  store.sms_logs = prev.sms_logs;
+  store.updated_at = prev.updated_at;
+  store.updated_by = prev.updated_by;
+}
 
 function buildEncryptedDiskPayload(): GlobalMessagingStoreData {
   return {
@@ -296,108 +312,149 @@ function buildEncryptedDiskPayload(): GlobalMessagingStoreData {
   };
 }
 
-export async function ensureMessagingControlHydrated(): Promise<void> {
-  if (hydratedFromDb) return;
-  hydratedFromDb = true;
-  try {
-    let synced = await readSqlKvJson<any>('global:messaging_control');
-    let migratedFromLegacyInst = false;
-    if (!synced || typeof synced !== 'object') {
-      // One-time backward-compatible read from legacy inst-001 sync field
-      const inst = await findInstitutionByIdExact('inst-001');
-      const legacy = inst?._global_messaging_control_sync;
-      if (legacy && typeof legacy === 'object') {
-        synced = legacy;
-        migratedFromLegacyInst = true;
-      }
-    }
-    if (!synced || typeof synced !== 'object') return;
-    if (
-      synced.updated_at &&
-      (!store.updated_at || store.updated_by === 'System Seed' || synced.updated_at > store.updated_at)
-    ) {
-      if (synced.sms && typeof synced.sms === 'object') {
-        store.sms = {
-          ...store.sms,
-          ...synced.sms,
-          api_key: decryptSecretFromDisk(synced.sms.api_key) || store.sms.api_key,
-        };
-      }
-      if (synced.whatsapp && typeof synced.whatsapp === 'object') {
-        store.whatsapp = {
-          ...store.whatsapp,
-          ...synced.whatsapp,
-          access_token: decryptSecretFromDisk(synced.whatsapp.access_token) || store.whatsapp.access_token,
-        };
-      }
-      if (synced.quotas && typeof synced.quotas === 'object' && !Array.isArray(synced.quotas)) {
-        for (const [key, val] of Object.entries(synced.quotas)) {
-          if (isValidInstitutionId(key) && val && typeof val === 'object') {
-            store.quotas[key] = val as InstitutionMessagingQuota;
+export async function ensureMessagingControlHydrated(strict = false): Promise<boolean> {
+  if (!isSqlConfigured || hydratedFromDb) return true;
+  if (!inFlightHydration) {
+    inFlightHydration = (async () => {
+      try {
+        const res = await readSqlKvJsonStrict<any>('global:messaging_control', { bypassCooldown: strict });
+        if (!res.ok) {
+          return false;
+        }
+        let synced = res.found ? res.value : null;
+        let migratedFromLegacyInst = false;
+        if (!synced || typeof synced !== 'object') {
+          // One-time backward-compatible read from legacy inst-001 sync field
+          const inst = await findInstitutionByIdExact('inst-001');
+          const legacy = inst?._global_messaging_control_sync;
+          if (legacy && typeof legacy === 'object') {
+            synced = legacy;
+            migratedFromLegacyInst = true;
           }
         }
+        if (synced && typeof synced === 'object') {
+          if (
+            synced.updated_at &&
+            (!store.updated_at || store.updated_by === 'System Seed' || synced.updated_at > store.updated_at)
+          ) {
+            if (synced.sms && typeof synced.sms === 'object') {
+              store.sms = {
+                ...store.sms,
+                ...synced.sms,
+                api_key: decryptSecretFromDisk(synced.sms.api_key) || store.sms.api_key,
+              };
+            }
+            if (synced.whatsapp && typeof synced.whatsapp === 'object') {
+              store.whatsapp = {
+                ...store.whatsapp,
+                ...synced.whatsapp,
+                access_token: decryptSecretFromDisk(synced.whatsapp.access_token) || store.whatsapp.access_token,
+              };
+            }
+            if (synced.quotas && typeof synced.quotas === 'object' && !Array.isArray(synced.quotas)) {
+              for (const [key, val] of Object.entries(synced.quotas)) {
+                if (isValidInstitutionId(key) && val && typeof val === 'object') {
+                  store.quotas[key] = val as InstitutionMessagingQuota;
+                }
+              }
+            }
+            if (Array.isArray(synced.ledger)) {
+              store.ledger = synced.ledger;
+            }
+            if (Array.isArray(synced.sms_logs)) {
+              store.sms_logs = synced.sms_logs;
+            }
+            store.updated_at = String(synced.updated_at);
+            store.updated_by = String(synced.updated_by || store.updated_by);
+            const encrypted = buildEncryptedDiskPayload();
+            await atomicWriteJsonFile(DB_FILE_PATH, encrypted);
+            if (migratedFromLegacyInst) {
+              await writeSqlKvJson('global:messaging_control', {
+                ...encrypted,
+                ledger: encrypted.ledger.slice(0, 500),
+                sms_logs: (encrypted.sms_logs || []).slice(0, 500),
+              });
+            }
+          }
+        }
+        hydratedFromDb = true;
+        return true;
+      } catch {
+        return false;
       }
-      if (Array.isArray(synced.ledger)) {
-        store.ledger = synced.ledger;
-      }
-      if (Array.isArray(synced.sms_logs)) {
-        store.sms_logs = synced.sms_logs;
-      }
-      store.updated_at = String(synced.updated_at);
-      store.updated_by = String(synced.updated_by || store.updated_by);
-      const encrypted = buildEncryptedDiskPayload();
-      await atomicWriteJsonFile(DB_FILE_PATH, encrypted);
-      if (migratedFromLegacyInst) {
-        await writeSqlKvJson('global:messaging_control', {
-          ...encrypted,
-          ledger: encrypted.ledger.slice(0, 500),
-          sms_logs: (encrypted.sms_logs || []).slice(0, 500),
-        });
-      }
-    }
-  } catch {
-    // Ignore DB sync fallback error when SQL is offline
+    })().finally(() => {
+      inFlightHydration = null;
+    });
   }
+
+  const ok = await inFlightHydration;
+  if (!ok && strict) {
+    const err = new Error(
+      'ডাটাবেজ থেকে মেসেজিং কোটা ও কনফিগারেশন লোড করা যায়নি; সুরক্ষার স্বার্থে সেভ বাতিল করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন। [কোড: DB_CONN_ERR]'
+    ) as Error & { statusCode?: number; code?: string };
+    err.statusCode = 503;
+    err.code = 'DB_CONN_ERR';
+    throw err;
+  }
+  return ok;
 }
 
-void ensureMessagingControlHydrated();
+void ensureMessagingControlHydrated(false);
 
 async function persistStore(): Promise<void> {
   const diskPayload = buildEncryptedDiskPayload();
+  if (isSqlConfigured) {
+    try {
+      await writeSqlKvJson(
+        'global:messaging_control',
+        {
+          ...diskPayload,
+          ledger: diskPayload.ledger.slice(0, 500),
+          sms_logs: (diskPayload.sms_logs || []).slice(0, 500),
+        },
+        { throwOnSqlError: true }
+      );
+    } catch (err) {
+      handleSqlWriteError('messagingControl.persist', err);
+    }
+  }
   await atomicWriteJsonFile(DB_FILE_PATH, diskPayload);
-  await writeSqlKvJson('global:messaging_control', {
-    ...diskPayload,
-    ledger: diskPayload.ledger.slice(0, 500),
-    sms_logs: (diskPayload.sms_logs || []).slice(0, 500),
-  });
 }
 
 export async function recordSmsDispatchLog(entry: Omit<SMSQueueItem, 'id'> & { id?: string }): Promise<SMSQueueItem> {
   return withKeyLock(LOCK_KEY, async () => {
-    const instId = String(entry.institution_id || 'inst-001').trim() || 'inst-001';
-    const item: SMSQueueItem = {
-      ...entry,
-      id: entry.id || `sms-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      institution_id: instId,
-    };
-    if (!Array.isArray(store.sms_logs)) store.sms_logs = [];
-    store.sms_logs.unshift(item);
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const instId = String(entry.institution_id || 'inst-001').trim() || 'inst-001';
+      const item: SMSQueueItem = {
+        ...entry,
+        id: entry.id || `sms-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        institution_id: instId,
+      };
+      if (!Array.isArray(store.sms_logs)) store.sms_logs = [];
+      store.sms_logs.unshift(item);
 
-    // Keep up to 300 logs per institution and 2000 total
-    const perInstCount = new Map<string, number>();
-    const pruned: SMSQueueItem[] = [];
-    for (const log of store.sms_logs) {
-      const key = String(log.institution_id || 'inst-001');
-      const count = perInstCount.get(key) || 0;
-      if (count < 300) {
-        perInstCount.set(key, count + 1);
-        pruned.push(log);
+      // Keep up to 300 logs per institution and 2000 total
+      const perInstCount = new Map<string, number>();
+      const pruned: SMSQueueItem[] = [];
+      for (const log of store.sms_logs) {
+        const key = String(log.institution_id || 'inst-001');
+        const count = perInstCount.get(key) || 0;
+        if (count < 300) {
+          perInstCount.set(key, count + 1);
+          pruned.push(log);
+        }
+        if (pruned.length >= 2000) break;
       }
-      if (pruned.length >= 2000) break;
+      store.sms_logs = pruned;
+      store.updated_at = new Date().toISOString();
+      await persistStore();
+      return item;
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
     }
-    store.sms_logs = pruned;
-    await persistStore();
-    return item;
   });
 }
 
@@ -497,49 +554,56 @@ export async function updateGlobalMessagingConfig(
   actor: string
 ): Promise<GlobalMessagingConfigPublic> {
   return withKeyLock(LOCK_KEY, async () => {
-    if (patch.sms) {
-      const s = patch.sms;
-      if (typeof s.provider === 'string' && s.provider.trim()) store.sms.provider = s.provider.trim().slice(0, 80);
-      if (typeof s.sender_id === 'string') store.sms.sender_id = s.sender_id.trim().slice(0, 60);
-      if (typeof s.api_endpoint === 'string') store.sms.api_endpoint = s.api_endpoint.trim().slice(0, 500);
-      if (typeof s.master_enabled === 'boolean') store.sms.master_enabled = s.master_enabled;
-      if (s.default_rate_bdt !== undefined && Number.isFinite(Number(s.default_rate_bdt))) {
-        store.sms.default_rate_bdt = Math.max(0, Math.min(100, Number(s.default_rate_bdt)));
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      if (patch.sms) {
+        const s = patch.sms;
+        if (typeof s.provider === 'string' && s.provider.trim()) store.sms.provider = s.provider.trim().slice(0, 80);
+        if (typeof s.sender_id === 'string') store.sms.sender_id = s.sender_id.trim().slice(0, 60);
+        if (typeof s.api_endpoint === 'string') store.sms.api_endpoint = s.api_endpoint.trim().slice(0, 500);
+        if (typeof s.master_enabled === 'boolean') store.sms.master_enabled = s.master_enabled;
+        if (s.default_rate_bdt !== undefined && Number.isFinite(Number(s.default_rate_bdt))) {
+          store.sms.default_rate_bdt = Math.max(0, Math.min(100, Number(s.default_rate_bdt)));
+        }
+        if (s.clear_api_key) {
+          store.sms.api_key = '';
+        } else if (typeof s.api_key === 'string' && s.api_key.trim() && !s.api_key.includes('••••')) {
+          store.sms.api_key = s.api_key.trim().slice(0, 500);
+        }
+        if (s.last_tested_at !== undefined) store.sms.last_tested_at = s.last_tested_at;
+        if (s.last_test_status !== undefined) store.sms.last_test_status = s.last_test_status;
+        if (s.last_test_message !== undefined) store.sms.last_test_message = s.last_test_message;
       }
-      if (s.clear_api_key) {
-        store.sms.api_key = '';
-      } else if (typeof s.api_key === 'string' && s.api_key.trim() && !s.api_key.includes('••••')) {
-        store.sms.api_key = s.api_key.trim().slice(0, 500);
+      if (patch.whatsapp) {
+        const w = patch.whatsapp;
+        if (typeof w.phone_number_id === 'string') store.whatsapp.phone_number_id = w.phone_number_id.trim().slice(0, 120);
+        if (typeof w.business_account_id === 'string') store.whatsapp.business_account_id = w.business_account_id.trim().slice(0, 120);
+        if (typeof w.api_version === 'string' && /^v\d+\.\d+$/.test(w.api_version.trim())) {
+          store.whatsapp.api_version = w.api_version.trim();
+        }
+        if (typeof w.verified_sender_name === 'string') store.whatsapp.verified_sender_name = w.verified_sender_name.trim().slice(0, 120);
+        if (typeof w.master_enabled === 'boolean') store.whatsapp.master_enabled = w.master_enabled;
+        if (w.default_rate_bdt !== undefined && Number.isFinite(Number(w.default_rate_bdt))) {
+          store.whatsapp.default_rate_bdt = Math.max(0, Math.min(100, Number(w.default_rate_bdt)));
+        }
+        if (w.clear_access_token) {
+          store.whatsapp.access_token = '';
+        } else if (typeof w.access_token === 'string' && w.access_token.trim() && !w.access_token.includes('••••')) {
+          store.whatsapp.access_token = w.access_token.trim().slice(0, 800);
+        }
+        if (w.last_tested_at !== undefined) store.whatsapp.last_tested_at = w.last_tested_at;
+        if (w.last_test_status !== undefined) store.whatsapp.last_test_status = w.last_test_status;
+        if (w.last_test_message !== undefined) store.whatsapp.last_test_message = w.last_test_message;
       }
-      if (s.last_tested_at !== undefined) store.sms.last_tested_at = s.last_tested_at;
-      if (s.last_test_status !== undefined) store.sms.last_test_status = s.last_test_status;
-      if (s.last_test_message !== undefined) store.sms.last_test_message = s.last_test_message;
+      store.updated_at = new Date().toISOString();
+      store.updated_by = actor || 'Super Admin';
+      await persistStore();
+      return getGlobalMessagingConfigMasked();
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
     }
-    if (patch.whatsapp) {
-      const w = patch.whatsapp;
-      if (typeof w.phone_number_id === 'string') store.whatsapp.phone_number_id = w.phone_number_id.trim().slice(0, 120);
-      if (typeof w.business_account_id === 'string') store.whatsapp.business_account_id = w.business_account_id.trim().slice(0, 120);
-      if (typeof w.api_version === 'string' && /^v\d+\.\d+$/.test(w.api_version.trim())) {
-        store.whatsapp.api_version = w.api_version.trim();
-      }
-      if (typeof w.verified_sender_name === 'string') store.whatsapp.verified_sender_name = w.verified_sender_name.trim().slice(0, 120);
-      if (typeof w.master_enabled === 'boolean') store.whatsapp.master_enabled = w.master_enabled;
-      if (w.default_rate_bdt !== undefined && Number.isFinite(Number(w.default_rate_bdt))) {
-        store.whatsapp.default_rate_bdt = Math.max(0, Math.min(100, Number(w.default_rate_bdt)));
-      }
-      if (w.clear_access_token) {
-        store.whatsapp.access_token = '';
-      } else if (typeof w.access_token === 'string' && w.access_token.trim() && !w.access_token.includes('••••')) {
-        store.whatsapp.access_token = w.access_token.trim().slice(0, 800);
-      }
-      if (w.last_tested_at !== undefined) store.whatsapp.last_tested_at = w.last_tested_at;
-      if (w.last_test_status !== undefined) store.whatsapp.last_test_status = w.last_test_status;
-      if (w.last_test_message !== undefined) store.whatsapp.last_test_message = w.last_test_message;
-    }
-    store.updated_at = new Date().toISOString();
-    store.updated_by = actor || 'Super Admin';
-    await persistStore();
-    return getGlobalMessagingConfigMasked();
   });
 }
 
@@ -582,13 +646,23 @@ export async function toggleInstitutionMessagingStatus(
   actor: string
 ): Promise<InstitutionMessagingQuota> {
   return withKeyLock(LOCK_KEY, async () => {
-    const quota = ensureInstitutionQuotaSync(institutionId);
-    if (typeof patch.sms_enabled === 'boolean') quota.sms_enabled = patch.sms_enabled;
-    if (typeof patch.whatsapp_enabled === 'boolean') quota.whatsapp_enabled = patch.whatsapp_enabled;
-    quota.updated_at = new Date().toISOString();
-    quota.updated_by = actor || 'Super Admin';
-    await persistStore();
-    return { ...quota };
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const quota = ensureInstitutionQuotaSync(institutionId);
+      if (typeof patch.sms_enabled === 'boolean') quota.sms_enabled = patch.sms_enabled;
+      if (typeof patch.whatsapp_enabled === 'boolean') quota.whatsapp_enabled = patch.whatsapp_enabled;
+      const now = new Date().toISOString();
+      quota.updated_at = now;
+      quota.updated_by = actor || 'Super Admin';
+      store.updated_at = now;
+      store.updated_by = actor || 'Super Admin';
+      await persistStore();
+      return { ...quota };
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
+    }
   });
 }
 
@@ -603,82 +677,91 @@ export async function adjustInstitutionMessagingQuota(params: {
   actor: string;
 }): Promise<{ quota: InstitutionMessagingQuota; entry: MessagingCreditLedgerEntry }> {
   return withKeyLock(LOCK_KEY, async () => {
-    const quota = ensureInstitutionQuotaSync(params.institution_id);
-    const qty = Math.floor(Math.abs(Number(params.quantity) || 0));
-    if (qty <= 0 || qty > 10_000_000) {
-      throw new Error('পরিমাণ অবশ্যই ১ থেকে ১ কোটির মধ্যে পূর্ণসংখ্যা হতে হবে।');
-    }
-
-    const isDeduct = params.type === 'deduction';
-    let balanceAfter = 0;
-    let effectiveQty = qty;
-
-    if (params.channel === 'sms') {
-      if (isDeduct) {
-        const deductAmount = Math.min(quota.sms_remaining, qty);
-        if (deductAmount <= 0) {
-          throw new Error('এই প্রতিষ্ঠানের অবশিষ্ট SMS ব্যালেন্স শূন্য, তাই আর কর্তন করা সম্ভব নয়।');
-        }
-        effectiveQty = deductAmount;
-        quota.sms_remaining = Math.max(0, quota.sms_remaining - deductAmount);
-        quota.sms_total_allocated = Math.max(quota.sms_used, quota.sms_total_allocated - deductAmount);
-      } else {
-        quota.sms_total_allocated += qty;
-        quota.sms_remaining += qty;
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const quota = ensureInstitutionQuotaSync(params.institution_id);
+      const qty = Math.floor(Math.abs(Number(params.quantity) || 0));
+      if (qty <= 0 || qty > 10_000_000) {
+        throw new Error('পরিমাণ অবশ্যই ১ থেকে ১ কোটির মধ্যে পূর্ণসংখ্যা হতে হবে।');
       }
-      balanceAfter = quota.sms_remaining;
-    } else {
-      if (isDeduct) {
-        const deductAmount = Math.min(quota.whatsapp_remaining, qty);
-        if (deductAmount <= 0) {
-          throw new Error('এই প্রতিষ্ঠানের অবশিষ্ট WhatsApp ব্যালেন্স শূন্য, তাই আর কর্তন করা সম্ভব নয়।');
+
+      const isDeduct = params.type === 'deduction';
+      let balanceAfter = 0;
+      let effectiveQty = qty;
+
+      if (params.channel === 'sms') {
+        if (isDeduct) {
+          const deductAmount = Math.min(quota.sms_remaining, qty);
+          if (deductAmount <= 0) {
+            throw new Error('এই প্রতিষ্ঠানের অবশিষ্ট SMS ব্যালেন্স শূন্য, তাই আর কর্তন করা সম্ভব নয়।');
+          }
+          effectiveQty = deductAmount;
+          quota.sms_remaining = Math.max(0, quota.sms_remaining - deductAmount);
+          quota.sms_total_allocated = Math.max(quota.sms_used, quota.sms_total_allocated - deductAmount);
+        } else {
+          quota.sms_total_allocated += qty;
+          quota.sms_remaining += qty;
         }
-        effectiveQty = deductAmount;
-        quota.whatsapp_remaining = Math.max(0, quota.whatsapp_remaining - deductAmount);
-        quota.whatsapp_total_allocated = Math.max(quota.whatsapp_used, quota.whatsapp_total_allocated - deductAmount);
+        balanceAfter = quota.sms_remaining;
       } else {
-        quota.whatsapp_total_allocated += qty;
-        quota.whatsapp_remaining += qty;
+        if (isDeduct) {
+          const deductAmount = Math.min(quota.whatsapp_remaining, qty);
+          if (deductAmount <= 0) {
+            throw new Error('এই প্রতিষ্ঠানের অবশিষ্ট WhatsApp ব্যালেন্স শূন্য, তাই আর কর্তন করা সম্ভব নয়।');
+          }
+          effectiveQty = deductAmount;
+          quota.whatsapp_remaining = Math.max(0, quota.whatsapp_remaining - deductAmount);
+          quota.whatsapp_total_allocated = Math.max(quota.whatsapp_used, quota.whatsapp_total_allocated - deductAmount);
+        } else {
+          quota.whatsapp_total_allocated += qty;
+          quota.whatsapp_remaining += qty;
+        }
+        balanceAfter = quota.whatsapp_remaining;
       }
-      balanceAfter = quota.whatsapp_remaining;
+
+      const now = new Date().toISOString();
+      quota.updated_at = now;
+      quota.updated_by = params.actor || 'Super Admin';
+      store.updated_at = now;
+      store.updated_by = params.actor || 'Super Admin';
+
+      const unitPrice =
+        params.unit_price_bdt !== undefined && Number.isFinite(Number(params.unit_price_bdt))
+          ? Math.max(0, Number(params.unit_price_bdt))
+          : undefined;
+      const totalPrice =
+        params.total_price_bdt !== undefined && Number.isFinite(Number(params.total_price_bdt))
+          ? Math.max(0, Number(params.total_price_bdt))
+          : unitPrice !== undefined
+          ? Number((unitPrice * effectiveQty).toFixed(2))
+          : undefined;
+
+      const entry: MessagingCreditLedgerEntry = {
+        id: `mled-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        institution_id: quota.institution_id,
+        channel: params.channel,
+        type: params.type,
+        quantity: isDeduct ? -effectiveQty : effectiveQty,
+        ...(unitPrice !== undefined ? { unit_price_bdt: unitPrice } : {}),
+        ...(totalPrice !== undefined ? { total_price_bdt: totalPrice } : {}),
+        note: String(params.note || '').trim().slice(0, 300) || (isDeduct ? 'কোটা কর্তন' : 'ক্রেডিট বরাদ্দ'),
+        balance_after: balanceAfter,
+        performed_by: params.actor || 'Super Admin',
+        created_at: now,
+      };
+
+      store.ledger.unshift(entry);
+      if (store.ledger.length > 5000) {
+        store.ledger = store.ledger.slice(0, 5000);
+      }
+
+      await persistStore();
+      return { quota: { ...quota }, entry };
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
     }
-
-    const now = new Date().toISOString();
-    quota.updated_at = now;
-    quota.updated_by = params.actor || 'Super Admin';
-
-    const unitPrice =
-      params.unit_price_bdt !== undefined && Number.isFinite(Number(params.unit_price_bdt))
-        ? Math.max(0, Number(params.unit_price_bdt))
-        : undefined;
-    const totalPrice =
-      params.total_price_bdt !== undefined && Number.isFinite(Number(params.total_price_bdt))
-        ? Math.max(0, Number(params.total_price_bdt))
-        : unitPrice !== undefined
-        ? Number((unitPrice * effectiveQty).toFixed(2))
-        : undefined;
-
-    const entry: MessagingCreditLedgerEntry = {
-      id: `mled-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      institution_id: quota.institution_id,
-      channel: params.channel,
-      type: params.type,
-      quantity: isDeduct ? -effectiveQty : effectiveQty,
-      ...(unitPrice !== undefined ? { unit_price_bdt: unitPrice } : {}),
-      ...(totalPrice !== undefined ? { total_price_bdt: totalPrice } : {}),
-      note: String(params.note || '').trim().slice(0, 300) || (isDeduct ? 'কোটা কর্তন' : 'ক্রেডিট বরাদ্দ'),
-      balance_after: balanceAfter,
-      performed_by: params.actor || 'Super Admin',
-      created_at: now,
-    };
-
-    store.ledger.unshift(entry);
-    if (store.ledger.length > 5000) {
-      store.ledger = store.ledger.slice(0, 5000);
-    }
-
-    await persistStore();
-    return { quota: { ...quota }, entry };
   });
 }
 
@@ -698,6 +781,7 @@ export async function checkInstitutionMessagingQuotaOnly(
   units = 1
 ): Promise<ConsumeQuotaResult> {
   return withKeyLock(LOCK_KEY, async () => {
+    await ensureMessagingControlHydrated(false);
     const quota = ensureInstitutionQuotaSync(institutionId);
     const needed = Math.max(1, Math.floor(Number(units) || 1));
     const channelBn = channel === 'sms' ? 'বাল্ক SMS' : 'WhatsApp';
@@ -745,54 +829,63 @@ export async function consumeInstitutionMessagingQuotaAtomic(
   units = 1
 ): Promise<ConsumeQuotaResult> {
   return withKeyLock(LOCK_KEY, async () => {
-    const quota = ensureInstitutionQuotaSync(institutionId);
-    const needed = Math.max(1, Math.floor(Number(units) || 1));
-    const channelBn = channel === 'sms' ? 'বাল্ক SMS' : 'WhatsApp';
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const quota = ensureInstitutionQuotaSync(institutionId);
+      const needed = Math.max(1, Math.floor(Number(units) || 1));
+      const channelBn = channel === 'sms' ? 'বাল্ক SMS' : 'WhatsApp';
 
-    const globalEnabled = channel === 'sms' ? store.sms.master_enabled : store.whatsapp.master_enabled;
-    if (!globalEnabled) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'GLOBAL_DISABLED',
-        error: `কেন্দ্রীয় ${channelBn} সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক সাময়িকভাবে বন্ধ রয়েছে।`,
-        quota: { ...quota },
-      };
+      const globalEnabled = channel === 'sms' ? store.sms.master_enabled : store.whatsapp.master_enabled;
+      if (!globalEnabled) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'GLOBAL_DISABLED',
+          error: `কেন্দ্রীয় ${channelBn} সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক সাময়িকভাবে বন্ধ রয়েছে।`,
+          quota: { ...quota },
+        };
+      }
+
+      const tenantEnabled = channel === 'sms' ? quota.sms_enabled : quota.whatsapp_enabled;
+      if (!tenantEnabled) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'TENANT_DISABLED',
+          error: `আপনার প্রতিষ্ঠানের জন্য ${channelBn} সার্ভিসটি সুপার এডমিন কর্তৃক বন্ধ রয়েছে। চালু করতে সুপার এডমিনের সাথে যোগাযোগ করুন।`,
+          quota: { ...quota },
+        };
+      }
+
+      const remaining = channel === 'sms' ? quota.sms_remaining : quota.whatsapp_remaining;
+      if (remaining < needed) {
+        return {
+          ok: false,
+          status: 402,
+          code: 'INSUFFICIENT_QUOTA',
+          error: `পর্যাপ্ত ${channelBn} ব্যালেন্স নেই (বাকি: ${remaining}, প্রয়োজন: ${needed})। নতুন প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।`,
+          quota: { ...quota },
+        };
+      }
+
+      if (channel === 'sms') {
+        quota.sms_remaining -= needed;
+        quota.sms_used += needed;
+      } else {
+        quota.whatsapp_remaining -= needed;
+        quota.whatsapp_used += needed;
+      }
+      const now = new Date().toISOString();
+      quota.updated_at = now;
+      store.updated_at = now;
+      await persistStore();
+
+      return { ok: true, quota: { ...quota }, units_consumed: needed };
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
     }
-
-    const tenantEnabled = channel === 'sms' ? quota.sms_enabled : quota.whatsapp_enabled;
-    if (!tenantEnabled) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'TENANT_DISABLED',
-        error: `আপনার প্রতিষ্ঠানের জন্য ${channelBn} সার্ভিসটি সুপার এডমিন কর্তৃক বন্ধ রয়েছে। চালু করতে সুপার এডমিনের সাথে যোগাযোগ করুন।`,
-        quota: { ...quota },
-      };
-    }
-
-    const remaining = channel === 'sms' ? quota.sms_remaining : quota.whatsapp_remaining;
-    if (remaining < needed) {
-      return {
-        ok: false,
-        status: 402,
-        code: 'INSUFFICIENT_QUOTA',
-        error: `পর্যাপ্ত ${channelBn} ব্যালেন্স নেই (বাকি: ${remaining}, প্রয়োজন: ${needed})। নতুন প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।`,
-        quota: { ...quota },
-      };
-    }
-
-    if (channel === 'sms') {
-      quota.sms_remaining -= needed;
-      quota.sms_used += needed;
-    } else {
-      quota.whatsapp_remaining -= needed;
-      quota.whatsapp_used += needed;
-    }
-    quota.updated_at = new Date().toISOString();
-    await persistStore();
-
-    return { ok: true, quota: { ...quota }, units_consumed: needed };
   });
 }
 
@@ -802,17 +895,26 @@ export async function refundInstitutionMessagingQuotaAtomic(
   units = 1
 ): Promise<InstitutionMessagingQuota> {
   return withKeyLock(LOCK_KEY, async () => {
-    const quota = ensureInstitutionQuotaSync(institutionId);
-    const refund = Math.max(1, Math.floor(Number(units) || 1));
-    if (channel === 'sms') {
-      quota.sms_remaining += refund;
-      quota.sms_used = Math.max(0, quota.sms_used - refund);
-    } else {
-      quota.whatsapp_remaining += refund;
-      quota.whatsapp_used = Math.max(0, quota.whatsapp_used - refund);
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const quota = ensureInstitutionQuotaSync(institutionId);
+      const refund = Math.max(1, Math.floor(Number(units) || 1));
+      if (channel === 'sms') {
+        quota.sms_remaining += refund;
+        quota.sms_used = Math.max(0, quota.sms_used - refund);
+      } else {
+        quota.whatsapp_remaining += refund;
+        quota.whatsapp_used = Math.max(0, quota.whatsapp_used - refund);
+      }
+      const now = new Date().toISOString();
+      quota.updated_at = now;
+      store.updated_at = now;
+      await persistStore();
+      return { ...quota };
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
     }
-    quota.updated_at = new Date().toISOString();
-    await persistStore();
-    return { ...quota };
   });
 }

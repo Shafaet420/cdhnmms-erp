@@ -1,5 +1,5 @@
 import { and, eq, or, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from './index.ts';
+import { db, isSqlConfigured, isSqlAvailable, withDbRetry, withSqlWrite, withSequenceHeal, handleSqlWriteErrorWithRollback } from './index.ts';
 import { teachers, staff } from './schema.ts';
 import { initialTeachers, initialStaff } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
@@ -38,84 +38,88 @@ export async function createTeacher(data: any) {
   const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId);
   const instStringId = resolveInstitutionStringId(instNumericId);
 
-  const teacherId = data.teacher_id || data.teacherId || `TCH-${Date.now().toString().slice(-4)}`;
-  const canonicalId = data.id || `tch-${Date.now()}`;
-  const { metaPayload: _incomingTeacherMeta, ...cleanData } = data || {};
-  const newT = {
-    ...cleanData,
-    id: canonicalId,
-    teacher_id: teacherId,
-    institution_id: instStringId,
-    institutionId: instNumericId,
-    metaPayload: {
+  return withKeyLock(`teachers:${instStringId}`, async () => {
+    const teacherId = data.teacher_id || data.teacherId || `TCH-${Date.now().toString().slice(-4)}`;
+    const canonicalId = data.id || `tch-${Date.now()}`;
+    const { metaPayload: _incomingTeacherMeta, ...cleanData } = data || {};
+    const newT = {
       ...cleanData,
       id: canonicalId,
-      institution_id: instStringId,
       teacher_id: teacherId,
-    },
-  };
+      institution_id: instStringId,
+      institutionId: instNumericId,
+      metaPayload: {
+        ...cleanData,
+        id: canonicalId,
+        institution_id: instStringId,
+        teacher_id: teacherId,
+      },
+    };
 
-  const prevTeachers = [...memoryTeachers];
-  const existingIdx = memoryTeachers.findIndex(
-    t =>
-      (t.id === newT.id || t.teacher_id === newT.teacher_id) &&
-      ((t.institution_id || 'inst-001') === instStringId || t.institutionId === instNumericId)
-  );
-  if (existingIdx >= 0) {
-    memoryTeachers[existingIdx] = { ...memoryTeachers[existingIdx], ...newT };
-  } else {
-    memoryTeachers.unshift(newT);
-  }
-  await persistCollectionAsync('teachers', memoryTeachers);
+    const prevTeachers = [...memoryTeachers];
+    const existingIdx = memoryTeachers.findIndex(
+      t =>
+        (t.id === newT.id || t.teacher_id === newT.teacher_id) &&
+        ((t.institution_id || 'inst-001') === instStringId || t.institutionId === instNumericId)
+    );
+    if (existingIdx >= 0) {
+      memoryTeachers[existingIdx] = { ...memoryTeachers[existingIdx], ...newT };
+    } else {
+      memoryTeachers.unshift(newT);
+    }
+    await persistCollectionAsync('teachers', memoryTeachers);
 
-  if (!isSqlAvailable()) {
-    return newT;
-  }
-  try {
-    const result = await withDbRetry(async () => {
-      const existing = await db
-        .select()
-        .from(teachers)
-        .where(
-          and(
-            eq(teachers.institutionId, instNumericId),
-            or(
-              eq(teachers.teacherId, String(newT.teacher_id)),
-              sql`${teachers.metaPayload}->>'id' = ${String(newT.id)}`
+    if (!isSqlConfigured || !db) {
+      return newT;
+    }
+    try {
+      const result = await withSqlWrite(async () => {
+        const existing = await db
+          .select()
+          .from(teachers)
+          .where(
+            and(
+              eq(teachers.institutionId, instNumericId),
+              or(
+                eq(teachers.teacherId, String(newT.teacher_id)),
+                sql`${teachers.metaPayload}->>'id' = ${String(newT.id)}`
+              )
             )
-          )
+          );
+        if (existing.length > 0) {
+          return await db
+            .update(teachers)
+            .set({
+              fullNameEn: data.name_en || data.name_bn || 'Teacher',
+              mobile: data.mobile,
+              email: data.email,
+              metaPayload: newT.metaPayload,
+            })
+            .where(eq(teachers.id, existing[0].id))
+            .returning();
+        }
+        return await withSequenceHeal('teachers', () =>
+          db.insert(teachers)
+            .values({
+              institutionId: instNumericId,
+              teacherId: newT.teacher_id,
+              fullNameEn: data.name_en || data.name_bn || 'Teacher',
+              mobile: data.mobile,
+              email: data.email,
+              metaPayload: newT.metaPayload,
+            })
+            .returning()
         );
-      if (existing.length > 0) {
-        return await db
-          .update(teachers)
-          .set({
-            fullNameEn: data.name_en || data.name_bn || 'Teacher',
-            mobile: data.mobile,
-            email: data.email,
-            metaPayload: newT.metaPayload,
-          })
-          .where(eq(teachers.id, existing[0].id))
-          .returning();
-      }
-      return await db.insert(teachers)
-        .values({
-          institutionId: instNumericId,
-          teacherId: newT.teacher_id,
-          fullNameEn: data.name_en || data.name_bn || 'Teacher',
-          mobile: data.mobile,
-          email: data.email,
-          metaPayload: newT.metaPayload,
-        })
-        .returning();
-    });
-    return { ...newT, db_id: result[0]?.id };
-  } catch (err) {
-    await handleSqlWriteErrorWithRollback('teachers.create', err, async () => {
-      memoryTeachers = prevTeachers;
-      await persistCollectionAsync('teachers', memoryTeachers);
-    });
-    return newT;
-  }
+      });
+      return { ...newT, db_id: result[0]?.id };
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('teachers.create', err, async () => {
+        memoryTeachers = prevTeachers;
+        await persistCollectionAsync('teachers', memoryTeachers);
+      });
+      return newT;
+    }
+  });
 }
 
 export async function getTeachers(tenantId?: string | number) {
@@ -155,86 +159,90 @@ export async function createStaff(data: any) {
   const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId);
   const instStringId = resolveInstitutionStringId(instNumericId);
 
-  const staffId = data.employee_id || data.staff_id || data.staffId || `STF-${Date.now().toString().slice(-4)}`;
-  const canonicalId = data.id || `stf-${Date.now()}`;
-  const { metaPayload: _incomingStaffMeta, ...cleanData } = data || {};
-  const newS = {
-    ...cleanData,
-    id: canonicalId,
-    employee_id: staffId,
-    staff_id: staffId,
-    institution_id: instStringId,
-    institutionId: instNumericId,
-    metaPayload: {
+  return withKeyLock(`staff:${instStringId}`, async () => {
+    const staffId = data.employee_id || data.staff_id || data.staffId || `STF-${Date.now().toString().slice(-4)}`;
+    const canonicalId = data.id || `stf-${Date.now()}`;
+    const { metaPayload: _incomingStaffMeta, ...cleanData } = data || {};
+    const newS = {
       ...cleanData,
       id: canonicalId,
-      institution_id: instStringId,
       employee_id: staffId,
       staff_id: staffId,
-    },
-  };
+      institution_id: instStringId,
+      institutionId: instNumericId,
+      metaPayload: {
+        ...cleanData,
+        id: canonicalId,
+        institution_id: instStringId,
+        employee_id: staffId,
+        staff_id: staffId,
+      },
+    };
 
-  const prevStaff = [...memoryStaff];
-  const existingIdx = memoryStaff.findIndex(
-    s =>
-      (s.id === newS.id || s.staff_id === newS.staff_id || s.employee_id === newS.staff_id) &&
-      ((s.institution_id || 'inst-001') === instStringId || s.institutionId === instNumericId)
-  );
-  if (existingIdx >= 0) {
-    memoryStaff[existingIdx] = { ...memoryStaff[existingIdx], ...newS };
-  } else {
-    memoryStaff.unshift(newS);
-  }
-  await persistCollectionAsync('staff', memoryStaff);
+    const prevStaff = [...memoryStaff];
+    const existingIdx = memoryStaff.findIndex(
+      s =>
+        (s.id === newS.id || s.staff_id === newS.staff_id || s.employee_id === newS.staff_id) &&
+        ((s.institution_id || 'inst-001') === instStringId || s.institutionId === instNumericId)
+    );
+    if (existingIdx >= 0) {
+      memoryStaff[existingIdx] = { ...memoryStaff[existingIdx], ...newS };
+    } else {
+      memoryStaff.unshift(newS);
+    }
+    await persistCollectionAsync('staff', memoryStaff);
 
-  if (!isSqlAvailable()) {
-    return newS;
-  }
-  try {
-    const result = await withDbRetry(async () => {
-      const existing = await db
-        .select()
-        .from(staff)
-        .where(
-          and(
-            eq(staff.institutionId, instNumericId),
-            or(
-              eq(staff.staffId, String(newS.staff_id)),
-              sql`${staff.metaPayload}->>'id' = ${String(newS.id)}`
+    if (!isSqlConfigured || !db) {
+      return newS;
+    }
+    try {
+      const result = await withSqlWrite(async () => {
+        const existing = await db
+          .select()
+          .from(staff)
+          .where(
+            and(
+              eq(staff.institutionId, instNumericId),
+              or(
+                eq(staff.staffId, String(newS.staff_id)),
+                sql`${staff.metaPayload}->>'id' = ${String(newS.id)}`
+              )
             )
-          )
+          );
+        if (existing.length > 0) {
+          return await db
+            .update(staff)
+            .set({
+              fullNameEn: data.name_en || data.name_bn || 'Staff',
+              mobile: data.mobile,
+              email: data.email,
+              metaPayload: newS.metaPayload,
+            })
+            .where(eq(staff.id, existing[0].id))
+            .returning();
+        }
+        return await withSequenceHeal('staff', () =>
+          db.insert(staff)
+            .values({
+              institutionId: instNumericId,
+              staffId: newS.staff_id,
+              fullNameEn: data.name_en || data.name_bn || 'Staff',
+              mobile: data.mobile,
+              email: data.email,
+              metaPayload: newS.metaPayload,
+            })
+            .returning()
         );
-      if (existing.length > 0) {
-        return await db
-          .update(staff)
-          .set({
-            fullNameEn: data.name_en || data.name_bn || 'Staff',
-            mobile: data.mobile,
-            email: data.email,
-            metaPayload: newS.metaPayload,
-          })
-          .where(eq(staff.id, existing[0].id))
-          .returning();
-      }
-      return await db.insert(staff)
-        .values({
-          institutionId: instNumericId,
-          staffId: newS.staff_id,
-          fullNameEn: data.name_en || data.name_bn || 'Staff',
-          mobile: data.mobile,
-          email: data.email,
-          metaPayload: newS.metaPayload,
-        })
-        .returning();
-    });
-    return { ...newS, db_id: result[0]?.id };
-  } catch (err) {
-    await handleSqlWriteErrorWithRollback('staff.create', err, async () => {
-      memoryStaff = prevStaff;
-      await persistCollectionAsync('staff', memoryStaff);
-    });
-    return newS;
-  }
+      });
+      return { ...newS, db_id: result[0]?.id };
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('staff.create', err, async () => {
+        memoryStaff = prevStaff;
+        await persistCollectionAsync('staff', memoryStaff);
+      });
+      return newS;
+    }
+  });
 }
 
 export async function getStaff(tenantId?: string | number) {
@@ -274,38 +282,40 @@ export async function deleteTeacher(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
-  const prevTeachers = [...memoryTeachers];
-  memoryTeachers = memoryTeachers.filter(t => {
-    const isMatch = t.id === id || t.teacher_id === id;
-    if (!isMatch) return true;
-    if (targetStringId && (t.institution_id || 'inst-001') !== targetStringId && t.institutionId !== targetNumId) {
-      return true;
-    }
-    return false;
-  });
-  await persistCollectionAsync('teachers', memoryTeachers);
-
-  if (!isSqlAvailable()) return { success: true };
-  try {
-    await withDbRetry(async () => {
-      const numId = Number(id);
-      const strMatch = or(eq(teachers.teacherId, id), sql`${teachers.metaPayload}->>'id' = ${String(id)}`);
-      if (!isNaN(numId)) {
-        const cond = targetNumId !== null ? and(eq(teachers.id, numId), eq(teachers.institutionId, targetNumId)) : eq(teachers.id, numId);
-        await db.delete(teachers).where(cond);
-      } else {
-        const cond = targetNumId !== null ? and(strMatch, eq(teachers.institutionId, targetNumId)) : strMatch;
-        await db.delete(teachers).where(cond);
+  return withKeyLock(`teachers:${targetStringId || 'global'}`, async () => {
+    const prevTeachers = [...memoryTeachers];
+    memoryTeachers = memoryTeachers.filter(t => {
+      const isMatch = t.id === id || t.teacher_id === id;
+      if (!isMatch) return true;
+      if (targetStringId && (t.institution_id || 'inst-001') !== targetStringId && t.institutionId !== targetNumId) {
+        return true;
       }
+      return false;
     });
-    return { success: true };
-  } catch (err) {
-    await handleSqlWriteErrorWithRollback('teachers.delete', err, async () => {
-      memoryTeachers = prevTeachers;
-      await persistCollectionAsync('teachers', memoryTeachers);
-    });
-    return { success: true };
-  }
+    await persistCollectionAsync('teachers', memoryTeachers);
+
+    if (!isSqlConfigured || !db) return { success: true };
+    try {
+      await withSqlWrite(async () => {
+        const numId = Number(id);
+        const strMatch = or(eq(teachers.teacherId, id), sql`${teachers.metaPayload}->>'id' = ${String(id)}`);
+        if (!isNaN(numId)) {
+          const cond = targetNumId !== null ? and(eq(teachers.id, numId), eq(teachers.institutionId, targetNumId)) : eq(teachers.id, numId);
+          await db.delete(teachers).where(cond);
+        } else {
+          const cond = targetNumId !== null ? and(strMatch, eq(teachers.institutionId, targetNumId)) : strMatch;
+          await db.delete(teachers).where(cond);
+        }
+      });
+      return { success: true };
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('teachers.delete', err, async () => {
+        memoryTeachers = prevTeachers;
+        await persistCollectionAsync('teachers', memoryTeachers);
+      });
+      return { success: true };
+    }
+  });
 }
 
 export async function updateTeacher(id: string, data: any, tenantId?: string | number) {
@@ -363,12 +373,12 @@ export async function updateTeacher(id: string, data: any, tenantId?: string | n
       await persistCollectionAsync('teachers', memoryTeachers);
     }
 
-    if (!isSqlAvailable()) {
+    if (!isSqlConfigured || !db) {
       return foundInMemory ? updatedRecord : null;
     }
 
     try {
-      return await withDbRetry(async () => {
+      return await withSqlWrite(async () => {
         const numId = Number(id);
         let existingSqlRow: any = null;
         if (!isNaN(numId) && Number.isInteger(numId)) {
@@ -387,7 +397,25 @@ export async function updateTeacher(id: string, data: any, tenantId?: string | n
         }
 
         if (!existingSqlRow) {
-          return foundInMemory ? updatedRecord : null;
+          if (foundInMemory && updatedRecord) {
+            const metaToSave = updatedRecord.metaPayload || updatedRecord;
+            const inserted = await withSequenceHeal('teachers', () =>
+              db
+                .insert(teachers)
+                .values({
+                  institutionId: targetNumId,
+                  teacherId: String(updatedRecord.teacher_id || updatedRecord.teacherId || id),
+                  fullNameEn: updatedRecord.name_en || updatedRecord.name_bn || 'Teacher',
+                  mobile: updatedRecord.mobile || '',
+                  email: updatedRecord.email || '',
+                  metaPayload: metaToSave,
+                  status: updatedRecord.status || 'Active',
+                })
+                .returning()
+            );
+            return inserted[0] || updatedRecord;
+          }
+          return null;
         }
 
         const existingMeta =
@@ -512,12 +540,12 @@ export async function updateStaff(id: string, data: any, tenantId?: string | num
       await persistCollectionAsync('staff', memoryStaff);
     }
 
-    if (!isSqlAvailable()) {
+    if (!isSqlConfigured || !db) {
       return foundInMemory ? updatedRecord : null;
     }
 
     try {
-      return await withDbRetry(async () => {
+      return await withSqlWrite(async () => {
         const numId = Number(id);
         let existingSqlRow: any = null;
         if (!isNaN(numId) && Number.isInteger(numId)) {
@@ -536,7 +564,25 @@ export async function updateStaff(id: string, data: any, tenantId?: string | num
         }
 
         if (!existingSqlRow) {
-          return foundInMemory ? updatedRecord : null;
+          if (foundInMemory && updatedRecord) {
+            const metaToSave = updatedRecord.metaPayload || updatedRecord;
+            const inserted = await withSequenceHeal('staff', () =>
+              db
+                .insert(staff)
+                .values({
+                  institutionId: targetNumId,
+                  staffId: String(updatedRecord.staff_id || updatedRecord.employee_id || updatedRecord.staffId || id),
+                  fullNameEn: updatedRecord.name_en || updatedRecord.name_bn || 'Staff',
+                  mobile: updatedRecord.mobile || '',
+                  email: updatedRecord.email || '',
+                  metaPayload: metaToSave,
+                  status: updatedRecord.status || 'Active',
+                })
+                .returning()
+            );
+            return inserted[0] || updatedRecord;
+          }
+          return null;
         }
 
         const existingMeta =
@@ -598,37 +644,39 @@ export async function deleteStaff(id: string, tenantId?: string | number) {
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
-  const prevStaff = [...memoryStaff];
-  memoryStaff = memoryStaff.filter(s => {
-    const isMatch = s.id === id || s.staff_id === id || s.employee_id === id || String(s.id) === id;
-    if (!isMatch) return true;
-    if (targetStringId && (s.institution_id || 'inst-001') !== targetStringId && s.institutionId !== targetNumId) {
-      return true;
-    }
-    return false;
-  });
-  await persistCollectionAsync('staff', memoryStaff);
-
-  if (!isSqlAvailable()) return { success: true };
-  try {
-    await withDbRetry(async () => {
-      const numId = Number(id);
-      const strMatch = or(eq(staff.staffId, id), sql`${staff.metaPayload}->>'id' = ${String(id)}`);
-      if (!isNaN(numId)) {
-        const cond = targetNumId !== null ? and(eq(staff.id, numId), eq(staff.institutionId, targetNumId)) : eq(staff.id, numId);
-        await db.delete(staff).where(cond);
-      } else {
-        const cond = targetNumId !== null ? and(strMatch, eq(staff.institutionId, targetNumId)) : strMatch;
-        await db.delete(staff).where(cond);
+  return withKeyLock(`staff:${targetStringId || 'global'}`, async () => {
+    const prevStaff = [...memoryStaff];
+    memoryStaff = memoryStaff.filter(s => {
+      const isMatch = s.id === id || s.staff_id === id || s.employee_id === id || String(s.id) === id;
+      if (!isMatch) return true;
+      if (targetStringId && (s.institution_id || 'inst-001') !== targetStringId && s.institutionId !== targetNumId) {
+        return true;
       }
+      return false;
     });
-    return { success: true };
-  } catch (err) {
-    await handleSqlWriteErrorWithRollback('staff.delete', err, async () => {
-      memoryStaff = prevStaff;
-      await persistCollectionAsync('staff', memoryStaff);
-    });
-    return { success: true };
-  }
+    await persistCollectionAsync('staff', memoryStaff);
+
+    if (!isSqlConfigured || !db) return { success: true };
+    try {
+      await withSqlWrite(async () => {
+        const numId = Number(id);
+        const strMatch = or(eq(staff.staffId, id), sql`${staff.metaPayload}->>'id' = ${String(id)}`);
+        if (!isNaN(numId)) {
+          const cond = targetNumId !== null ? and(eq(staff.id, numId), eq(staff.institutionId, targetNumId)) : eq(staff.id, numId);
+          await db.delete(staff).where(cond);
+        } else {
+          const cond = targetNumId !== null ? and(strMatch, eq(staff.institutionId, targetNumId)) : strMatch;
+          await db.delete(staff).where(cond);
+        }
+      });
+      return { success: true };
+    } catch (err) {
+      await handleSqlWriteErrorWithRollback('staff.delete', err, async () => {
+        memoryStaff = prevStaff;
+        await persistCollectionAsync('staff', memoryStaff);
+      });
+      return { success: true };
+    }
+  });
 }
 

@@ -42,7 +42,7 @@ import {
   sanitizePerformanceForViewer,
 } from './performancesRoutes.ts';
 import { redactSensitiveStudentPii } from './studentsRoutes.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { getServerAuditLogs, appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { sanitizeAllowedIpsList } from '../tenantPolicyGuard.ts';
 import {
@@ -868,7 +868,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         data: responseData,
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 
@@ -907,7 +907,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 
@@ -1032,7 +1032,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 
@@ -1098,7 +1098,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         smsGateways: maskSmsGatewaysForClient(updated.smsGateways || [], tenantId),
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 
@@ -1220,7 +1220,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      sendSafeErrorResponse(res, error);
     }
   });
 }

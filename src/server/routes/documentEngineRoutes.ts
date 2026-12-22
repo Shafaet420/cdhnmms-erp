@@ -18,7 +18,7 @@ import { getStudents } from '../../db/students.ts';
 import { getTeachers, getStaff } from '../../db/teachers.ts';
 import { ADMIN_INSTITUTION_ROLES, resolveAuthorizedTenantId } from '../serverHelpers.ts';
 import { EXAM_CONTROLLER_ROLES } from '../examValidators.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { resolveServerTenantHmacSalt } from '../secretCipher.ts';
 import {
@@ -325,10 +325,7 @@ export function registerDocumentEngineRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'ডকুমেন্ট ইস্যু করতে সার্ভার ত্রুটি ঘটেছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'ডকুমেন্ট ইস্যু করতে সার্ভার ত্রুটি ঘটেছে।');
       }
     }
   );
@@ -402,10 +399,7 @@ export function registerDocumentEngineRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'ডকুমেন্ট বাতিল করতে সমস্যা হয়েছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'ডকুমেন্ট বাতিল করতে সমস্যা হয়েছে।');
       }
     }
   );
@@ -476,10 +470,7 @@ export function registerDocumentEngineRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'ডকুমেন্ট অপসারণ করতে সমস্যা হয়েছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'ডকুমেন্ট অপসারণ করতে সমস্যা হয়েছে।');
       }
     }
   );
@@ -580,10 +571,7 @@ export function registerDocumentEngineRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'ডকুমেন্ট পুনরুদ্ধার করতে সমস্যা হয়েছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'ডকুমেন্ট পুনরুদ্ধার করতে সমস্যা হয়েছে।');
       }
     }
   );
@@ -964,10 +952,7 @@ export function registerDocumentEngineRoutes(app: Express) {
 
         return res.json({ success: true, result: null, tamperError: null });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'ডকুমেন্ট যাচাই করতে সার্ভার ত্রুটি ঘটেছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'ডকুমেন্ট যাচাই করতে সার্ভার ত্রুটি ঘটেছে।');
       }
     }
   );

@@ -1,5 +1,5 @@
 import { and, eq, or, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry, handleSqlWriteError, handleSqlWriteErrorWithRollback } from './index.ts';
+import { db, isSqlConfigured, isSqlAvailable, withDbRetry, withSqlWrite, withSequenceHeal, handleSqlWriteError, handleSqlWriteErrorWithRollback } from './index.ts';
 import { admissions } from './schema.ts';
 import { initialAdmissions } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
@@ -87,7 +87,7 @@ export async function createAdmission(data: any, options?: { allowOverwrite?: bo
       }
     };
 
-    if (!isSqlAvailable()) {
+    if (!isSqlConfigured || !db) {
       if (existingSameIdIdx >= 0) {
         memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
       } else {
@@ -98,7 +98,7 @@ export async function createAdmission(data: any, options?: { allowOverwrite?: bo
     }
 
     try {
-      const result = await withDbRetry(async () => {
+      const result = await withSqlWrite(async () => {
         const existingSql = await db
           .select({ id: admissions.id })
           .from(admissions)
@@ -148,19 +148,21 @@ export async function createAdmission(data: any, options?: { allowOverwrite?: bo
           newAdm.metaPayload.application_no = applicationNo;
         }
 
-        return await db.insert(admissions)
-          .values({
-            institutionId: instNumericId,
-            applicationNo,
-            applicantNameBn,
-            applicantNameEn,
-            guardianName,
-            guardianMobile,
-            classApplied,
-            metaPayload: newAdm.metaPayload,
-            status,
-          })
-          .returning();
+        return await withSequenceHeal('admissions', () =>
+          db.insert(admissions)
+            .values({
+              institutionId: instNumericId,
+              applicationNo,
+              applicantNameBn,
+              applicantNameEn,
+              guardianName,
+              guardianMobile,
+              classApplied,
+              metaPayload: newAdm.metaPayload,
+              status,
+            })
+            .returning()
+        );
       });
       if (existingSameIdIdx >= 0) {
         memoryAdmissions[existingSameIdIdx] = { ...memoryAdmissions[existingSameIdIdx], ...newAdm };
@@ -282,12 +284,12 @@ export async function updateAdmission(id: string, data: any, tenantId?: string |
       await persistCollectionAsync('admissions', memoryAdmissions);
     }
 
-    if (!isSqlAvailable()) {
+    if (!isSqlConfigured || !db) {
       return foundInMemory ? updatedRecord : null;
     }
 
     try {
-      return await withDbRetry(async () => {
+      return await withSqlWrite(async () => {
         const numId = Number(id);
         let existingSqlRow: any = null;
         if (!isNaN(numId) && Number.isInteger(numId)) {
@@ -303,7 +305,27 @@ export async function updateAdmission(id: string, data: any, tenantId?: string |
         }
 
         if (!existingSqlRow) {
-          return foundInMemory ? updatedRecord : null;
+          if (foundInMemory && updatedRecord) {
+            const metaToSave = updatedRecord.metaPayload || updatedRecord;
+            const inserted = await withSequenceHeal('admissions', () =>
+              db
+                .insert(admissions)
+                .values({
+                  institutionId: targetNumId,
+                  applicationNo: String(updatedRecord.application_no || updatedRecord.applicationNo || id),
+                  applicantNameBn: updatedRecord.applicant_name_bn || updatedRecord.applicantNameBn || '',
+                  applicantNameEn: updatedRecord.applicant_name_en || updatedRecord.applicantNameEn || updatedRecord.applicant_name_bn || 'Applicant',
+                  guardianName: updatedRecord.father_name || updatedRecord.father_name_bn || updatedRecord.guardianName || 'অভিভাবক',
+                  guardianMobile: updatedRecord.guardian_mobile || updatedRecord.mobile || '',
+                  classApplied: updatedRecord.class_id || updatedRecord.classApplied || 'cls-nurani-1',
+                  metaPayload: metaToSave,
+                  status: updatedRecord.workflow_status || updatedRecord.status || 'Submitted',
+                })
+                .returning()
+            );
+            return inserted[0] || updatedRecord;
+          }
+          return null;
         }
 
         const existingMeta = (existingSqlRow.metaPayload && typeof existingSqlRow.metaPayload === 'object')
@@ -380,9 +402,9 @@ export async function deleteAdmission(id: string, tenantId?: string | number) {
     });
     await persistCollectionAsync('admissions', memoryAdmissions);
 
-    if (!isSqlAvailable()) return { success: true };
+    if (!isSqlConfigured || !db) return { success: true };
     try {
-      await withDbRetry(async () => {
+      await withSqlWrite(async () => {
         const numId = Number(id);
         if (!isNaN(numId) && Number.isInteger(numId)) {
           const cond = targetNumId !== null ? and(eq(admissions.id, numId), eq(admissions.institutionId, targetNumId)) : eq(admissions.id, numId);

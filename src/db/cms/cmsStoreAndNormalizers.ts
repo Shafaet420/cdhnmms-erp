@@ -3,7 +3,8 @@ import path from 'path';
 import { initialInstitutions, initialNotices, initialNewsEvents, initialGallery, initialVideoGallery, initialDownloads } from '../../mock/initialData.ts';
 import { resolveInstitutionStringId } from '../tenant.ts';
 import { loadCollectionSync, persistCollectionAsync } from '../persistentStore.ts';
-import { readSqlKvJson, writeSqlKvJson } from '../kvSqlBridge.ts';
+import { isSqlConfigured, handleSqlWriteError } from '../index.ts';
+import { readSqlKvJsonStrict, writeSqlKvJson } from '../kvSqlBridge.ts';
 
 const CMS_MEDIA_FILE_PATH = path.resolve(process.cwd(), 'data', 'cms_media_db.json');
 
@@ -53,43 +54,74 @@ export function savePersistedCMSPagesAsync(): Promise<void> {
   return persistCollectionAsync('cms_pages', cmsMemory.pages);
 }
 
-let mediaWriteQueue: Promise<void> = Promise.resolve();
+let cmsMediaHydrated = !isSqlConfigured;
+let inFlightCmsMediaHydration: Promise<boolean> | null = null;
 
-void (async () => {
-  const fromSql = await readSqlKvJson<{ gallery?: any[]; videos?: any[]; downloads?: any[] }>('store:cms_media');
-  if (fromSql && typeof fromSql === 'object') {
-    if (Array.isArray(fromSql.gallery) && fromSql.gallery.length > 0) {
-      cmsMemory.gallery = fromSql.gallery;
-    }
-    if (Array.isArray(fromSql.videos) && fromSql.videos.length > 0) {
-      cmsMemory.videos = fromSql.videos;
-    }
-    if (Array.isArray(fromSql.downloads) && fromSql.downloads.length > 0) {
-      cmsMemory.downloads = fromSql.downloads;
-    }
+export async function ensureCmsMediaHydrated(strict = false): Promise<boolean> {
+  if (!isSqlConfigured || cmsMediaHydrated) return true;
+  if (!inFlightCmsMediaHydration) {
+    inFlightCmsMediaHydration = (async () => {
+      const res = await readSqlKvJsonStrict<{ gallery?: any[]; videos?: any[]; downloads?: any[] }>('store:cms_media', {
+        bypassCooldown: strict,
+      });
+      if (!res.ok) {
+        return false;
+      }
+      if (res.found && res.value && typeof res.value === 'object') {
+        if (Array.isArray(res.value.gallery)) {
+          cmsMemory.gallery = res.value.gallery;
+        }
+        if (Array.isArray(res.value.videos)) {
+          cmsMemory.videos = res.value.videos;
+        }
+        if (Array.isArray(res.value.downloads)) {
+          cmsMemory.downloads = res.value.downloads;
+        }
+      }
+      cmsMediaHydrated = true;
+      return true;
+    })().finally(() => {
+      inFlightCmsMediaHydration = null;
+    });
   }
-})();
 
-export function savePersistedCMSMediaAsync(): Promise<void> {
+  const ok = await inFlightCmsMediaHydration;
+  if (!ok && strict) {
+    const err = new Error(
+      'ডাটাবেজ থেকে মিডিয়া তথ্য লোড করা যায়নি; সুরক্ষার স্বার্থে সেভ বাতিল করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন। [কোড: DB_CONN_ERR]'
+    ) as Error & { statusCode?: number; code?: string };
+    err.statusCode = 503;
+    err.code = 'DB_CONN_ERR';
+    throw err;
+  }
+  return ok;
+}
+
+void ensureCmsMediaHydrated(false);
+
+export async function savePersistedCMSMediaAsync(): Promise<void> {
   const mediaPayload = {
     gallery: cmsMemory.gallery,
     videos: cmsMemory.videos,
     downloads: cmsMemory.downloads,
   };
-  const snapshot = JSON.stringify(mediaPayload, null, 2);
-  mediaWriteQueue = mediaWriteQueue.catch(() => {}).then(async () => {
+  if (isSqlConfigured) {
     try {
-      const dir = path.dirname(CMS_MEDIA_FILE_PATH);
-      await fs.promises.mkdir(dir, { recursive: true });
-      const tmpPath = `${CMS_MEDIA_FILE_PATH}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
-      await fs.promises.writeFile(tmpPath, snapshot, 'utf-8');
-      await fs.promises.rename(tmpPath, CMS_MEDIA_FILE_PATH);
+      await writeSqlKvJson('store:cms_media', mediaPayload, { throwOnSqlError: true });
     } catch (err) {
-      console.error('Error writing cms_media_db.json to server disk:', err);
+      handleSqlWriteError('cms.media.sync', err);
     }
-    await writeSqlKvJson('store:cms_media', mediaPayload);
-  });
-  return mediaWriteQueue;
+  }
+  const snapshot = JSON.stringify(mediaPayload, null, 2);
+  try {
+    const dir = path.dirname(CMS_MEDIA_FILE_PATH);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const tmpPath = `${CMS_MEDIA_FILE_PATH}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    await fs.promises.writeFile(tmpPath, snapshot, 'utf-8');
+    await fs.promises.rename(tmpPath, CMS_MEDIA_FILE_PATH);
+  } catch (err) {
+    console.error('Error writing cms_media_db.json to server disk:', err);
+  }
 }
 
 export function normalizeNoticeRow(r: any) {

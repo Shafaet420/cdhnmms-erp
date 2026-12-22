@@ -17,7 +17,7 @@ import {
   verifyDomainDnsRecords,
 } from '../domainService.ts';
 import { ADMIN_INSTITUTION_ROLES } from '../serverHelpers.ts';
-import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import type { CustomDomainBinding } from '../../types/core.ts';
 
@@ -136,7 +136,7 @@ export function registerDomainsRoutes(app: Express) {
         platformConfig,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'ডোমেইন যাচাই করা যায়নি।');
     }
   });
 
@@ -194,7 +194,7 @@ export function registerDomainsRoutes(app: Express) {
           platformConfig: getPlatformDomainConfig(),
         });
       } catch (error: any) {
-        return res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ডোমেইন আবেদনের তালিকা লোড করা যায়নি।');
       }
     }
   );
@@ -310,7 +310,7 @@ export function registerDomainsRoutes(app: Express) {
 
         return res.status(outcome.status).json(outcome.body);
       } catch (error: any) {
-        return res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'কাস্টম ডোমেইন আবেদন সংরক্ষণ করা যায়নি।');
       }
     }
   );
@@ -417,7 +417,7 @@ export function registerDomainsRoutes(app: Express) {
 
         return res.status(outcome.status).json(outcome.body);
       } catch (error: any) {
-        return res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ডিএনএস যাচাই সম্পন্ন করা যায়নি।');
       }
     }
   );
@@ -577,7 +577,7 @@ export function registerDomainsRoutes(app: Express) {
 
         return res.status(outcome.status).json(outcome.body);
       } catch (error: any) {
-        return res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ডোমেইন অনুমোদন প্রক্রিয়ায় ত্রুটি ঘটেছে।');
       }
     }
   );
@@ -649,7 +649,7 @@ export function registerDomainsRoutes(app: Express) {
 
         return res.status(outcome.status).json(outcome.body);
       } catch (error: any) {
-        return res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'সাব-ডোমেইন আপডেট করা যায়নি।');
       }
     }
   );
@@ -724,7 +724,7 @@ export function registerDomainsRoutes(app: Express) {
 
         return res.status(outcome.status).json(outcome.body);
       } catch (error: any) {
-        return res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'কাস্টম ডোমেইন অপসারণ করা যায়নি।');
       }
     }
   );

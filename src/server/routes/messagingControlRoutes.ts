@@ -36,10 +36,12 @@ import {
 import {
   clearPortalNotificationsForUser,
   createServerPortalNotification,
+  ensurePortalNotificationsHydrated,
   getTenantPortalNotificationsForUser,
   markPortalNotificationsReadForUser,
 } from '../../db/portalNotifications.ts';
 import {
+  ensurePushSubscriptionsHydrated,
   getOrCreateVapidConfig,
   getUserPushSubscriptions,
   isAllowedPushEndpointUrl,
@@ -55,7 +57,7 @@ import {
   probeMasterSmsGateway,
 } from '../messagingProviders.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { classifyClientError, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import type { MessagingChannel, MessagingLedgerType, SMSQueueItem } from '../../types/securityAndComms.ts';
 
 const SMS_DISPATCH_ROLES = Array.from(
@@ -105,10 +107,7 @@ export function registerMessagingControlRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'কেন্দ্রীয় SMS ও WhatsApp কনসোল ডাটা লোড করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'কেন্দ্রীয় SMS ও WhatsApp কনসোল ডাটা লোড করা যায়নি।');
       }
     }
   );
@@ -158,10 +157,7 @@ export function registerMessagingControlRoutes(app: Express) {
 
         res.json({ success: true, data: updated });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'গ্লোবাল API কনফিগারেশন সংরক্ষণ করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'গ্লোবাল API কনফিগারেশন সংরক্ষণ করা যায়নি।');
       }
     }
   );
@@ -320,7 +316,7 @@ export function registerMessagingControlRoutes(app: Express) {
           clearTimeout(timer);
         }
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'মাস্টার মেসেজিং সংযোগ যাচাই করা যায়নি।');
       }
     }
   );
@@ -361,7 +357,7 @@ export function registerMessagingControlRoutes(app: Express) {
 
         res.json({ success: true, data: updated });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'প্রতিষ্ঠানের মেসেজিং স্ট্যাটাস হালনাগাদ করা যায়নি।');
       }
     }
   );
@@ -424,9 +420,12 @@ export function registerMessagingControlRoutes(app: Express) {
 
         res.status(201).json({ success: true, data: result });
       } catch (error: any) {
-        res.status(400).json({
+        const classified = classifyClientError(error, 'কোটা হালনাগাদ করা যায়নি।');
+        const statusCode = classified.code === 'SERVER_ERR' ? 400 : classified.statusCode;
+        return res.status(statusCode).json({
           success: false,
-          error: toSafeClientError(error, 'কোটা হালনাগাদ করা যায়নি।'),
+          code: classified.code,
+          error: classified.message,
         });
       }
     }
@@ -458,10 +457,7 @@ export function registerMessagingControlRoutes(app: Express) {
           data: isAdminViewer ? summary : { ...summary, ledger: [] },
         });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'SMS ও WhatsApp ব্যালেন্স তথ্য লোড করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'SMS ও WhatsApp ব্যালেন্স তথ্য লোড করা যায়নি।');
       }
     }
   );
@@ -481,10 +477,7 @@ export function registerMessagingControlRoutes(app: Express) {
         const logs = getTenantSmsLogs(tenantId, limit);
         res.json({ success: true, data: logs });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'SMS ডেলিভারি লগ লোড করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'SMS ডেলিভারি লগ লোড করা যায়নি।');
       }
     }
   );
@@ -648,9 +641,11 @@ export function registerMessagingControlRoutes(app: Express) {
             () => undefined
           );
         }
-        res.status(500).json({
+        const classified = classifyClientError(error, 'SMS পাঠানো যায়নি।');
+        return res.status(classified.statusCode).json({
           success: false,
-          error: toSafeClientError(error, 'SMS পাঠানো যায়নি।'),
+          code: classified.code,
+          error: classified.message,
           ...(refundedQuota ? { quota: refundedQuota } : {}),
         });
       }
@@ -876,9 +871,11 @@ export function registerMessagingControlRoutes(app: Express) {
             () => undefined
           );
         }
-        res.status(500).json({
+        const classified = classifyClientError(error, 'বাল্ক SMS পাঠানো যায়নি।');
+        return res.status(classified.statusCode).json({
           success: false,
-          error: toSafeClientError(error, 'বাল্ক SMS পাঠানো যায়নি।'),
+          code: classified.code,
+          error: classified.message,
           ...(refundedQuota ? { quota: refundedQuota } : {}),
         });
       }
@@ -890,6 +887,7 @@ export function registerMessagingControlRoutes(app: Express) {
   // -------------------------------------------------------------
   app.get('/api/notifications', verifyTenantGuard, async (req: AuthRequest, res) => {
     try {
+      await ensurePortalNotificationsHydrated();
       const tenantId = resolveAuthorizedTenantId(req);
       const role = String(req.user?.role || 'student');
       const uid = String(req.user?.uid || '');
@@ -923,10 +921,7 @@ export function registerMessagingControlRoutes(app: Express) {
       });
       res.json({ success: true, data: items });
     } catch (error: any) {
-      res.status(500).json({
-        success: false,
-        error: toSafeClientError(error, 'নোটিফিকেশন লোড করা যায়নি।'),
-      });
+      return sendSafeErrorResponse(res, error, 'নোটিফিকেশন লোড করা যায়নি।');
     }
   });
 
@@ -985,10 +980,7 @@ export function registerMessagingControlRoutes(app: Express) {
         });
         res.status(201).json({ success: true, data: created });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'নোটিফিকেশন সংরক্ষণ করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'নোটিফিকেশন সংরক্ষণ করা যায়নি।');
       }
     }
   );
@@ -1005,10 +997,7 @@ export function registerMessagingControlRoutes(app: Express) {
       });
       res.json({ success: true, updated });
     } catch (error: any) {
-      res.status(500).json({
-        success: false,
-        error: toSafeClientError(error, 'নোটিফিকেশন পঠিত করা যায়নি।'),
-      });
+      return sendSafeErrorResponse(res, error, 'নোটিফিকেশন পঠিত করা যায়নি।');
     }
   });
 
@@ -1022,10 +1011,7 @@ export function registerMessagingControlRoutes(app: Express) {
       });
       res.json({ success: true, cleared });
     } catch (error: any) {
-      res.status(500).json({
-        success: false,
-        error: toSafeClientError(error, 'নোটিফিকেশন পরিষ্কার করা যায়নি।'),
-      });
+      return sendSafeErrorResponse(res, error, 'নোটিফিকেশন পরিষ্কার করা যায়নি।');
     }
   });
 
@@ -1034,6 +1020,7 @@ export function registerMessagingControlRoutes(app: Express) {
   // -------------------------------------------------------------
   app.get('/api/notifications/push/public-key', verifyTenantGuard, async (req: AuthRequest, res) => {
     try {
+      await ensurePushSubscriptionsHydrated();
       const tenantId = resolveAuthorizedTenantId(req);
       const uid = String(req.user?.uid || '');
       const role = String(req.user?.role || 'student');
@@ -1048,10 +1035,7 @@ export function registerMessagingControlRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({
-        success: false,
-        error: toSafeClientError(error, 'পুশ কনফিগারেশন লোড করা যায়নি।'),
-      });
+      return sendSafeErrorResponse(res, error, 'পুশ কনফিগারেশন লোড করা যায়নি।');
     }
   });
 
@@ -1132,10 +1116,7 @@ export function registerMessagingControlRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'ডিভাইস পুশ নোটিফিকেশন নিবন্ধন করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'ডিভাইস পুশ নোটিফিকেশন নিবন্ধন করা যায়নি।');
       }
     }
   );
@@ -1158,10 +1139,7 @@ export function registerMessagingControlRoutes(app: Express) {
           : false;
         res.json({ success: true, removed });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'পুশ সাবস্ক্রিপশন বাতিল করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'পুশ সাবস্ক্রিপশন বাতিল করা যায়নি।');
       }
     }
   );
@@ -1197,10 +1175,7 @@ export function registerMessagingControlRoutes(app: Express) {
               : 'ডিভাইসে টেস্ট পুশ পৌঁছায়নি। অনুগ্রহ করে পুশ সুইচটি বন্ধ করে পুনরায় চালু করুন।',
         });
       } catch (error: any) {
-        res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'টেস্ট পুশ নোটিফিকেশন পাঠানো যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'টেস্ট পুশ নোটিফিকেশন পাঠানো যায়নি।');
       }
     }
   );

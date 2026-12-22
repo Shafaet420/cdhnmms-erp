@@ -21,16 +21,24 @@ export function isSqlAvailable(): boolean {
   return Boolean(isSqlConfigured && db && Date.now() >= sqlCooldownUntil);
 }
 
-export function markSqlUnavailable(cooldownMs = 30000): void {
+export function markSqlUnavailable(cooldownMs = 8000): void {
   sqlCooldownUntil = Date.now() + cooldownMs;
 }
 
 function resolveSslConfig(): pg.PoolConfig['ssl'] {
   const explicit = String(process.env.SQL_SSL || '').trim().toLowerCase();
-  const rejectUnauthorized = process.env.SQL_SSL_REJECT_UNAUTHORIZED !== 'false';
+  const explicitReject = String(process.env.SQL_SSL_REJECT_UNAUTHORIZED || '').trim().toLowerCase();
+  const rawCa = String(process.env.SQL_SSL_CA || '').trim();
+  const ca = rawCa ? rawCa.replace(/\\n/g, '\n') : undefined;
+
+  const computeRejectUnauthorized = (defaultStrict: boolean): boolean => {
+    if (explicitReject === 'true' || explicitReject === '1') return true;
+    if (explicitReject === 'false' || explicitReject === '0') return false;
+    return ca ? true : defaultStrict;
+  };
 
   if (explicit === 'true' || explicit === '1') {
-    return { rejectUnauthorized };
+    return { rejectUnauthorized: computeRejectUnauthorized(false), ...(ca ? { ca } : {}) };
   }
   if (explicit === 'false' || explicit === '0') {
     return false;
@@ -49,10 +57,26 @@ function resolveSslConfig(): pg.PoolConfig['ssl'] {
       targetHint.includes('sslmode=require') ||
       targetHint.includes('sslmode=verify'))
   ) {
-    return { rejectUnauthorized };
+    // Managed cloud poolers (e.g. Supabase) often present intermediate/custom CA chains not in Node's default bundle.
+    return { rejectUnauthorized: computeRejectUnauthorized(false), ...(ca ? { ca } : {}) };
   }
 
   return false;
+}
+
+function sanitizeConnectionStringForSsl(urlStr: string, sslConfig: pg.PoolConfig['ssl']): string {
+  if (!urlStr || !sslConfig) return urlStr;
+  try {
+    const parsed = new URL(urlStr);
+    // Avoid pg-connection-string overriding our explicit Pool ssl config with strict sslmode defaults
+    if (parsed.searchParams.has('sslmode')) {
+      parsed.searchParams.delete('sslmode');
+      return parsed.toString();
+    }
+  } catch {
+    // Preserve raw connection string if URL parsing fails
+  }
+  return urlStr;
 }
 
 function parseBoundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
@@ -85,7 +109,7 @@ export const createPool = () => {
     const poolConfig: pg.PoolConfig = rawDatabaseUrl
       ? {
           ...basePoolConfig,
-          connectionString: rawDatabaseUrl,
+          connectionString: sanitizeConnectionStringForSsl(rawDatabaseUrl, sslConfig),
         }
       : {
           ...basePoolConfig,
@@ -116,58 +140,221 @@ if (isSqlConfigured && pool) {
       client.release();
       sqlCooldownUntil = 0;
     })
-    .catch(() => {
-      markSqlUnavailable(30000);
+    .catch((probeErr: any) => {
+      const info = extractSqlErrorInfo(probeErr);
+      console.warn('[DB:startup] Initial PostgreSQL probe failed:', info.primaryCode || info.primaryMessage);
+      markSqlUnavailable(8000);
     });
 }
 
-export function isSqlConnectionError(err: any): boolean {
-  const msg = String(err?.message || err?.cause?.message || err || '');
-  return (
-    msg.includes('SQL_COOLDOWN_ACTIVE') ||
-    msg.includes('Connection terminated') ||
-    msg.includes('timeout') ||
-    msg.includes('ECONNRESET') ||
-    msg.includes('ECONNREFUSED') ||
-    msg.includes('EPIPE') ||
-    msg.includes('Connection closed') ||
-    msg.includes('Client has encountered a connection error') ||
-    err?.code === 'ECONNRESET' ||
-    err?.code === 'ECONNREFUSED' ||
-    err?.code === 'ETIMEDOUT' ||
-    err?.code === 'ENOTFOUND' ||
-    err?.code === '57P01' ||
-    err?.code === '57P03' ||
-    err?.code === '08001' ||
-    err?.code === '08006'
-  );
+export interface UnwrappedSqlErrorInfo {
+  codes: string[];
+  messages: string[];
+  combinedMessage: string;
+  primaryCode: string;
+  primaryMessage: string;
 }
 
 /**
- * Logs SQL write errors and rethrows non-connection errors (constraint/type/schema bugs)
- * so the API never falsely returns 200 OK while PostgreSQL rejected the write (preventing split-brain).
- * Allows graceful disk/memory fallback only when PostgreSQL is genuinely unreachable.
+ * Recursively unwraps DrizzleQueryError / pg error chains (err -> cause -> cause)
+ * so PostgreSQL error codes and Node network/TLS errors are never masked by Drizzle's wrapper.
+ */
+export function extractSqlErrorInfo(err: any): UnwrappedSqlErrorInfo {
+  const codes: string[] = [];
+  const messages: string[] = [];
+  const seen = new Set<any>();
+  let cur: any = err;
+  let depth = 0;
+
+  while (cur && depth < 5 && !seen.has(cur)) {
+    seen.add(cur);
+    if (typeof cur === 'string') {
+      if (cur.trim()) messages.push(cur.trim());
+      break;
+    }
+    const codeVal = cur?.code || cur?.errno;
+    if (typeof codeVal === 'string' && codeVal.trim() && !codes.includes(codeVal.trim())) {
+      codes.push(codeVal.trim());
+    }
+    if (typeof cur?.message === 'string' && cur.message.trim()) {
+      messages.push(cur.message.trim());
+    }
+    if (typeof cur?.detail === 'string' && cur.detail.trim()) {
+      messages.push(cur.detail.trim());
+    }
+    cur = cur?.cause || cur?.originalError || cur?.error;
+    depth += 1;
+  }
+
+  const primaryCode = codes[0] || '';
+  const specificMsg =
+    messages.find((m) => !m.startsWith('Failed query:')) || messages[0] || String(err || '');
+
+  return {
+    codes,
+    messages,
+    combinedMessage: messages.join(' | '),
+    primaryCode,
+    primaryMessage: specificMsg,
+  };
+}
+
+const TRANSIENT_SQL_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNABORTED',
+  'EPIPE',
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '08P01',
+  '57P01',
+  '57P02',
+  '57P03',
+  '53300',
+]);
+
+const SSL_ERROR_CODES = new Set([
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'CERT_HAS_EXPIRED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+
+export function isSqlConnectionError(err: any): boolean {
+  const { codes, combinedMessage } = extractSqlErrorInfo(err);
+  if (codes.some((c) => TRANSIENT_SQL_CODES.has(c))) {
+    return true;
+  }
+  return (
+    combinedMessage.includes('SQL_COOLDOWN_ACTIVE') ||
+    combinedMessage.includes('Connection terminated') ||
+    combinedMessage.includes('Connection closed') ||
+    combinedMessage.includes('Client has encountered a connection error') ||
+    /timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|ENOTFOUND|socket hang up|too many clients|MaxClientsInSessionMode|remaining connection slots/i.test(
+      combinedMessage
+    )
+  );
+}
+
+export interface ClassifiedSqlError {
+  statusCode: number;
+  code: string;
+  message: string;
+}
+
+/**
+ * Classifies PostgreSQL / Drizzle / TLS / Pooler errors into safe, user-facing Bangla messages
+ * with short diagnostic codes (never exposing raw SQL, hostnames, or credentials).
+ */
+export function classifySqlError(err: any): ClassifiedSqlError | null {
+  const { codes, combinedMessage } = extractSqlErrorInfo(err);
+  const hasCode = (set: Set<string> | string[]) => {
+    const target = Array.isArray(set) ? new Set(set) : set;
+    return codes.some((c) => target.has(c));
+  };
+
+  if (
+    hasCode(SSL_ERROR_CODES) ||
+    /self-signed certificate|unable to verify the first certificate|no pg_hba\.conf|sslmode|TLS|SSL connection/i.test(
+      combinedMessage
+    )
+  ) {
+    return {
+      statusCode: 503,
+      code: 'DB_SSL_ERR',
+      message: 'ডাটাবেস SSL সিকিউরিটি সংযোগে সমস্যা হয়েছে। অনুগ্রহ করে সার্ভার SSL কনফিগারেশন যাচাই করুন। [কোড: DB_SSL_ERR]',
+    };
+  }
+
+  if (hasCode(['42P01']) || /relation\s+"[^"]+"\s+does not exist/i.test(combinedMessage)) {
+    return {
+      statusCode: 503,
+      code: 'DB_SCHEMA_ERR',
+      message: 'ডাটাবেস টেবিল এখনো প্রস্তুত নয়। অনুগ্রহ করে ডাটাবেস স্কিমা পুশ (db:push) সম্পন্ন করুন। [কোড: DB_SCHEMA_ERR]',
+    };
+  }
+
+  if (
+    hasCode(['28P01', '28000', '3D000']) ||
+    /password authentication failed|Tenant or user not found|database\s+"[^"]+"\s+does not exist/i.test(
+      combinedMessage
+    )
+  ) {
+    return {
+      statusCode: 503,
+      code: 'DB_AUTH_ERR',
+      message: 'ডাটাবেস অথেনটিকেশন বা DATABASE_URL কনফিগারেশনে ত্রুটি রয়েছে। [কোড: DB_AUTH_ERR]',
+    };
+  }
+
+  if (hasCode(['ETIMEDOUT', '57014']) || /timeout|timed out|statement timeout|Query read timeout/i.test(combinedMessage)) {
+    return {
+      statusCode: 503,
+      code: 'DB_TIMEOUT_ERR',
+      message: 'ডাটাবেস সাড়া দিতে অতিরিক্ত সময় নিচ্ছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন। [কোড: DB_TIMEOUT_ERR]',
+    };
+  }
+
+  if (isSqlConnectionError(err)) {
+    return {
+      statusCode: 503,
+      code: 'DB_CONN_ERR',
+      message: 'ডাটাবেস সংযোগ সাময়িকভাবে বিচ্ছিন্ন রয়েছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন। [কোড: DB_CONN_ERR]',
+    };
+  }
+
+  if (hasCode(['23505']) || /duplicate key value violates unique constraint/i.test(combinedMessage)) {
+    return {
+      statusCode: 409,
+      code: 'DB_CONFLICT_ERR',
+      message: 'ডুপ্লিকেট বা সাংঘর্ষিক ডাটা পাওয়া গেছে। পেজ রিলোড করে আবার চেষ্টা করুন। [কোড: DB_CONFLICT_ERR]',
+    };
+  }
+
+  if (hasCode(['22P02', '23502', '23503', '23514', '22001'])) {
+    return {
+      statusCode: 400,
+      code: 'VALIDATION_ERR',
+      message: 'প্রদত্ত তথ্যের ফরম্যাট সঠিক নয় বা প্রয়োজনীয় তথ্য অসম্পূর্ণ। অনুগ্রহ করে যাচাই করুন। [কোড: VALIDATION_ERR]',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Logs unwrapped SQL write errors and rethrows whenever a real SQL database is configured,
+ * ensuring production never falsely returns 200 OK while PostgreSQL rejected or missed a write.
  */
 export function handleSqlWriteError(context: string, err: any): void {
-  const detail = err?.code || err?.message || String(err);
-  console.error(`[DB:${context}] SQL write failed:`, detail);
-  if (!isSqlConnectionError(err)) {
+  const info = extractSqlErrorInfo(err);
+  console.error(`[DB:${context}] SQL write failed (${info.primaryCode || 'UNKNOWN'}):`, info.primaryMessage);
+  if (isSqlConfigured || !isSqlConnectionError(err)) {
     throw err;
   }
 }
 
 /**
  * Same as handleSqlWriteError, plus invokes an async/sync rollback callback before rethrowing
- * non-connection SQL errors so in-memory/disk caches stay consistent with PostgreSQL.
+ * so in-memory/disk caches never diverge from PostgreSQL.
  */
 export async function handleSqlWriteErrorWithRollback(
   context: string,
   err: any,
   rollback?: () => void | Promise<void>
 ): Promise<void> {
-  const detail = err?.code || err?.message || String(err);
-  console.error(`[DB:${context}] SQL write failed:`, detail);
-  if (!isSqlConnectionError(err)) {
+  const info = extractSqlErrorInfo(err);
+  console.error(`[DB:${context}] SQL write failed (${info.primaryCode || 'UNKNOWN'}):`, info.primaryMessage);
+  if (isSqlConfigured || !isSqlConnectionError(err)) {
     if (rollback) {
       try {
         await rollback();
@@ -180,11 +367,19 @@ export async function handleSqlWriteErrorWithRollback(
 }
 
 /**
- * Executes a database operation with bounded retry and circuit-breaker cooldown
- * on transient connection drops or timeouts (Supabase pooler / cPanel / Cloud SQL safe).
+ * Executes a database operation with bounded exponential retry and circuit-breaker cooldown
+ * on transient connection drops or timeouts (Supabase pooler / Render / Cloud SQL safe).
  */
-export async function withDbRetry<T = any>(queryFn: () => Promise<T>, maxRetries = 1, delayMs = 300): Promise<T> {
-  if (!isSqlAvailable()) {
+export async function withDbRetry<T = any>(
+  queryFn: () => Promise<T>,
+  maxRetries = 2,
+  delayMs = 300,
+  options?: { bypassCooldown?: boolean }
+): Promise<T> {
+  if (!isSqlConfigured || !db) {
+    throw new Error('SQL_COOLDOWN_ACTIVE');
+  }
+  if (!options?.bypassCooldown && !isSqlAvailable()) {
     throw new Error('SQL_COOLDOWN_ACTIVE');
   }
 
@@ -201,15 +396,121 @@ export async function withDbRetry<T = any>(queryFn: () => Promise<T>, maxRetries
       }
 
       if (attempt === maxRetries) {
-        markSqlUnavailable(30000);
+        markSqlUnavailable(8000);
         throw err;
       }
 
-      await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1)));
+      await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1) * (attempt + 1)));
     }
   }
   throw lastError;
 }
+
+/**
+ * Mandatory SQL write helper: bypasses read circuit-breaker cooldown so mutations never
+ * silently drop to ephemeral disk when a real PostgreSQL database is configured.
+ */
+export async function withSqlWrite<T = any>(
+  queryFn: () => Promise<T>,
+  maxRetries = 2,
+  delayMs = 300
+): Promise<T> {
+  return withDbRetry(queryFn, maxRetries, delayMs, { bypassCooldown: true });
+}
+
+const ALLOWED_SERIAL_TABLES = new Set([
+  'institutions',
+  'users',
+  'students',
+  'teachers',
+  'staff',
+  'admissions',
+  'website_pages',
+  'website_notices',
+  'website_events',
+  'accounting_transactions',
+  'fee_invoices',
+  'attendance_records',
+  'exams',
+  'exam_marks',
+  'parent_teacher_messages',
+]);
+
+/**
+ * Wraps a serial-PK INSERT so if PostgreSQL raises a primary-key sequence drift collision (23505),
+ * the table's serial sequence is synced to MAX(id) + 1 and the INSERT is retried once safely.
+ */
+export async function withSequenceHeal<T = any>(
+  tableName: string,
+  insertFn: () => Promise<T>
+): Promise<T> {
+  try {
+    return await insertFn();
+  } catch (err: any) {
+    const info = extractSqlErrorInfo(err);
+    const isPkDrift =
+      ALLOWED_SERIAL_TABLES.has(tableName) &&
+      (info.codes.includes('23505') || info.combinedMessage.includes(`${tableName}_pkey`));
+    if (!isPkDrift) {
+      throw err;
+    }
+    const activePool = createPool();
+    if (!activePool) {
+      throw err;
+    }
+    try {
+      await activePool.query(
+        `SELECT setval(pg_get_serial_sequence($1, 'id'), COALESCE((SELECT MAX(id) FROM "${tableName}"), 0) + 1, false)`,
+        [tableName]
+      );
+    } catch (healErr: any) {
+      console.warn(`[DB:${tableName}] Sequence heal skipped:`, extractSqlErrorInfo(healErr).primaryMessage);
+      throw err;
+    }
+    return await insertFn();
+  }
+}
+
+let decimalFinanceChecked = false;
+
+/**
+ * Idempotently upgrades legacy INTEGER finance amount columns to DOUBLE PRECISION
+ * on live Supabase / PostgreSQL instances so decimal Taka (e.g. 500.50) never crashes with 22P02.
+ */
+export async function ensureDecimalFinanceColumns(): Promise<void> {
+  if (!isSqlConfigured || decimalFinanceChecked) return;
+  const activePool = createPool();
+  if (!activePool) return;
+  try {
+    const res = await activePool.query(
+      `SELECT table_name, column_name, data_type
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND (
+           (table_name = 'accounting_transactions' AND column_name = 'amount')
+           OR (table_name = 'fee_invoices' AND column_name IN ('total_amount', 'paid_amount', 'due_amount'))
+         )`
+    );
+    const toUpgrade = (res.rows || []).filter(
+      (r: any) => String(r.data_type || '').toLowerCase() === 'integer'
+    );
+    for (const col of toUpgrade) {
+      const tbl = col.table_name === 'accounting_transactions' ? 'accounting_transactions' : 'fee_invoices';
+      const cname = ['amount', 'total_amount', 'paid_amount', 'due_amount'].includes(col.column_name)
+        ? col.column_name
+        : null;
+      if (!cname) continue;
+      await activePool.query(
+        `ALTER TABLE "${tbl}" ALTER COLUMN "${cname}" TYPE DOUBLE PRECISION USING "${cname}"::double precision`
+      );
+    }
+    decimalFinanceChecked = true;
+  } catch (err: any) {
+    const info = extractSqlErrorInfo(err);
+    console.warn('[DB:schema] Decimal finance column check/upgrade skipped:', info.primaryCode || info.primaryMessage);
+  }
+}
+
 
 
 

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { classifySqlError } from '../db/index.ts';
 
 const lockTails = new Map<string, Promise<void>>();
 
@@ -56,20 +57,90 @@ export async function atomicWriteJsonFile(filePath: string, data: unknown): Prom
   });
 }
 
+export interface SafeClientErrorResult {
+  statusCode: number;
+  code: string;
+  message: string;
+}
+
+/**
+ * Classifies server/DB errors into a client-safe HTTP status, short error code,
+ * and plain Bangla explanation without exposing paths, stack traces, or raw SQL.
+ */
+export function classifyClientError(
+  err: unknown,
+  fallback = 'অভ্যন্তরীণ সার্ভার ত্রুটি ঘটেছে।'
+): SafeClientErrorResult {
+  const sqlClassified = classifySqlError(err);
+  if (sqlClassified) {
+    return sqlClassified;
+  }
+
+  const rawStatus = Number((err as any)?.statusCode ?? (err as any)?.status);
+  const explicitStatus =
+    Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : null;
+  const rawCode = typeof (err as any)?.code === 'string' ? (err as any).code.trim() : '';
+  const explicitCode =
+    rawCode && /^[A-Z0-9_]{2,40}$/.test(rawCode)
+      ? rawCode
+      : explicitStatus === 503
+      ? 'DB_CONN_ERR'
+      : explicitStatus === 409
+      ? 'DB_CONFLICT_ERR'
+      : explicitStatus === 400
+      ? 'VALIDATION_ERR'
+      : explicitStatus === 404
+      ? 'NOT_FOUND'
+      : explicitStatus === 403
+      ? 'FORBIDDEN'
+      : explicitStatus === 401
+      ? 'UNAUTHORIZED'
+      : 'SERVER_ERR';
+  const resolvedStatus = explicitStatus ?? (explicitCode === 'DB_CONN_ERR' ? 503 : 500);
+
+  const raw = typeof err === 'string' ? err : (err as any)?.message;
+  if (!raw || typeof raw !== 'string') {
+    const msg = fallback.includes('[কোড:') ? fallback : `${fallback} [কোড: ${explicitCode}]`;
+    return { statusCode: resolvedStatus, code: explicitCode, message: msg };
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 260 ||
+    /(\/app\/|\/usr\/|node_modules|at\s+\S+\s+\(|Failed query:|SQL|syntax error|relation\s+"|ECONN|ENOENT|EACCES|EROFS|ENOSPC)/i.test(
+      trimmed
+    )
+  ) {
+    const msg = fallback.includes('[কোড:') ? fallback : `${fallback} [কোড: ${explicitCode}]`;
+    return { statusCode: resolvedStatus, code: explicitCode, message: msg };
+  }
+  const finalMsg =
+    trimmed.includes('[কোড:')
+      ? trimmed
+      : `${trimmed} [কোড: ${explicitCode}]`;
+  return { statusCode: resolvedStatus, code: explicitCode, message: finalMsg };
+}
+
 /**
  * Returns a client-safe error message without exposing filesystem paths,
  * stack traces, or raw database internals.
  */
 export function toSafeClientError(err: unknown, fallback = 'অভ্যন্তরীণ সার্ভার ত্রুটি ঘটেছে।'): string {
-  const raw = typeof err === 'string' ? err : (err as any)?.message;
-  if (!raw || typeof raw !== 'string') return fallback;
-  const trimmed = raw.trim();
-  if (
-    !trimmed ||
-    trimmed.length > 260 ||
-    /(\/app\/|\/usr\/|node_modules|at\s+\S+\s+\(|SQL|syntax error|relation\s+"|ECONN|ENOENT|EACCES)/i.test(trimmed)
-  ) {
-    return fallback;
-  }
-  return trimmed;
+  return classifyClientError(err, fallback).message;
+}
+
+/**
+ * Sends a consistent JSON error response using the classified HTTP status, code, and safe message.
+ */
+export function sendSafeErrorResponse(
+  res: { status: (code: number) => { json: (body: any) => any } },
+  err: unknown,
+  fallback = 'অভ্যন্তরীণ সার্ভার ত্রুটি ঘটেছে।'
+) {
+  const classified = classifyClientError(err, fallback);
+  return res.status(classified.statusCode).json({
+    success: false,
+    code: classified.code,
+    error: classified.message,
+  });
 }

@@ -21,9 +21,10 @@ import {
   evaluateStudentMarksAggregate,
 } from '../../utils/examGradingEngine.ts';
 import { isExamPublishedRecord } from '../examValidators.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse, withKeyLock } from '../concurrencyLock.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
-import { readSqlKvJson, writeSqlKvJson } from '../../db/kvSqlBridge.ts';
+import { isSqlConfigured, handleSqlWriteError } from '../../db/index.ts';
+import { readSqlKvJsonStrict, writeSqlKvJson } from '../../db/kvSqlBridge.ts';
 
 interface PublicInquiryRecord {
   id: string;
@@ -70,45 +71,70 @@ function loadPublicRequestsSync(): {
 }
 
 const publicStore = loadPublicRequestsSync();
-let writeQueue: Promise<void> = Promise.resolve();
+const PUBLIC_KV_LOCK_KEY = 'public:inquiries_db';
+let publicHydrated = !isSqlConfigured;
+let inFlightPublicHydration: Promise<boolean> | null = null;
 
-void (async () => {
-  const fromSql = await readSqlKvJson<{
-    inquiries?: PublicInquiryRecord[];
-    passwordResetRequests?: PasswordResetRequestRecord[];
-  }>('public:inquiries_db');
-  if (fromSql && typeof fromSql === 'object') {
-    if (Array.isArray(fromSql.inquiries) && fromSql.inquiries.length > publicStore.inquiries.length) {
-      publicStore.inquiries = fromSql.inquiries;
-    }
-    if (
-      Array.isArray(fromSql.passwordResetRequests) &&
-      fromSql.passwordResetRequests.length > publicStore.passwordResetRequests.length
-    ) {
-      publicStore.passwordResetRequests = fromSql.passwordResetRequests;
-    }
+async function ensurePublicRequestsHydrated(strict = false): Promise<boolean> {
+  if (!isSqlConfigured || publicHydrated) return true;
+  if (!inFlightPublicHydration) {
+    inFlightPublicHydration = (async () => {
+      const res = await readSqlKvJsonStrict<{
+        inquiries?: PublicInquiryRecord[];
+        passwordResetRequests?: PasswordResetRequestRecord[];
+      }>('public:inquiries_db', { bypassCooldown: strict });
+      if (!res.ok) return false;
+      if (res.found && res.value && typeof res.value === 'object') {
+        if (Array.isArray(res.value.inquiries)) {
+          publicStore.inquiries = res.value.inquiries;
+        }
+        if (Array.isArray(res.value.passwordResetRequests)) {
+          publicStore.passwordResetRequests = res.value.passwordResetRequests;
+        }
+      }
+      publicHydrated = true;
+      return true;
+    })().finally(() => {
+      inFlightPublicHydration = null;
+    });
   }
-})();
 
-function savePublicRequestsAsync(): Promise<void> {
-  const snapshot = JSON.stringify(publicStore, null, 2);
+  const ok = await inFlightPublicHydration;
+  if (!ok && strict) {
+    const err = new Error(
+      'ডাটাবেজ থেকে তথ্য লোড করা যায়নি; সুরক্ষার স্বার্থে সেভ বাতিল করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন। [কোড: DB_CONN_ERR]'
+    ) as Error & { statusCode?: number; code?: string };
+    err.statusCode = 503;
+    err.code = 'DB_CONN_ERR';
+    throw err;
+  }
+  return ok;
+}
+
+void ensurePublicRequestsHydrated(false);
+
+async function savePublicRequestsAsync(): Promise<void> {
   const sqlCopy = {
     inquiries: publicStore.inquiries.slice(0, 1000),
     passwordResetRequests: publicStore.passwordResetRequests.slice(0, 1000),
   };
-  writeQueue = writeQueue.catch(() => {}).then(async () => {
+  if (isSqlConfigured) {
     try {
-      const dir = path.dirname(PUBLIC_REQUESTS_FILE_PATH);
-      await fs.promises.mkdir(dir, { recursive: true });
-      const tmp = `${PUBLIC_REQUESTS_FILE_PATH}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
-      await fs.promises.writeFile(tmp, snapshot, 'utf-8');
-      await fs.promises.rename(tmp, PUBLIC_REQUESTS_FILE_PATH);
+      await writeSqlKvJson('public:inquiries_db', sqlCopy, { throwOnSqlError: true });
     } catch (err) {
-      console.error('Error writing public_inquiries_db.json:', err);
+      handleSqlWriteError('public.inquiries.save', err);
     }
-    await writeSqlKvJson('public:inquiries_db', sqlCopy);
-  });
-  return writeQueue;
+  }
+  const snapshot = JSON.stringify(publicStore, null, 2);
+  try {
+    const dir = path.dirname(PUBLIC_REQUESTS_FILE_PATH);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const tmp = `${PUBLIC_REQUESTS_FILE_PATH}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    await fs.promises.writeFile(tmp, snapshot, 'utf-8');
+    await fs.promises.rename(tmp, PUBLIC_REQUESTS_FILE_PATH);
+  } catch (err) {
+    console.error('Error writing public_inquiries_db.json:', err);
+  }
 }
 
 function normalizeBanglaDigits(raw: string): string {
@@ -245,11 +271,20 @@ export function registerPublicWebsiteRoutes(app: Express) {
         created_at: new Date().toISOString(),
       };
 
-      publicStore.inquiries.unshift(record);
-      if (publicStore.inquiries.length > 500) {
-        publicStore.inquiries = publicStore.inquiries.slice(0, 500);
-      }
-      await savePublicRequestsAsync();
+      await withKeyLock(PUBLIC_KV_LOCK_KEY, async () => {
+        await ensurePublicRequestsHydrated(true);
+        const prevInquiries = [...publicStore.inquiries];
+        try {
+          publicStore.inquiries.unshift(record);
+          if (publicStore.inquiries.length > 500) {
+            publicStore.inquiries = publicStore.inquiries.slice(0, 500);
+          }
+          await savePublicRequestsAsync();
+        } catch (err) {
+          publicStore.inquiries = prevInquiries;
+          throw err;
+        }
+      });
 
       createServerPortalNotification(tenantId, {
         institution_id: tenantId,
@@ -267,13 +302,14 @@ export function registerPublicWebsiteRoutes(app: Express) {
         message: 'আপনার বার্তাটি সফলভাবে প্রতিষ্ঠানের দপ্তরে সংরক্ষিত হয়েছে।',
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: toSafeClientError(error, 'বার্তা সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'বার্তা সংরক্ষণ করা যায়নি।');
     }
   });
 
   // Authorized admin/staff view of tenant public inquiries & password reset requests
   app.get('/api/public/inquiries', verifyTenantGuard, requireRoles(CMS_WRITE_ROLES), async (req: AuthRequest, res) => {
     try {
+      await ensurePublicRequestsHydrated(false);
       const tenantId = resolveAuthorizedTenantId(req);
       const inquiries = publicStore.inquiries.filter((i) => i.institution_id === tenantId);
       const passwordResetRequests = publicStore.passwordResetRequests.filter(
@@ -281,7 +317,7 @@ export function registerPublicWebsiteRoutes(app: Express) {
       );
       return res.json({ success: true, data: { inquiries, passwordResetRequests } });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: toSafeClientError(error, 'তথ্য লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'তথ্য লোড করা যায়নি।');
     }
   });
 
@@ -309,11 +345,20 @@ export function registerPublicWebsiteRoutes(app: Express) {
         created_at: new Date().toISOString(),
       };
 
-      publicStore.passwordResetRequests.unshift(record);
-      if (publicStore.passwordResetRequests.length > 500) {
-        publicStore.passwordResetRequests = publicStore.passwordResetRequests.slice(0, 500);
-      }
-      await savePublicRequestsAsync();
+      await withKeyLock(PUBLIC_KV_LOCK_KEY, async () => {
+        await ensurePublicRequestsHydrated(true);
+        const prevResets = [...publicStore.passwordResetRequests];
+        try {
+          publicStore.passwordResetRequests.unshift(record);
+          if (publicStore.passwordResetRequests.length > 500) {
+            publicStore.passwordResetRequests = publicStore.passwordResetRequests.slice(0, 500);
+          }
+          await savePublicRequestsAsync();
+        } catch (err) {
+          publicStore.passwordResetRequests = prevResets;
+          throw err;
+        }
+      });
 
       createServerPortalNotification(tenantId, {
         institution_id: tenantId,
@@ -330,7 +375,7 @@ export function registerPublicWebsiteRoutes(app: Express) {
         message: 'আপনার অনুরোধটি প্রতিষ্ঠানের প্রশাসনিক দপ্তরে গৃহীত হয়েছে। তথ্য সঠিক হলে শীঘ্রই নিবন্ধিত মাধ্যমে যোগাযোগ করা হবে।',
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: toSafeClientError(error, 'অনুরোধ প্রক্রিয়াকরণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'অনুরোধ প্রক্রিয়াকরণ করা যায়নি।');
     }
   });
 
@@ -357,7 +402,7 @@ export function registerPublicWebsiteRoutes(app: Express) {
         }));
       return res.json({ success: true, data: published });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: toSafeClientError(error, 'পরীক্ষার তালিকা লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'পরীক্ষার তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -581,7 +626,7 @@ export function registerPublicWebsiteRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: toSafeClientError(error, 'ফলাফল অনুসন্ধান করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'ফলাফল অনুসন্ধান করা যায়নি।');
     }
   });
 }

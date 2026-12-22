@@ -27,7 +27,7 @@ import {
   isSafeMediaUrl,
 } from '../serverHelpers.ts';
 import { getStudents } from '../../db/students.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 import {
@@ -164,7 +164,7 @@ export function registerPerformancesRoutes(app: Express) {
         .map((item: any) => sanitizePerformanceForViewer(item));
       res.json({ success: true, data: publicList });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'পারফরম্যান্স তালিকা লোড করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'পারফরম্যান্স তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -256,7 +256,7 @@ export function registerPerformancesRoutes(app: Express) {
 
       res.json({ success: true, data: item });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'পারফরম্যান্স সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'পারফরম্যান্স সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -340,7 +340,7 @@ export function registerPerformancesRoutes(app: Express) {
 
       res.json({ success: true, data: item });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'পারফরম্যান্স আপডেট করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'পারফরম্যান্স আপডেট করা যায়নি।');
     }
   });
 
@@ -365,7 +365,7 @@ export function registerPerformancesRoutes(app: Express) {
       });
       res.json({ success: true });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'পারফরম্যান্স মুছে ফেলা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'পারফরম্যান্স মুছে ফেলা যায়নি।');
     }
   });
 
@@ -434,7 +434,7 @@ export function registerPerformancesRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error, 'ভিডিও আপলোড করতে সমস্যা হয়েছে।') });
+        return sendSafeErrorResponse(res, error, 'ভিডিও আপলোড করতে সমস্যা হয়েছে।');
       }
     }
   );
@@ -506,7 +506,7 @@ export function registerPerformancesRoutes(app: Express) {
       });
     } catch (error: any) {
       if (!res.headersSent) {
-        res.status(500).json({ success: false, error: toSafeClientError(error, 'ভিডিও স্ট্রিমিংয়ে সমস্যা হয়েছে।') });
+        return sendSafeErrorResponse(res, error, 'ভিডিও স্ট্রিমিংয়ে সমস্যা হয়েছে।');
       }
     }
   });
@@ -561,7 +561,7 @@ export function registerPerformancesRoutes(app: Express) {
       const item = await likeStudentPerformance(req.params.id, tenantId, actorKey);
       res.json({ success: true, data: sanitizePerformanceForViewer(item, actorKey) });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'লাইক সংরক্ষণ করা যায়নি।') });
+      return sendSafeErrorResponse(res, error, 'লাইক সংরক্ষণ করা যায়নি।');
     }
   });
 }

@@ -41,7 +41,7 @@ import {
   isFutureDate,
 } from '../../utils/numberValidation.ts';
 import { resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
-import { withKeyLock, toSafeClientError } from '../concurrencyLock.ts';
+import { withKeyLock, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { normalizeFinancePaymentMethod } from '../financeValidators.ts';
 import {
   APPROVABLE_ADMISSION_STATUSES,
@@ -236,7 +236,7 @@ export function registerAdmissionsRoutes(app: Express) {
         data: matched.map(maskPublicAdmissionRecord),
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'ভর্তি স্ট্যাটাস অনুসন্ধান করা যায়নি।');
     }
   });
 
@@ -251,7 +251,7 @@ export function registerAdmissionsRoutes(app: Express) {
         const admissionsList = await getAdmissions(tenantId);
         res.json({ success: true, data: admissionsList });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ভর্তি আবেদন তালিকা লোড করা যায়নি।');
       }
     }
   );
@@ -521,10 +521,11 @@ export function registerAdmissionsRoutes(app: Express) {
       if (error?.code === 'DUPLICATE_ADMISSION_ID' || error?.statusCode === 409) {
         return res.status(409).json({
           success: false,
-          error: error.message || 'এই আইডি দিয়ে ইতোমধ্যেই একটি ভর্তি আবেদন সংরক্ষিত রয়েছে।',
+          code: error?.code || 'DB_CONFLICT_ERR',
+          error: error.message || 'এই আইডি দিয়ে ইতোমধ্যেই একটি ভর্তি আবেদন সংরক্ষিত রয়েছে। [কোড: DB_CONFLICT_ERR]',
         });
       }
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'ভর্তি আবেদন সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -608,7 +609,7 @@ export function registerAdmissionsRoutes(app: Express) {
 
         res.json({ success: true, data: updated });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ভর্তি আবেদন হালনাগাদ করা যায়নি।');
       }
     }
   );
@@ -1041,7 +1042,7 @@ export function registerAdmissionsRoutes(app: Express) {
 
         return res.status(outcome.status).json(outcome.body);
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ভর্তি আবেদন অনুমোদন করা যায়নি।');
       }
     }
   );
@@ -1082,7 +1083,7 @@ export function registerAdmissionsRoutes(app: Express) {
 
         res.json({ success: true });
       } catch (error: any) {
-        res.status(500).json({ success: false, error: toSafeClientError(error) });
+        return sendSafeErrorResponse(res, error, 'ভর্তি আবেদন মুছে ফেলা যায়নি।');
       }
     }
   );

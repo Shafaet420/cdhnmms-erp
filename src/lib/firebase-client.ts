@@ -39,9 +39,11 @@ function createFirestoreInstance(): Firestore {
   try {
     const settings: FirestoreSettings = isBrowser
       ? {
-          // Use Firebase v12's fast streaming transport by default and automatically
-          // fall back to long-polling only when a buffering proxy is detected.
-          experimentalAutoDetectLongPolling: true,
+          // Force long-polling in browser environments (embedded iframes, mobile carriers,
+          // and buffering HTTP proxies) so WebChannel streaming never drops attempt #1
+          // with FirebaseError [code=unavailable].
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 15 },
           ignoreUndefinedProperties: true,
         }
       : {
@@ -218,12 +220,24 @@ async function probeFirestoreReachability(timeoutMs: number = 4500): Promise<boo
 export async function validateFirestoreConnection(): Promise<boolean> {
   if (typeof window !== 'undefined' && !networkListenersBound) {
     networkListenersBound = true;
+    let onlineReconnectTimer: number | null = null;
     window.addEventListener('offline', () => {
+      if (onlineReconnectTimer !== null) {
+        window.clearTimeout(onlineReconnectTimer);
+        onlineReconnectTimer = null;
+      }
       firestoreNetworkPaused = true;
       void disableNetwork(db).catch(() => {});
     });
     window.addEventListener('online', () => {
-      void validateFirestoreConnection();
+      // Allow browser/mobile radio routes a brief settle window before probing Firestore
+      if (onlineReconnectTimer !== null) {
+        window.clearTimeout(onlineReconnectTimer);
+      }
+      onlineReconnectTimer = window.setTimeout(() => {
+        onlineReconnectTimer = null;
+        void validateFirestoreConnection();
+      }, 900);
     });
   }
 
@@ -284,7 +298,7 @@ export async function validateFirestoreConnection(): Promise<boolean> {
             firestoreNetworkPaused = true;
             void disableNetwork(db).catch(() => {});
             reject(new Error('firestore-connect-guard-timeout'));
-          }, 7500);
+          }, 8500);
         }),
       ]);
       firestoreNetworkPaused = false;

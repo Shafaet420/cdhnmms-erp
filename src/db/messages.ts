@@ -1,5 +1,13 @@
 import { eq, and, desc, or, inArray } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry } from './index.ts';
+import {
+  db,
+  isSqlAvailable,
+  isSqlConfigured,
+  withDbRetry,
+  withSqlWrite,
+  withSequenceHeal,
+  handleSqlWriteError,
+} from './index.ts';
 import { parentTeacherMessages } from './schema.ts';
 import type { DirectMessage, ConversationThread } from '../types/index.ts';
 import { initialDirectMessages } from '../mock/initialMessages.ts';
@@ -222,41 +230,43 @@ export async function createDirectMessage(
     created_at: nowIso,
   };
 
-  if (isSqlAvailable()) {
+  if (isSqlConfigured && db) {
     try {
-      const result = await withDbRetry(async () => {
-        return await db
-          .insert(parentTeacherMessages)
-          .values({
-            institutionId: instNumericId,
-            conversationId: newMsg.conversation_id,
-            senderId: newMsg.sender_id,
-            senderName: newMsg.sender_name,
-            senderRole: newMsg.sender_role,
-            receiverId: newMsg.receiver_id,
-            receiverName: newMsg.receiver_name,
-            receiverRole: newMsg.receiver_role,
-            studentId: newMsg.student_id,
-            studentName: newMsg.student_name,
-            className: newMsg.class_name,
-            subject: newMsg.subject,
-            messageText: newMsg.message_text,
-            attachmentUrl: newMsg.attachment_url,
-            attachmentName: newMsg.attachment_name,
-            attachmentType: newMsg.attachment_type,
-            isRead: false,
-            metaPayload: {
-              student_roll: newMsg.student_roll,
-            },
-          })
-          .returning();
-      });
+      const result = await withSqlWrite(() =>
+        withSequenceHeal('parent_teacher_messages', async () => {
+          return await db
+            .insert(parentTeacherMessages)
+            .values({
+              institutionId: instNumericId,
+              conversationId: newMsg.conversation_id,
+              senderId: newMsg.sender_id,
+              senderName: newMsg.sender_name,
+              senderRole: newMsg.sender_role,
+              receiverId: newMsg.receiver_id,
+              receiverName: newMsg.receiver_name,
+              receiverRole: newMsg.receiver_role,
+              studentId: newMsg.student_id,
+              studentName: newMsg.student_name,
+              className: newMsg.class_name,
+              subject: newMsg.subject,
+              messageText: newMsg.message_text,
+              attachmentUrl: newMsg.attachment_url,
+              attachmentName: newMsg.attachment_name,
+              attachmentType: newMsg.attachment_type,
+              isRead: false,
+              metaPayload: {
+                student_roll: newMsg.student_roll,
+              },
+            })
+            .returning();
+        })
+      );
 
       if (result && result[0]) {
         newMsg.id = String(result[0].id);
       }
-    } catch {
-      // Fallback to memory store
+    } catch (err) {
+      handleSqlWriteError('messages.create', err);
     }
   }
 
@@ -292,9 +302,9 @@ export async function markConversationMessagesRead(
 
   let updatedCount = 0;
 
-  if (isSqlAvailable() && idList.length > 0) {
+  if (isSqlConfigured && db && idList.length > 0) {
     try {
-      await withDbRetry(async () => {
+      await withSqlWrite(async () => {
         await db
           .update(parentTeacherMessages)
           .set({
@@ -310,8 +320,8 @@ export async function markConversationMessagesRead(
             )
           );
       });
-    } catch {
-      // Fallback to memory store
+    } catch (err) {
+      handleSqlWriteError('messages.markRead', err);
     }
   }
 

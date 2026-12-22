@@ -1,5 +1,5 @@
 import { eq, and, or, sql } from 'drizzle-orm';
-import { db, isSqlAvailable, withDbRetry, handleSqlWriteErrorWithRollback } from './index.ts';
+import { db, isSqlConfigured, isSqlAvailable, withDbRetry, withSqlWrite, withSequenceHeal, handleSqlWriteErrorWithRollback } from './index.ts';
 import { students } from './schema.ts';
 import { initialStudents } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
@@ -103,12 +103,12 @@ async function createStudentUnlocked(data: any, instNumericId: number, instStrin
   }
   await persistCollectionAsync('students', memoryStudents);
 
-  if (!isSqlAvailable()) {
+  if (!isSqlConfigured || !db) {
     return newStudent;
   }
 
   try {
-    const result = await withDbRetry(async () => {
+    const result = await withSqlWrite(async () => {
       const existingById = await db
         .select()
         .from(students)
@@ -155,17 +155,19 @@ async function createStudentUnlocked(data: any, instNumericId: number, instStrin
         }
       }
 
-      return await db.insert(students)
-        .values({
-          institutionId: instNumericId,
-          studentId,
-          fullNameBn,
-          fullNameEn,
-          mobile: data.mobile || data.guardian_mobile || '',
-          email: data.email || '',
-          metaPayload: newStudent.metaPayload,
-        })
-        .returning();
+      return await withSequenceHeal('students', () =>
+        db.insert(students)
+          .values({
+            institutionId: instNumericId,
+            studentId,
+            fullNameBn,
+            fullNameEn,
+            mobile: data.mobile || data.guardian_mobile || '',
+            email: data.email || '',
+            metaPayload: newStudent.metaPayload,
+          })
+          .returning()
+      );
     });
     return {
       ...newStudent,
@@ -251,11 +253,11 @@ export async function deleteStudent(id: string, tenantId?: string | number) {
     });
     await persistCollectionAsync('students', memoryStudents);
 
-    if (!isSqlAvailable()) {
+    if (!isSqlConfigured || !db) {
       return { success: true };
     }
     try {
-      return await withDbRetry(async () => {
+      return await withSqlWrite(async () => {
         const numId = Number(id);
         if (!isNaN(numId)) {
           const cond = targetNumId !== null ? and(eq(students.id, numId), eq(students.institutionId, targetNumId)) : eq(students.id, numId);
@@ -332,12 +334,12 @@ export async function updateStudent(id: string, data: any, tenantId?: string | n
       return await createStudentUnlocked(cleanCreate, targetNumId, targetStringId);
     }
 
-    if (!isSqlAvailable()) {
+    if (!isSqlConfigured || !db) {
       return foundInMemory ? updatedRecord : null;
     }
 
     try {
-      return await withDbRetry(async () => {
+      return await withSqlWrite(async () => {
         const numId = Number(id);
         let existingSqlRow: any = null;
         if (!isNaN(numId) && Number.isInteger(numId)) {
@@ -356,7 +358,26 @@ export async function updateStudent(id: string, data: any, tenantId?: string | n
         }
 
         if (!existingSqlRow) {
-          return foundInMemory ? updatedRecord : null;
+          if (foundInMemory && updatedRecord) {
+            const metaToSave = updatedRecord.metaPayload || updatedRecord;
+            const inserted = await withSequenceHeal('students', () =>
+              db
+                .insert(students)
+                .values({
+                  institutionId: targetNumId,
+                  studentId: String(updatedRecord.student_id || updatedRecord.studentId || id),
+                  fullNameBn: updatedRecord.name_bn || updatedRecord.fullNameBn || '',
+                  fullNameEn: updatedRecord.name_en || updatedRecord.fullNameEn || updatedRecord.name_bn || 'Student',
+                  mobile: updatedRecord.mobile || updatedRecord.guardian_mobile || '',
+                  email: updatedRecord.email || '',
+                  metaPayload: metaToSave,
+                  status: updatedRecord.status || 'Active',
+                })
+                .returning()
+            );
+            return inserted[0] || updatedRecord;
+          }
+          return null;
         }
 
         const existingMeta = (existingSqlRow.metaPayload && typeof existingSqlRow.metaPayload === 'object')

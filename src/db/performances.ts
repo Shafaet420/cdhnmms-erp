@@ -3,9 +3,11 @@ import path from 'path';
 import { initialStudentPerformances } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
 import { withKeyLock } from '../server/concurrencyLock.ts';
-import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
+import { isSqlConfigured, handleSqlWriteError } from './index.ts';
+import { readSqlKvJsonStrict, writeSqlKvJson } from './kvSqlBridge.ts';
 
 const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'student_performances_db.json');
+const PERF_LOCK_KEY = 'store:student_performances';
 
 function loadPersistedPerformancesSync(): any[] {
   try {
@@ -25,48 +27,56 @@ function loadPersistedPerformancesSync(): any[] {
 let memoryPerformances: any[] = loadPersistedPerformancesSync();
 const likedActorTracker = new Set<string>();
 
-// Hydrate likedActorTracker from persisted performance records on startup
-for (const perf of memoryPerformances) {
-  if (perf && perf.id && Array.isArray(perf.liked_actors)) {
-    for (const actor of perf.liked_actors) {
-      if (typeof actor === 'string' && actor) {
-        likedActorTracker.add(`${perf.id}::${actor}`);
+function syncLikedActorsFromMemory(): void {
+  for (const perf of memoryPerformances) {
+    if (perf && perf.id && Array.isArray(perf.liked_actors)) {
+      for (const actor of perf.liked_actors) {
+        if (typeof actor === 'string' && actor) {
+          likedActorTracker.add(`${perf.id}::${actor}`);
+        }
       }
     }
   }
 }
 
-let writeQueue: Promise<void> = Promise.resolve();
+syncLikedActorsFromMemory();
 
-void (async () => {
-  const fromSql = await readSqlKvJson<any[]>('store:student_performances');
-  if (Array.isArray(fromSql) && fromSql.length > 0) {
-    const existingIds = new Set(memoryPerformances.map((p) => p?.id).filter(Boolean));
-    let merged = false;
-    for (const item of fromSql) {
-      if (item && item.id && !existingIds.has(item.id)) {
-        memoryPerformances.push(item);
-        existingIds.add(item.id);
-        merged = true;
+let writeQueue: Promise<void> = Promise.resolve();
+let perfHydrated = !isSqlConfigured;
+let inFlightPerfHydration: Promise<boolean> | null = null;
+
+export async function ensurePerformancesHydrated(strict = false): Promise<boolean> {
+  if (!isSqlConfigured || perfHydrated) return true;
+  if (!inFlightPerfHydration) {
+    inFlightPerfHydration = (async () => {
+      const res = await readSqlKvJsonStrict<any[]>('store:student_performances', { bypassCooldown: strict });
+      if (!res.ok) {
+        return false;
       }
-    }
-    if (fromSql.length > memoryPerformances.length) {
-      memoryPerformances = fromSql;
-      merged = true;
-    }
-    if (merged) {
-      for (const perf of memoryPerformances) {
-        if (perf && perf.id && Array.isArray(perf.liked_actors)) {
-          for (const actor of perf.liked_actors) {
-            if (typeof actor === 'string' && actor) {
-              likedActorTracker.add(`${perf.id}::${actor}`);
-            }
-          }
-        }
+      if (res.found && Array.isArray(res.value)) {
+        memoryPerformances = res.value;
+        syncLikedActorsFromMemory();
       }
-    }
+      perfHydrated = true;
+      return true;
+    })().finally(() => {
+      inFlightPerfHydration = null;
+    });
   }
-})();
+
+  const ok = await inFlightPerfHydration;
+  if (!ok && strict) {
+    const err = new Error(
+      'ডাটাবেজ থেকে পারফরম্যান্স তথ্য লোড করা যায়নি; সুরক্ষার স্বার্থে সেভ বাতিল করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন। [কোড: DB_CONN_ERR]'
+    ) as Error & { statusCode?: number; code?: string };
+    err.statusCode = 503;
+    err.code = 'DB_CONN_ERR';
+    throw err;
+  }
+  return ok;
+}
+
+void ensurePerformancesHydrated(false);
 
 function savePersistedPerformancesDiskAsync(data: any[]): Promise<void> {
   const snapshot = JSON.stringify(data, null, 2);
@@ -86,19 +96,21 @@ function savePersistedPerformancesDiskAsync(data: any[]): Promise<void> {
 
 async function savePersistedPerformancesAsync(data: any[], prevSnapshot?: any[]): Promise<void> {
   const sqlCopy = data.slice(0, 1000);
-  await savePersistedPerformancesDiskAsync(data);
-  try {
-    await writeSqlKvJson('store:student_performances', sqlCopy, { throwOnSqlError: true });
-  } catch (err) {
-    if (prevSnapshot) {
-      memoryPerformances = prevSnapshot;
-      await savePersistedPerformancesDiskAsync(memoryPerformances);
+  if (isSqlConfigured) {
+    try {
+      await writeSqlKvJson('store:student_performances', sqlCopy, { throwOnSqlError: true });
+    } catch (err) {
+      if (prevSnapshot) {
+        memoryPerformances = prevSnapshot;
+      }
+      handleSqlWriteError('performances.save', err);
     }
-    throw err;
   }
+  await savePersistedPerformancesDiskAsync(data);
 }
 
 export async function getStudentPerformances(tenantId?: string | number) {
+  await ensurePerformancesHydrated(false);
   if (!tenantId) return memoryPerformances;
 
   const targetNumId = await resolveInstitutionNumericId(tenantId);
@@ -139,14 +151,18 @@ async function createStudentPerformanceUnlocked(data: any, instStringId: string)
 export async function createStudentPerformance(data: any) {
   const instNumericId = await resolveInstitutionNumericId(data.institution_id || data.institutionId || 'inst-001');
   const instStringId = resolveInstitutionStringId(instNumericId);
-  return withKeyLock(`performances:${instStringId}`, () => createStudentPerformanceUnlocked(data, instStringId));
+  return withKeyLock(PERF_LOCK_KEY, async () => {
+    await ensurePerformancesHydrated(true);
+    return createStudentPerformanceUnlocked(data, instStringId);
+  });
 }
 
 export async function updateStudentPerformance(id: string, updated: any, tenantId?: string | number) {
   const targetNumId = await resolveInstitutionNumericId(tenantId || updated?.institution_id || 'inst-001');
   const targetStringId = resolveInstitutionStringId(targetNumId);
 
-  return withKeyLock(`performances:${targetStringId}`, async () => {
+  return withKeyLock(PERF_LOCK_KEY, async () => {
+    await ensurePerformancesHydrated(true);
     const prevPerformances = [...memoryPerformances];
     let updatedRecord: any = null;
 
@@ -179,7 +195,8 @@ export async function deleteStudentPerformance(id: string, tenantId?: string | n
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
-  return withKeyLock(`performances:${targetStringId || 'global'}`, async () => {
+  return withKeyLock(PERF_LOCK_KEY, async () => {
+    await ensurePerformancesHydrated(true);
     const prevPerformances = [...memoryPerformances];
     memoryPerformances = memoryPerformances.filter((p) => {
       if (p.id !== id) return true;
@@ -195,7 +212,8 @@ export async function likeStudentPerformance(id: string, tenantId?: string | num
   const targetNumId = tenantId ? await resolveInstitutionNumericId(tenantId) : null;
   const targetStringId = targetNumId ? resolveInstitutionStringId(targetNumId) : null;
 
-  return withKeyLock(`performances:${targetStringId || 'global'}`, async () => {
+  return withKeyLock(PERF_LOCK_KEY, async () => {
+    await ensurePerformancesHydrated(true);
     const isMatchTenant = (p: any) =>
       !targetStringId || (p.institution_id || 'inst-001') === targetStringId || p.institution_id === String(tenantId);
 

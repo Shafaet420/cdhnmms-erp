@@ -2,7 +2,8 @@ import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts
 import { resolveInstitutionStringId } from './tenant.ts';
 import type { PortalNotification } from '../types/securityAndComms.ts';
 import { dispatchWebPushForNotification } from '../server/webPushDispatcher.ts';
-import { readSqlKvJson, writeSqlKvJson } from './kvSqlBridge.ts';
+import { isSqlConfigured } from './index.ts';
+import { readSqlKvJsonStrict, writeSqlKvJson } from './kvSqlBridge.ts';
 
 interface StoredPortalNotification extends PortalNotification {
   institution_id: string;
@@ -18,19 +19,9 @@ let notificationsStore: StoredPortalNotification[] = loadCollectionSync<StoredPo
   COLLECTION_NAME,
   []
 );
-
-void (async () => {
-  const fromSql = await readSqlKvJson<StoredPortalNotification[]>('store:portal_notifications');
-  if (Array.isArray(fromSql) && fromSql.length > notificationsStore.length) {
-    notificationsStore = fromSql.slice(0, MAX_TOTAL_NOTIFICATIONS);
-  }
-})();
-
-function saveStore(): void {
-  const snapshot = notificationsStore.slice(0, MAX_TOTAL_NOTIFICATIONS);
-  void persistCollectionAsync(COLLECTION_NAME, snapshot);
-  void writeSqlKvJson('store:portal_notifications', snapshot);
-}
+let sqlHydrated = !isSqlConfigured;
+let inFlightHydration: Promise<boolean> | null = null;
+let sqlPersistChain: Promise<void> = Promise.resolve();
 
 function pruneStore(): void {
   const counts = new Map<string, number>();
@@ -45,6 +36,58 @@ function pruneStore(): void {
     if (kept.length >= MAX_TOTAL_NOTIFICATIONS) break;
   }
   notificationsStore = kept;
+}
+
+export async function ensurePortalNotificationsHydrated(): Promise<boolean> {
+  if (!isSqlConfigured || sqlHydrated) return true;
+  if (!inFlightHydration) {
+    inFlightHydration = (async () => {
+      const res = await readSqlKvJsonStrict<StoredPortalNotification[]>('store:portal_notifications', {
+        bypassCooldown: false,
+      });
+      if (!res.ok) return false;
+      if (res.found && Array.isArray(res.value)) {
+        const localIds = new Set(notificationsStore.map((n) => n?.id).filter(Boolean));
+        const merged = [...notificationsStore];
+        for (const item of res.value) {
+          if (item && item.id && !localIds.has(item.id)) {
+            merged.push(item);
+            localIds.add(item.id);
+          }
+        }
+        merged.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+        notificationsStore = merged;
+        pruneStore();
+      }
+      sqlHydrated = true;
+      return true;
+    })().finally(() => {
+      inFlightHydration = null;
+    });
+  }
+  return inFlightHydration;
+}
+
+void ensurePortalNotificationsHydrated();
+
+function saveStore(): void {
+  const localSnapshot = notificationsStore.slice(0, MAX_TOTAL_NOTIFICATIONS);
+  void persistCollectionAsync(COLLECTION_NAME, localSnapshot);
+  if (!isSqlConfigured) return;
+
+  sqlPersistChain = sqlPersistChain
+    .catch(() => {})
+    .then(async () => {
+      if (!sqlHydrated) {
+        const ok = await ensurePortalNotificationsHydrated();
+        if (!ok) {
+          // Never overwrite Supabase KV before hydrating existing production notifications
+          return;
+        }
+      }
+      const mergedSnapshot = notificationsStore.slice(0, MAX_TOTAL_NOTIFICATIONS);
+      await writeSqlKvJson('store:portal_notifications', mergedSnapshot);
+    });
 }
 
 export function createServerPortalNotification(

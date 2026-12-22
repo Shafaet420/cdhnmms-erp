@@ -12,7 +12,7 @@ import {
   mutateTenantSettingsAtomic,
 } from '../../db/settings.ts';
 import { resolveAuthorizedTenantId } from '../serverHelpers.ts';
-import { toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse, toSafeClientError, withKeyLock } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { rateLimiter } from '../../middleware/security.ts';
 import { getServerGeminiClient } from '../geminiClient.ts';
@@ -378,10 +378,7 @@ export function registerExamAdvancedRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'প্রমোশন কার্যকর করতে সার্ভারে সমস্যা হয়েছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'প্রমোশন কার্যকর করতে সার্ভারে সমস্যা হয়েছে।');
       }
     }
   );
@@ -527,10 +524,7 @@ export function registerExamAdvancedRoutes(app: Express) {
           data: { examRemarks: outcome.examRemarks },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'মন্তব্য সংরক্ষণ করতে সমস্যা হয়েছে।'),
-        });
+        return sendSafeErrorResponse(res, error, 'মন্তব্য সংরক্ষণ করতে সমস্যা হয়েছে।');
       }
     }
   );
@@ -559,10 +553,7 @@ export function registerExamAdvancedRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'প্রশ্নব্যাংক লোড করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'প্রশ্নব্যাংক লোড করা যায়নি।');
       }
     }
   );
@@ -631,10 +622,7 @@ export function registerExamAdvancedRoutes(app: Express) {
           },
         });
       } catch (error: any) {
-        return res.status(500).json({
-          success: false,
-          error: toSafeClientError(error, 'প্রশ্নব্যাংক সংরক্ষণ করা যায়নি।'),
-        });
+        return sendSafeErrorResponse(res, error, 'প্রশ্নব্যাংক সংরক্ষণ করা যায়নি।');
       }
     }
   );

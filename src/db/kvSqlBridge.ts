@@ -1,46 +1,102 @@
-import { createPool, isSqlAvailable, isSqlConfigured, isSqlConnectionError } from './index.ts';
+import {
+  createPool,
+  isSqlAvailable,
+  isSqlConfigured,
+  withDbRetry,
+  extractSqlErrorInfo,
+} from './index.ts';
 
 let kvTableReady = false;
 let kvTableCheckErrorLogged = false;
 
-export async function ensureKvTableReady(): Promise<boolean> {
-  if (!isSqlConfigured || !isSqlAvailable()) return false;
+export async function ensureKvTableReady(options?: { bypassCooldown?: boolean }): Promise<boolean> {
+  if (!isSqlConfigured) return false;
+  if (!options?.bypassCooldown && !isSqlAvailable()) return false;
   if (kvTableReady) return true;
   const pool = createPool();
   if (!pool) return false;
   try {
-    // Check read access first so non-admin DB users (without CREATE privilege on public schema) succeed
-    await pool.query('SELECT 1 FROM app_kv_store LIMIT 1');
+    await withDbRetry(
+      async () => {
+        try {
+          await pool.query('SELECT 1 FROM app_kv_store LIMIT 1');
+        } catch (probeErr: any) {
+          const info = extractSqlErrorInfo(probeErr);
+          if (info.codes.includes('42P01')) {
+            await pool.query(`
+              CREATE TABLE IF NOT EXISTS app_kv_store (
+                store_key TEXT PRIMARY KEY,
+                payload JSONB NOT NULL,
+                updated_at TIMESTAMP DEFAULT NOW()
+              );
+            `);
+            return;
+          }
+          throw probeErr;
+        }
+      },
+      2,
+      300,
+      { bypassCooldown: Boolean(options?.bypassCooldown) }
+    );
     kvTableReady = true;
     kvTableCheckErrorLogged = false;
     return true;
-  } catch (probeErr: any) {
-    // Only attempt DDL fallback when the table genuinely does not exist (PostgreSQL 42P01)
-    if (probeErr?.code === '42P01') {
-      try {
-        await pool.query(`
-          CREATE TABLE IF NOT EXISTS app_kv_store (
-            store_key TEXT PRIMARY KEY,
-            payload JSONB NOT NULL,
-            updated_at TIMESTAMP DEFAULT NOW()
-          );
-        `);
-        kvTableReady = true;
-        kvTableCheckErrorLogged = false;
-        return true;
-      } catch (ddlErr: any) {
-        if (!kvTableCheckErrorLogged) {
-          kvTableCheckErrorLogged = true;
-          console.warn('[kvSqlBridge] app_kv_store missing and DDL fallback unavailable:', ddlErr?.code || ddlErr?.message);
-        }
-        return false;
-      }
-    }
+  } catch (err: any) {
     if (!kvTableCheckErrorLogged) {
       kvTableCheckErrorLogged = true;
-      console.warn('[kvSqlBridge] app_kv_store probe failed:', probeErr?.code || probeErr?.message);
+      const info = extractSqlErrorInfo(err);
+      console.warn('[kvSqlBridge] app_kv_store probe/DDL failed:', info.primaryCode || info.primaryMessage);
     }
     return false;
+  }
+}
+
+export interface KvStrictReadResult<T = unknown> {
+  ok: boolean;
+  found: boolean;
+  value: T | null;
+  error?: unknown;
+}
+
+/**
+ * Strictly reads a KV JSON entry with retry and cooldown bypass so cold-boot hydration
+ * can reliably distinguish between "DB reachable & key absent" vs "DB unreachable".
+ */
+export async function readSqlKvJsonStrict<T = unknown>(
+  storeKey: string,
+  options?: { bypassCooldown?: boolean }
+): Promise<KvStrictReadResult<T>> {
+  if (!isSqlConfigured) {
+    return { ok: true, found: false, value: null };
+  }
+  const bypassCooldown = options?.bypassCooldown !== false;
+  try {
+    const ready = await ensureKvTableReady({ bypassCooldown });
+    if (!ready) {
+      const err: any = new Error('ডাটাবেজ সংযোগ সাময়িকভাবে বিচ্ছিন্ন থাকায় পূর্বের সংরক্ষিত তথ্য লোড করা যায়নি। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন। [কোড: DB_CONN_ERR]');
+      err.code = 'DB_CONN_ERR';
+      err.statusCode = 503;
+      return { ok: false, found: false, value: null, error: err };
+    }
+    const pool = createPool();
+    if (!pool) {
+      return { ok: false, found: false, value: null };
+    }
+    const res = await withDbRetry(
+      () => pool.query('SELECT payload FROM app_kv_store WHERE store_key = $1 LIMIT 1', [storeKey]),
+      2,
+      300,
+      { bypassCooldown }
+    );
+    if (!res.rows || res.rows.length === 0) {
+      return { ok: true, found: false, value: null };
+    }
+    return { ok: true, found: true, value: (res.rows[0]?.payload ?? null) as T | null };
+  } catch (err: any) {
+    const info = extractSqlErrorInfo(err);
+    console.warn(`[kvSqlBridge] Strict read failed for "${storeKey}":`, info.primaryCode || info.primaryMessage);
+    return { ok: false, found: false, value: null, error: err };
   }
 }
 
@@ -49,56 +105,56 @@ export async function ensureKvTableReady(): Promise<boolean> {
  * Returns null gracefully when PostgreSQL is offline or the key does not exist.
  */
 export async function readSqlKvJson<T = unknown>(storeKey: string): Promise<T | null> {
-  try {
-    const ready = await ensureKvTableReady();
-    if (!ready) return null;
-    const pool = createPool();
-    if (!pool) return null;
-    const res = await pool.query(
-      'SELECT payload FROM app_kv_store WHERE store_key = $1 LIMIT 1',
-      [storeKey]
-    );
-    if (!res.rows || res.rows.length === 0) return null;
-    return (res.rows[0]?.payload ?? null) as T | null;
-  } catch {
-    return null;
-  }
+  const result = await readSqlKvJsonStrict<T>(storeKey, { bypassCooldown: true });
+  return result.ok ? result.value : null;
 }
 
 /**
  * Atomically upserts a JSON payload into PostgreSQL app_kv_store (parameterized query).
- * Safe no-op when PostgreSQL is not configured or temporarily unavailable.
- * When `options.throwOnSqlError` is true, non-connection SQL write errors are logged and rethrown.
+ * Always bypasses read cooldown and retries transient errors when PostgreSQL is configured.
+ * When `options.throwOnSqlError` is true, ANY SQL error (including disconnects) is rethrown.
  */
 export async function writeSqlKvJson(
   storeKey: string,
   payload: unknown,
   options?: { throwOnSqlError?: boolean }
 ): Promise<boolean> {
+  if (!isSqlConfigured) return false;
   try {
-    if (!isSqlConfigured || !isSqlAvailable()) return false;
-    const ready = await ensureKvTableReady();
+    const ready = await ensureKvTableReady({ bypassCooldown: true });
     if (!ready) {
+      const err: any = new Error('ডাটাবেজ সংযোগ সাময়িকভাবে বিচ্ছিন্ন থাকায় তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন। [কোড: DB_CONN_ERR]');
+      err.code = 'DB_CONN_ERR';
+      err.statusCode = 503;
       if (options?.throwOnSqlError) {
-        throw new Error(`app_kv_store unavailable for key "${storeKey}"`);
+        throw err;
       }
       return false;
     }
     const pool = createPool();
     if (!pool) return false;
-    await pool.query(
-      `INSERT INTO app_kv_store (store_key, payload, updated_at)
-       VALUES ($1, $2::jsonb, NOW())
-       ON CONFLICT (store_key)
-       DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-      [storeKey, JSON.stringify(payload)]
+    const serialized = JSON.stringify(payload);
+    await withDbRetry(
+      () =>
+        pool.query(
+          `INSERT INTO app_kv_store (store_key, payload, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (store_key)
+           DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+          [storeKey, serialized]
+        ),
+      2,
+      300,
+      { bypassCooldown: true }
     );
     return true;
   } catch (err: any) {
-    console.error(`[kvSqlBridge] Failed to write "${storeKey}":`, err?.code || err?.message || err);
-    if (options?.throwOnSqlError && !isSqlConnectionError(err)) {
+    const info = extractSqlErrorInfo(err);
+    console.error(`[kvSqlBridge] Failed to write "${storeKey}" (${info.primaryCode || 'UNKNOWN'}):`, info.primaryMessage);
+    if (options?.throwOnSqlError) {
       throw err;
     }
     return false;
   }
 }
+

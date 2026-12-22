@@ -26,7 +26,7 @@ import {
   sanitizeEmployeeForLearnerView,
   isSafeMediaUrl,
 } from '../serverHelpers.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { validateAndNormalizeEmployeeInput } from '../studentAdmissionValidators.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import {
@@ -179,7 +179,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
       }
       res.json({ success: true, data: list });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'শিক্ষক তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -217,7 +217,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
 
       res.json({ success: true, data: t });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'শিক্ষক সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -339,7 +339,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
 
       res.json({ success: true, data: t });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'শিক্ষকের তথ্য হালনাগাদ করা যায়নি।');
     }
   });
 
@@ -400,7 +400,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
 
       res.json({ success: true });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'শিক্ষক প্রোফাইল মুছে ফেলা যায়নি।');
     }
   });
 
@@ -433,7 +433,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
       }
       res.json({ success: true, data: list });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'স্টাফ তালিকা লোড করা যায়নি।');
     }
   });
 
@@ -467,7 +467,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
 
       res.json({ success: true, data: s });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'কর্মকর্তা/স্টাফ সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -581,7 +581,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
 
       res.json({ success: true, data: s });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'স্টাফ প্রোফাইল হালনাগাদ করা যায়নি।');
     }
   });
 
@@ -643,7 +643,7 @@ export function registerStaffAndTeachersRoutes(app: Express) {
 
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(e) });
+      return sendSafeErrorResponse(res, e, 'স্টাফ প্রোফাইল মুছে ফেলা যায়নি।');
     }
   });
 }

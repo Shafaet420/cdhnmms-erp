@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { integer, pgTable, real, serial, text, timestamp, jsonb, boolean } from 'drizzle-orm/pg-core';
+import { integer, pgTable, real, doublePrecision, serial, text, timestamp, jsonb, boolean } from 'drizzle-orm/pg-core';
 
 export const institutions = pgTable('institutions', {
   id: serial('id').primaryKey(),
@@ -136,7 +136,7 @@ export const accountingTransactions = pgTable('accounting_transactions', {
   voucherNo: text('voucher_no').notNull(),
   type: text('type').notNull(), // Income, Expense
   categoryHead: text('category_head').notNull(),
-  amount: integer('amount').notNull(),
+  amount: doublePrecision('amount').notNull(),
   description: text('description'),
   transactionDate: timestamp('transaction_date').defaultNow(),
   loggedBy: text('logged_by'),
@@ -149,9 +149,9 @@ export const feeInvoices = pgTable('fee_invoices', {
   institutionId: integer('institution_id').references(() => institutions.id),
   invoiceNo: text('invoice_no').notNull(),
   studentId: integer('student_id').references(() => students.id),
-  totalAmount: integer('total_amount').notNull(),
-  paidAmount: integer('paid_amount').default(0),
-  dueAmount: integer('due_amount').notNull(),
+  totalAmount: doublePrecision('total_amount').notNull(),
+  paidAmount: doublePrecision('paid_amount').default(0),
+  dueAmount: doublePrecision('due_amount').notNull(),
   status: text('status').default('Unpaid'), // Unpaid, Partial, Paid
   issueDate: timestamp('issue_date').defaultNow(),
   dueDate: timestamp('due_date'),

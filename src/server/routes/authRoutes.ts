@@ -41,7 +41,7 @@ import {
   resolveAuthorizedTenantId,
   matchesGuardianMobileIdentity,
 } from '../serverHelpers.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { evaluateTenantAccessPolicy } from '../tenantPolicyGuard.ts';
 
 export function registerAuthRoutes(app: Express) {
@@ -94,7 +94,7 @@ export function registerAuthRoutes(app: Express) {
     } catch (error: any) {
       recordFailedLogin(clientIp);
       console.error('Failed to sync user:', error);
-      res.status(500).json({ error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'ব্যবহারকারী লগইন সিঙ্ক করা যায়নি।');
     }
   });
 
@@ -364,7 +364,7 @@ export function registerAuthRoutes(app: Express) {
       });
     } catch (error: any) {
       recordFailedLogin(clientIp, rawUid);
-      res.status(500).json({ success: false, error: toSafeClientError(error) });
+      return sendSafeErrorResponse(res, error, 'সেশন তৈরি করা যায়নি।');
     }
   });
 
@@ -613,7 +613,7 @@ export function registerAuthRoutes(app: Express) {
 
       res.json({ success: true });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(err) });
+      return sendSafeErrorResponse(res, err, 'পাসওয়ার্ড বা ইউজার তথ্য সিঙ্ক করা যায়নি।');
     }
   });
 

@@ -9,10 +9,11 @@ import {
 } from '../middleware/auth.ts';
 import { rateLimiter } from '../middleware/security.ts';
 import { resolveInstitutionStringId } from '../db/tenant.ts';
-import { atomicWriteJsonFile, withKeyLock } from './concurrencyLock.ts';
+import { atomicWriteJsonFile, sendSafeErrorResponse, withKeyLock } from './concurrencyLock.ts';
 import { calculateAuditLogHashChain } from '../utils/securityCrypto.ts';
 import { resolveAuthorizedTenantId } from './serverHelpers.ts';
-import { readSqlKvJson, writeSqlKvJson } from '../db/kvSqlBridge.ts';
+import { isSqlConfigured } from '../db/index.ts';
+import { readSqlKvJsonStrict, writeSqlKvJson } from '../db/kvSqlBridge.ts';
 
 export type ServerAuditActionType =
   | 'CREATE'
@@ -70,19 +71,44 @@ function loadStoreFromDisk(): Record<string, ServerAuditLogEntry[]> {
   return memoryLogsByTenant;
 }
 
-void (async () => {
-  const fromSql = await readSqlKvJson<Record<string, ServerAuditLogEntry[]>>('store:server_audit_logs');
-  if (fromSql && typeof fromSql === 'object' && !Array.isArray(fromSql)) {
-    const store = loadStoreFromDisk();
-    for (const [tenantKey, entries] of Object.entries(fromSql)) {
-      if (!Array.isArray(entries)) continue;
-      const localList = Array.isArray(store[tenantKey]) ? store[tenantKey] : [];
-      if (entries.length > localList.length) {
-        store[tenantKey] = entries.slice(0, MAX_LOGS_PER_TENANT);
+let sqlAuditHydrated = !isSqlConfigured;
+let inFlightAuditHydration: Promise<boolean> | null = null;
+
+async function ensureAuditLogsHydrated(): Promise<boolean> {
+  if (!isSqlConfigured || sqlAuditHydrated) return true;
+  if (!inFlightAuditHydration) {
+    inFlightAuditHydration = (async () => {
+      const res = await readSqlKvJsonStrict<Record<string, ServerAuditLogEntry[]>>('store:server_audit_logs', {
+        bypassCooldown: false,
+      });
+      if (!res.ok) return false;
+      if (res.found && res.value && typeof res.value === 'object' && !Array.isArray(res.value)) {
+        const store = loadStoreFromDisk();
+        for (const [tenantKey, entries] of Object.entries(res.value)) {
+          if (!Array.isArray(entries)) continue;
+          const localList = Array.isArray(store[tenantKey]) ? store[tenantKey] : [];
+          const seen = new Set(localList.map((e) => e?.id).filter(Boolean));
+          const merged = [...localList];
+          for (const entry of entries) {
+            if (entry && entry.id && !seen.has(entry.id)) {
+              merged.push(entry);
+              seen.add(entry.id);
+            }
+          }
+          merged.sort((a, b) => Date.parse(b.timestamp || '0') - Date.parse(a.timestamp || '0'));
+          store[tenantKey] = merged.slice(0, MAX_LOGS_PER_TENANT);
+        }
       }
-    }
+      sqlAuditHydrated = true;
+      return true;
+    })().finally(() => {
+      inFlightAuditHydration = null;
+    });
   }
-})();
+  return inFlightAuditHydration;
+}
+
+void ensureAuditLogsHydrated();
 
 /**
  * Strips any accidental password, secret, or token literals before writing to audit storage.
@@ -124,6 +150,7 @@ export async function appendServerAuditLog(
   const ip = resolveRequestIp(req);
 
   return withKeyLock(`server_audit:${tenantId}`, async () => {
+    const hydrated = await ensureAuditLogsHydrated();
     const store = loadStoreFromDisk();
     const tenantLogs = Array.isArray(store[tenantId]) ? store[tenantId] : [];
     const latestPrevHash = tenantLogs[0]?.hash_chain || 'GENESIS_SERVER_AUDIT_CHAIN';
@@ -170,8 +197,14 @@ export async function appendServerAuditLog(
     };
 
     store[tenantId] = [entry, ...tenantLogs].slice(0, MAX_LOGS_PER_TENANT);
-    await atomicWriteJsonFile(AUDIT_DB_PATH, store);
-    await writeSqlKvJson('store:server_audit_logs', store);
+    try {
+      await atomicWriteJsonFile(AUDIT_DB_PATH, store);
+    } catch (diskErr: any) {
+      console.warn('[Audit] Disk persistence skipped:', diskErr?.code || diskErr?.message || diskErr);
+    }
+    if (hydrated) {
+      await writeSqlKvJson('store:server_audit_logs', store).catch(() => {});
+    }
     return entry;
   });
 }
@@ -180,6 +213,7 @@ export async function getServerAuditLogs(
   institutionId: string,
   limit = 150
 ): Promise<ServerAuditLogEntry[]> {
+  await ensureAuditLogsHydrated();
   const tenantId = resolveInstitutionStringId(institutionId || 'inst-001');
   const store = loadStoreFromDisk();
   const list = Array.isArray(store[tenantId]) ? store[tenantId] : [];
@@ -188,6 +222,7 @@ export async function getServerAuditLogs(
 }
 
 export async function getAllServerAuditLogs(limit = 300): Promise<ServerAuditLogEntry[]> {
+  await ensureAuditLogsHydrated();
   const store = loadStoreFromDisk();
   const safeLimit = Math.max(1, Math.min(600, Number(limit) || 300));
   const combined: ServerAuditLogEntry[] = [];
@@ -208,6 +243,16 @@ export async function archiveServerAuditLogs(
   const resolvedTenant = isAll ? 'inst-001' : resolveInstitutionStringId(targetInstitutionId);
 
   return withKeyLock('server_audit:archive_global', async () => {
+    const hydrated = await ensureAuditLogsHydrated();
+    if (isSqlConfigured && !hydrated) {
+      const err = new Error('ডাটাবেস সংযোগ নিশ্চিত না হওয়া পর্যন্ত অডিট লগ আর্কাইভ করা যাবে না।') as Error & {
+        statusCode?: number;
+        code?: string;
+      };
+      err.statusCode = 503;
+      err.code = 'DB_CONN_ERR';
+      throw err;
+    }
     const store = loadStoreFromDisk();
     const archivedLogs: ServerAuditLogEntry[] = [];
 
@@ -225,8 +270,12 @@ export async function archiveServerAuditLogs(
     }
 
     archivedLogs.sort((a, b) => Date.parse(b.timestamp || '0') - Date.parse(a.timestamp || '0'));
-    await atomicWriteJsonFile(AUDIT_DB_PATH, store);
-    await writeSqlKvJson('store:server_audit_logs', store);
+    try {
+      await atomicWriteJsonFile(AUDIT_DB_PATH, store);
+    } catch (diskErr: any) {
+      console.warn('[Audit] Archive disk persistence skipped:', diskErr?.code || diskErr?.message || diskErr);
+    }
+    await writeSqlKvJson('store:server_audit_logs', store, { throwOnSqlError: true });
 
     const archiveEvent = await appendServerAuditLog(req, {
       institution_id: resolvedTenant,
@@ -257,8 +306,8 @@ export function registerServerAuditRoutes(app: Express) {
         const limit = Number(req.query.limit || 150);
         const logs = await getServerAuditLogs(tenantId, limit);
         res.json({ success: true, data: logs });
-      } catch {
-        res.status(500).json({ success: false, error: 'অডিট লগ লোড করতে সমস্যা হয়েছে।' });
+      } catch (err) {
+        return sendSafeErrorResponse(res, err, 'অডিট লগ লোড করতে সমস্যা হয়েছে।');
       }
     }
   );
@@ -277,8 +326,8 @@ export function registerServerAuditRoutes(app: Express) {
             ? await getServerAuditLogs(instFilter, limit)
             : await getAllServerAuditLogs(limit);
         res.json({ success: true, data: logs });
-      } catch {
-        res.status(500).json({ success: false, error: 'গ্লোবাল অডিট লগ লোড করতে সমস্যা হয়েছে।' });
+      } catch (err) {
+        return sendSafeErrorResponse(res, err, 'গ্লোবাল অডিট লগ লোড করতে সমস্যা হয়েছে।');
       }
     }
   );
@@ -302,8 +351,8 @@ export function registerServerAuditRoutes(app: Express) {
           archivedLogs: result.archivedLogs,
           archiveEvent: result.archiveEvent,
         });
-      } catch {
-        res.status(500).json({ success: false, error: 'অডিট লগ আর্কাইভ করতে সমস্যা হয়েছে।' });
+      } catch (err) {
+        return sendSafeErrorResponse(res, err, 'অডিট লগ আর্কাইভ করতে সমস্যা হয়েছে।');
       }
     }
   );

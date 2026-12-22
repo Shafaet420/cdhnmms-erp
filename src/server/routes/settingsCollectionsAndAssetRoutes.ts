@@ -26,7 +26,7 @@ import {
   resolveEffectiveLearnerRole,
   isSafeMediaUrl,
 } from '../serverHelpers.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import {
   EXAM_CONTROLLER_ROLES,
   EXAM_MARKS_WRITE_ROLES,
@@ -452,7 +452,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to update collections') });
+      return sendSafeErrorResponse(res, error, 'প্রাতিষ্ঠানিক কালেকশন সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -747,7 +747,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to submit document request') });
+      return sendSafeErrorResponse(res, error, 'ডকুমেন্ট আবেদন সংরক্ষণ করা যায়নি।');
     }
   });
 
@@ -846,7 +846,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to upload asset') });
+      return sendSafeErrorResponse(res, error, 'প্রতিষ্ঠানের ছবি বা স্বাক্ষর আপলোড করা যায়নি।');
     }
   });
 
@@ -873,7 +873,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to load operational module data') });
+      return sendSafeErrorResponse(res, error, 'অপারেশনাল মডিউল ডাটা লোড করা যায়নি।');
     }
   });
 
@@ -952,7 +952,7 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to save operational module data') });
+      return sendSafeErrorResponse(res, error, 'অপারেশনাল মডিউল ডাটা সংরক্ষণ করা যায়নি।');
     }
   });
 }

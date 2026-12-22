@@ -13,7 +13,7 @@ import {
   resolveCallerStudentIds,
   resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
-import { toSafeClientError } from '../concurrencyLock.ts';
+import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { createServerPortalNotification } from '../../db/portalNotifications.ts';
 
 function sanitizeDiaryInput(raw: any, tenantId: string, existingId?: string) {
@@ -178,7 +178,7 @@ export function registerSettingsDiaryRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to create daily diary') });
+      return sendSafeErrorResponse(res, error, 'দৈনিক ডায়েরি তৈরি করা যায়নি।');
     }
   });
 
@@ -224,7 +224,7 @@ export function registerSettingsDiaryRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to update daily diary') });
+      return sendSafeErrorResponse(res, error, 'দৈনিক ডায়েরি হালনাগাদ করা যায়নি।');
     }
   });
 
@@ -251,7 +251,7 @@ export function registerSettingsDiaryRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to delete daily diary') });
+      return sendSafeErrorResponse(res, error, 'দৈনিক ডায়েরি মুছে ফেলা যায়নি।');
     }
   });
 
@@ -319,11 +319,12 @@ export function registerSettingsDiaryRoutes(app: Express) {
               error: 'Forbidden: সংশ্লিষ্ট শিক্ষার্থীর শ্রেণি তথ্য যাচাই করা যায়নি।',
             });
           }
-        } catch {
-          return res.status(500).json({
-            success: false,
-            error: 'শিক্ষার্থীর শ্রেণি তথ্য যাচাই করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
-          });
+        } catch (err) {
+          return sendSafeErrorResponse(
+            res,
+            err,
+            'শিক্ষার্থীর শ্রেণি তথ্য যাচাই করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।'
+          );
         }
       }
 
@@ -507,7 +508,7 @@ export function registerSettingsDiaryRoutes(app: Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: toSafeClientError(error, 'Failed to update diary interaction') });
+      return sendSafeErrorResponse(res, error, 'ডায়েরি স্ট্যাটাস হালনাগাদ করা যায়নি।');
     }
   });
 }

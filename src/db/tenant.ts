@@ -28,29 +28,43 @@ let nextDynamicNumericId = 6;
 const MAX_DYNAMIC_TENANTS = 500;
 const SAFE_TENANT_CODE_REGEX = /^inst-[a-zA-Z0-9_-]{1,32}$/;
 let lastDbTenantSyncAt = 0;
-const DB_TENANT_SYNC_COOLDOWN_MS = 60_000;
+const DB_TENANT_SYNC_COOLDOWN_MS = 5_000;
 
 export function registerDynamicTenantCode(strKey: string, explicitNumId?: number): number {
-  if (INST_ID_MAP[strKey]) {
-    return INST_ID_MAP[strKey];
+  const cleanKey = String(strKey || '').trim();
+  if (!cleanKey) return 1;
+
+  // Authoritative numeric ID from PostgreSQL always supersedes any earlier synthetic mapping
+  if (explicitNumId && explicitNumId > 0) {
+    const prevNum = INST_ID_MAP[cleanKey];
+    if (prevNum && prevNum !== explicitNumId && NUM_TO_CODE_MAP[prevNum] === cleanKey) {
+      delete NUM_TO_CODE_MAP[prevNum];
+    }
+    INST_ID_MAP[cleanKey] = explicitNumId;
+    NUM_TO_CODE_MAP[explicitNumId] = cleanKey;
+    if (explicitNumId >= nextDynamicNumericId) {
+      nextDynamicNumericId = explicitNumId + 1;
+    }
+    return explicitNumId;
+  }
+
+  if (INST_ID_MAP[cleanKey]) {
+    return INST_ID_MAP[cleanKey];
   }
   // Prevent memory exhaustion from unauthenticated requests passing random tenant strings
-  if (!explicitNumId && !SAFE_TENANT_CODE_REGEX.test(strKey)) {
+  if (!SAFE_TENANT_CODE_REGEX.test(cleanKey)) {
     return 1;
   }
   if (Object.keys(INST_ID_MAP).length >= MAX_DYNAMIC_TENANTS) {
     return 1;
   }
-  let assignedNum = explicitNumId;
-  if (!assignedNum || assignedNum <= 0) {
-    while (NUM_TO_CODE_MAP[nextDynamicNumericId]) {
-      nextDynamicNumericId += 1;
-    }
-    assignedNum = nextDynamicNumericId;
+  while (NUM_TO_CODE_MAP[nextDynamicNumericId]) {
     nextDynamicNumericId += 1;
   }
-  INST_ID_MAP[strKey] = assignedNum;
-  NUM_TO_CODE_MAP[assignedNum] = strKey;
+  const assignedNum = nextDynamicNumericId;
+  nextDynamicNumericId += 1;
+  INST_ID_MAP[cleanKey] = assignedNum;
+  NUM_TO_CODE_MAP[assignedNum] = cleanKey;
   return assignedNum;
 }
 
@@ -77,12 +91,12 @@ export async function resolveInstitutionNumericId(instKey?: string | number | nu
     return parsedNum;
   }
 
-  // Look up in database if dynamic institution was created (throttled to prevent repeated full-table scans)
+  // Look up in database if dynamic institution was created (short throttle prevents repeated full-table scans)
   const now = Date.now();
-  if (isSqlAvailable() && now - lastDbTenantSyncAt > DB_TENANT_SYNC_COOLDOWN_MS) {
+  if (isSqlAvailable() && (lastDbTenantSyncAt === 0 || now - lastDbTenantSyncAt > DB_TENANT_SYNC_COOLDOWN_MS)) {
     lastDbTenantSyncAt = now;
     try {
-      const records: any[] = await withDbRetry(() => db.select().from(institutions));
+      const records: any[] = await withDbRetry(() => db.select().from(institutions), 1, 250);
       for (const rec of records) {
         const meta = (rec.metaPayload as any) || {};
         if (meta.id && SAFE_TENANT_CODE_REGEX.test(String(meta.id))) {
@@ -126,13 +140,13 @@ export function getInstitutionNumericIdSync(instKey?: string | number | null): n
 
 /**
  * Resolves a numeric or string ID back to the canonical code (e.g. 2 -> 'inst-002').
+ * Pure function: never fabricates synthetic numeric IDs for unknown dynamic codes.
  */
 export function resolveInstitutionStringId(instKey?: string | number | null): string {
   if (!instKey) return 'inst-001';
   if (typeof instKey === 'string') {
     const trimmed = instKey.trim();
     if (trimmed.startsWith('inst-')) {
-      registerDynamicTenantCode(trimmed);
       return trimmed;
     }
   }
