@@ -9,6 +9,8 @@ export interface ServerHealthSnapshot {
     mode: string;
     isSqlConfigured: boolean;
     pingMs: number;
+    schemaReady?: boolean;
+    missingTablesCount?: number;
   };
   system?: {
     nodeVersion: string;

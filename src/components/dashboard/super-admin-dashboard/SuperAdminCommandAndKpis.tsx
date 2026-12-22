@@ -35,6 +35,9 @@ function getDbStatusLabel(mode?: string): { text: string; healthy: boolean } {
   if (mode === 'postgres-healthy') {
     return { text: 'PostgreSQL Cloud SQL সচল', healthy: true };
   }
+  if (mode === 'postgres-schema-missing') {
+    return { text: 'PostgreSQL টেবিল অসম্পূর্ণ (db:push প্রয়োজন)', healthy: false };
+  }
   if (mode === 'in-memory-failover') {
     return { text: 'ফাইল/লোকাল স্টোর মোড সচল', healthy: true };
   }

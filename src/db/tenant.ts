@@ -207,6 +207,7 @@ const GENERIC_PLATFORM_SUFFIXES = [
   '.web.app',
   '.firebaseapp.com',
   '.aistudio.google',
+  '.onrender.com',
 ];
 
 function isGenericPreviewHost(cleanHost: string): boolean {

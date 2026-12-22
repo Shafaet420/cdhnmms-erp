@@ -109,7 +109,7 @@ function isSecureRequest(req?: Request): boolean {
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
   if (proto.includes('https')) return true;
   if (host.startsWith('localhost') || host.startsWith('127.0.0.1')) return false;
-  return Boolean(process.env.K_SERVICE || process.env.NODE_ENV === 'production');
+  return Boolean(process.env.K_SERVICE || process.env.RENDER || process.env.NODE_ENV === 'production');
 }
 
 /**

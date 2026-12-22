@@ -366,6 +366,16 @@ export async function handleSqlWriteErrorWithRollback(
   }
 }
 
+let schemaBootstrapHook: (() => Promise<boolean>) | null = null;
+
+/**
+ * Registers an idempotent schema-bootstrap callback invoked automatically if PostgreSQL
+ * reports 42P01 (undefined table) before startup seeding finishes.
+ */
+export function registerSchemaBootstrapHook(hook: () => Promise<boolean>): void {
+  schemaBootstrapHook = hook;
+}
+
 /**
  * Executes a database operation with bounded exponential retry and circuit-breaker cooldown
  * on transient connection drops or timeouts (Supabase pooler / Render / Cloud SQL safe).
@@ -384,6 +394,7 @@ export async function withDbRetry<T = any>(
   }
 
   let lastError: any;
+  let schemaHealAttempted = false;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const result = await queryFn();
@@ -391,13 +402,33 @@ export async function withDbRetry<T = any>(
       return result;
     } catch (err: any) {
       lastError = err;
-      if (!isSqlConnectionError(err)) {
-        throw err;
+      const errInfo = extractSqlErrorInfo(err);
+      const isMissingTable =
+        errInfo.codes.includes('42P01') || /relation\s+"[^"]+"\s+does not exist/i.test(errInfo.combinedMessage);
+      if (isMissingTable && schemaBootstrapHook && !schemaHealAttempted) {
+        schemaHealAttempted = true;
+        const healed = await schemaBootstrapHook().catch(() => false);
+        if (healed) {
+          try {
+            const retryResult = await queryFn();
+            sqlCooldownUntil = 0;
+            return retryResult;
+          } catch (retryErr: any) {
+            lastError = retryErr;
+            if (!isSqlConnectionError(retryErr)) {
+              throw retryErr;
+            }
+          }
+        }
+      }
+
+      if (!isSqlConnectionError(lastError)) {
+        throw lastError;
       }
 
       if (attempt === maxRetries) {
         markSqlUnavailable(8000);
-        throw err;
+        throw lastError;
       }
 
       await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1) * (attempt + 1)));

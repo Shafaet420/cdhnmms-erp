@@ -36,6 +36,7 @@ import {
   getTrustedRequestHost,
   getTrustedRequestProto,
 } from './src/server/domainService.ts';
+import './src/db/schemaBootstrap.ts';
 import { seedDatabaseIfEmpty } from './src/db/seed.ts';
 
 async function startServer() {
@@ -99,7 +100,10 @@ async function startServer() {
       .map((s) => s.trim().toLowerCase().replace(/\/+$/, ''))
       .filter(Boolean)
   );
-  const isProdRuntime = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+  const isProdRuntime =
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.K_SERVICE) ||
+    Boolean(process.env.RENDER);
   const allowLocalhostCors = !isProdRuntime || String(process.env.ALLOW_LOCALHOST_CORS || '').toLowerCase() === 'true';
 
   app.use((req, res, next) => {
@@ -249,6 +253,7 @@ async function startServer() {
     hasBuiltDist &&
     (process.env.NODE_ENV === 'production' ||
       Boolean(process.env.K_SERVICE) ||
+      Boolean(process.env.RENDER) ||
       Boolean(process.env.PASSENGER_APP_ENV));
 
   if (!useStaticDist) {
@@ -336,11 +341,21 @@ async function startServer() {
 
   const onServerListening = () => {
     console.log(`Server running on ${typeof listenTarget === 'string' ? listenTarget : `http://localhost:${listenTarget}`}`);
-    setTimeout(() => {
-      seedDatabaseIfEmpty().catch((err: any) => {
-        console.warn('[seed] SQL seed skipped or failed (fallback active):', err?.message || err);
-      });
-    }, 5000);
+    const triggerBootstrapAndSeed = (allowRetry: boolean) => {
+      seedDatabaseIfEmpty()
+        .then((ok) => {
+          if (!ok && allowRetry) {
+            setTimeout(() => triggerBootstrapAndSeed(false), 8000);
+          }
+        })
+        .catch((err: any) => {
+          console.warn('[seed] SQL seed skipped or failed (fallback active):', err?.message || err);
+          if (allowRetry) {
+            setTimeout(() => triggerBootstrapAndSeed(false), 8000);
+          }
+        });
+    };
+    setTimeout(() => triggerBootstrapAndSeed(true), 250);
   };
 
   const server =

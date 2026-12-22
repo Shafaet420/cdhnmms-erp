@@ -70,7 +70,8 @@ const isGenericPreviewHostname = (hostname: string): boolean => {
     clean.endsWith('.run.app') ||
     clean.endsWith('.web.app') ||
     clean.endsWith('.firebaseapp.com') ||
-    clean.endsWith('.aistudio.google')
+    clean.endsWith('.aistudio.google') ||
+    clean.endsWith('.onrender.com')
   );
 };
 

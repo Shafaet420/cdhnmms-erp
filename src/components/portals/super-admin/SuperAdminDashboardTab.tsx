@@ -54,6 +54,8 @@ export const SuperAdminDashboardTab: React.FC<SuperAdminDashboardTabProps> = ({
   const dbModeLabel =
     dbMode === 'postgres-healthy'
       ? 'PostgreSQL (সচল)'
+      : dbMode === 'postgres-schema-missing'
+      ? `PostgreSQL (টেবিল অসম্পূর্ণ${serverHealth?.database?.missingTablesCount ? ` · ${serverHealth.database.missingTablesCount}টি বাকি` : ''})`
       : dbMode === 'in-memory-failover'
       ? 'ফাইল/ডিস্ক স্টোর'
       : dbMode === 'postgres-unreachable-fallback-active'

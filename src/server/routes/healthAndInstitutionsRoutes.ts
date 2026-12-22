@@ -10,7 +10,9 @@ import {
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { extractSessionCookie } from '../../middleware/authCrypto.ts';
-import { isSqlConfigured, isSqlAvailable, markSqlUnavailable, createPool } from '../../db/index.ts';
+import { isSqlConfigured, markSqlUnavailable, createPool } from '../../db/index.ts';
+import { checkCoreSchemaHealth, ensureCoreTablesExist } from '../../db/schemaBootstrap.ts';
+import { seedDatabaseIfEmpty } from '../../db/seed.ts';
 import {
   extractTenantId,
   resolveInstitutionIdFromHost,
@@ -74,10 +76,12 @@ function sanitizeInstitutionForApi(inst: any, includePrivilegedFields = false) {
 let lastHealthPingAt = 0;
 let cachedDbStatus = isSqlConfigured ? 'postgres-unreachable-fallback-active' : 'in-memory-failover';
 let cachedDbPingMs = 0;
+let cachedSchemaReady = !isSqlConfigured;
+let cachedMissingTablesCount = 0;
 const HEALTH_PING_CACHE_MS = 10_000;
 
 export function registerHealthAndInstitutionsRoutes(app: Express) {
-  // API Routes with Fullstack Health Diagnostics (DB ping cached for 10s; detailed telemetry restricted to Super Admin)
+  // API Routes with Fullstack Health Diagnostics (DB ping + schema check cached for 10s; detailed telemetry restricted to Super Admin)
   app.get('/api/health', async (req, res) => {
     const uptime = process.uptime();
     const sessionToken = String(req.headers['x-session-token'] || extractSessionCookie(req) || '');
@@ -93,25 +97,49 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
       const now = Date.now();
       if (now - lastHealthPingAt >= HEALTH_PING_CACHE_MS) {
         lastHealthPingAt = now;
-        if (isSqlAvailable()) {
+        if (isSqlConfigured) {
           const start = Date.now();
+          let client: any = null;
           try {
             const pool = createPool();
             if (pool) {
-              const client = await pool.connect();
+              client = await pool.connect();
               await client.query('SELECT 1');
               client.release();
+              client = null;
               cachedDbPingMs = Date.now() - start;
-              cachedDbStatus = 'postgres-healthy';
+
+              let schemaHealth = await checkCoreSchemaHealth(pool);
+              if (!schemaHealth.ready) {
+                const bootstrap = await ensureCoreTablesExist();
+                schemaHealth = await checkCoreSchemaHealth(pool);
+                if (bootstrap.createdTables.length > 0 && schemaHealth.ready) {
+                  void seedDatabaseIfEmpty().catch(() => {});
+                }
+              }
+
+              cachedSchemaReady = schemaHealth.ready;
+              cachedMissingTablesCount = schemaHealth.missingTables.length;
+              cachedDbStatus = schemaHealth.ready ? 'postgres-healthy' : 'postgres-schema-missing';
             }
           } catch {
-            markSqlUnavailable(30000);
+            if (client) {
+              try {
+                client.release();
+              } catch {
+                // ignore double-release
+              }
+            }
+            markSqlUnavailable(15000);
             cachedDbStatus = 'postgres-unreachable-fallback-active';
             cachedDbPingMs = 0;
+            cachedSchemaReady = false;
           }
         } else {
-          cachedDbStatus = isSqlConfigured ? 'postgres-unreachable-fallback-active' : 'in-memory-failover';
+          cachedDbStatus = 'in-memory-failover';
           cachedDbPingMs = 0;
+          cachedSchemaReady = true;
+          cachedMissingTablesCount = 0;
         }
       }
 
@@ -121,6 +149,8 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
         mode: cachedDbStatus,
         isSqlConfigured,
         pingMs: cachedDbPingMs,
+        schemaReady: cachedSchemaReady,
+        missingTablesCount: cachedMissingTablesCount,
       };
       payload.system = {
         nodeVersion: process.version,

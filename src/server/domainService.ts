@@ -38,6 +38,7 @@ const BLOCKED_HOST_SUFFIXES = [
   '.firebaseapp.com',
   '.aistudio.google',
   '.googleusercontent.com',
+  '.onrender.com',
 ];
 
 const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -88,9 +89,10 @@ export function isTrustProxyEnabled(): boolean {
   const raw = String(process.env.TRUST_PROXY || '').trim().toLowerCase();
   if (raw === 'true' || raw === '1') return true;
   if (raw === 'false' || raw === '0') return false;
-  // Auto-enable behind Cloud Run, cPanel Phusion Passenger, or production reverse proxies
+  // Auto-enable behind Cloud Run, Render, cPanel Phusion Passenger, or production reverse proxies
   return Boolean(
     process.env.K_SERVICE ||
+      process.env.RENDER ||
       process.env.PASSENGER_APP_ENV ||
       process.env.NODE_ENV === 'production'
   );
