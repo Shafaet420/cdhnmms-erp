@@ -79,15 +79,19 @@ function isCallerSelfEmployeeRecord(req: AuthRequest, record: any): boolean {
     record.id,
     record.teacher_id,
     record.teacherId,
+    record.legacy_teacher_id,
     record.employee_id,
     record.staff_id,
     record.staffId,
+    record.legacy_employee_id,
     record.mobile,
     record.email,
     meta.id,
     meta.teacher_id,
+    meta.legacy_teacher_id,
     meta.employee_id,
     meta.staff_id,
+    meta.legacy_employee_id,
     meta.mobile,
     meta.email,
   ]
@@ -169,8 +173,10 @@ export function registerStaffAndTeachersRoutes(app: Express) {
             (String(t.id || '') === callerUid ||
               String(t.teacher_id || '') === callerUid ||
               String(t.teacherId || '') === callerUid ||
+              String(t.legacy_teacher_id || '') === callerUid ||
               String(t.metaPayload?.id || '') === callerUid ||
               String(t.metaPayload?.teacher_id || '') === callerUid ||
+              String(t.metaPayload?.legacy_teacher_id || '') === callerUid ||
               String(t.mobile || '') === callerUid ||
               String(t.metaPayload?.mobile || '') === callerUid);
           return isSelfRecord ? t : sanitizeEmployeePayrollFields(t);
@@ -231,7 +237,8 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         return (
           String(t.id || '') === targetId ||
           String(meta.id || '') === targetId ||
-          String(t.teacherId || t.teacher_id || meta.teacher_id || '') === targetId
+          String(t.teacherId || t.teacher_id || meta.teacher_id || '') === targetId ||
+          String(t.legacy_teacher_id || meta.legacy_teacher_id || '') === targetId
         );
       });
       if (!existing) {
@@ -354,7 +361,8 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         return (
           String(t.id || '') === targetId ||
           String(meta.id || '') === targetId ||
-          String(t.teacherId || t.teacher_id || meta.teacher_id || '') === targetId
+          String(t.teacherId || t.teacher_id || meta.teacher_id || '') === targetId ||
+          String(t.legacy_teacher_id || meta.legacy_teacher_id || '') === targetId
         );
       });
       if (!matched) {
@@ -369,8 +377,10 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         matched?.id ? String(matched.id) : undefined,
         matched?.teacherId,
         matched?.teacher_id,
+        matched?.legacy_teacher_id,
         matched?.metaPayload?.id,
         matched?.metaPayload?.teacher_id,
+        matched?.metaPayload?.legacy_teacher_id,
         matched?.mobile,
         matched?.metaPayload?.mobile,
         matched?.email,
@@ -422,9 +432,11 @@ export function registerStaffAndTeachersRoutes(app: Express) {
             (String(st.id || '') === callerUid ||
               String(st.employee_id || '') === callerUid ||
               String(st.staff_id || '') === callerUid ||
+              String(st.legacy_employee_id || '') === callerUid ||
               String(st.metaPayload?.id || '') === callerUid ||
               String(st.metaPayload?.employee_id || '') === callerUid ||
               String(st.metaPayload?.staff_id || '') === callerUid ||
+              String(st.metaPayload?.legacy_employee_id || '') === callerUid ||
               String(st.mobile || '') === callerUid ||
               String(st.metaPayload?.mobile || '') === callerUid);
           return isSelfRecord ? st : sanitizeEmployeePayrollFields(st);
@@ -481,7 +493,8 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         return (
           String(st.id || '') === targetId ||
           String(meta.id || '') === targetId ||
-          String(st.staffId || st.staff_id || st.employee_id || meta.staff_id || meta.employee_id || '') === targetId
+          String(st.staffId || st.staff_id || st.employee_id || meta.staff_id || meta.employee_id || '') === targetId ||
+          String(st.legacy_employee_id || meta.legacy_employee_id || '') === targetId
         );
       });
       if (!existing) {
@@ -596,7 +609,8 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         return (
           String(st.id || '') === targetId ||
           String(meta.id || '') === targetId ||
-          String(st.staffId || st.staff_id || st.employee_id || meta.staff_id || meta.employee_id || '') === targetId
+          String(st.staffId || st.staff_id || st.employee_id || meta.staff_id || meta.employee_id || '') === targetId ||
+          String(st.legacy_employee_id || meta.legacy_employee_id || '') === targetId
         );
       });
       if (!matched) {
@@ -612,9 +626,11 @@ export function registerStaffAndTeachersRoutes(app: Express) {
         matched?.staffId,
         matched?.staff_id,
         matched?.employee_id,
+        matched?.legacy_employee_id,
         matched?.metaPayload?.id,
         matched?.metaPayload?.staff_id,
         matched?.metaPayload?.employee_id,
+        matched?.metaPayload?.legacy_employee_id,
         matched?.mobile,
         matched?.metaPayload?.mobile,
         matched?.email,

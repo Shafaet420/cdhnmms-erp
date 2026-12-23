@@ -34,6 +34,8 @@ export interface BotTriggerItem {
   sentDate?: string;
   lastRun: string;
   template: string;
+  metaTemplateName?: string;
+  metaTemplateLang?: string;
 }
 
 export interface BotConfigState {

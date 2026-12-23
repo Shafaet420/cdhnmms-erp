@@ -2,6 +2,7 @@ import React from 'react';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
 import { getLocalIsoDate } from '../../../utils/deletePermissions';
 import { DocumentTemplateSharedProps } from './documentRendererHelpers';
+import { formatDynamicInstitutionCode3, normalizeStudentIdYear } from '../../../utils/studentIdGenerator';
 
 export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
   documentType,
@@ -115,7 +116,7 @@ export const CertificatesTemplate: React.FC<DocumentTemplateSharedProps> = ({
           ) : documentType === 'Salary Certificate' ? (
             <p className="text-justify indent-12 text-lg">
               এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, <strong className="text-emerald-950 text-xl font-bold border-b border-emerald-800 border-dashed pb-0.5">{data.name_bn || data.recipient_name || 'শিক্ষক / কর্মকর্তা'}</strong>,
-              অত্র প্রতিষ্ঠানে <strong>{data.designation || data.class_or_designation || 'সিনিয়র শিক্ষক'}</strong> পদে কর্মরত আছেন। তাঁর আইডি নং <strong>{data.recipient_id || data.teacher_id || data.staff_id || `${institution.code || 'CDH'}-TCH-001`}</strong>।
+              অত্র প্রতিষ্ঠানে <strong>{data.designation || data.class_or_designation || 'সিনিয়র শিক্ষক'}</strong> পদে কর্মরত আছেন। তাঁর আইডি নং <strong>{data.recipient_id || data.teacher_id || data.staff_id || `TCH-${formatDynamicInstitutionCode3(institution.id)}-${normalizeStudentIdYear(institution.current_session)}-001`}</strong>।
               {(() => {
                 const rawBasic = Number(data.meta_payload?.basic_salary ?? data.basic_salary ?? 0);
                 const rawTotal = Number(

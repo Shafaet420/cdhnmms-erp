@@ -8,6 +8,7 @@ import {
 } from '../../../types';
 import { getInstitutionPrefix } from '../normalizers';
 import { getLocalIsoDate } from '../../../utils/deletePermissions';
+import { generateDynamicStudentId } from '../../../utils/studentIdGenerator';
 
 const MAX_LOCAL_STORAGE_ADMISSIONS_CHARS = 2_800_000;
 
@@ -108,21 +109,15 @@ export function buildApprovedStudentAndGuardian({
     (s) => (s.institution_id || 'inst-001') === resolvedAppInst
   );
   const year = new Date().getFullYear();
-  const prefix = institution?.code?.split('-')[0] || getInstitutionPrefix(institution.name_en);
-  const maxStdSeq = tenantExistingStudents.reduce((max, s) => {
-    const match = String(s.student_id || '').match(/(\d+)$/);
-    const num = match ? parseInt(match[1], 10) : 0;
-    return num > max ? num : max;
-  }, tenantExistingStudents.length);
-  let nextStdNum = maxStdSeq + 1;
-  let candidateStudentId = `${prefix}-${year}-${String(nextStdNum).padStart(4, '0')}`;
-  while (students.some((s) => s.student_id === candidateStudentId)) {
-    nextStdNum += 1;
-    candidateStudentId = `${prefix}-${year}-${String(nextStdNum).padStart(4, '0')}`;
-  }
-  const student_id = candidateStudentId;
-  const qr_token = `QR-VERIFY-${student_id}`;
   const activeSession = app.session_id || institution.current_session || String(year);
+  const student_id = generateDynamicStudentId({
+    existingStudents: tenantExistingStudents,
+    tenantId: resolvedAppInst,
+    sessionOrYear: activeSession,
+  });
+  const seqTailMatch = student_id.match(/(\d+)$/);
+  const nextStdNum = seqTailMatch ? parseInt(seqTailMatch[1], 10) || 1 : tenantExistingStudents.length + 1;
+  const qr_token = `QR-VERIFY-${student_id}`;
   const newStd: Student = {
     id: `std-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
     institution_id: resolvedAppInst,

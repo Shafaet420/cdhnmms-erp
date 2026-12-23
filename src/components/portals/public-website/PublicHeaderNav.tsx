@@ -63,10 +63,10 @@ export const PublicHeaderNav: React.FC<PublicHeaderNavProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
   const navigateToDashboard = () => {
-    if (currentUserRole === 'student' || currentUserRoles.includes('student')) {
-      setCurrentView('student_portal');
-    } else if (currentUserRole === 'teacher' || currentUserRoles.includes('teacher')) {
+    if (currentUserRole === 'teacher') {
       setCurrentView('teacher_portal');
+    } else if (currentUserRole === 'student' || currentUserRole === 'guardian') {
+      setCurrentView('dashboard');
     } else {
       setCurrentView('dashboard');
     }

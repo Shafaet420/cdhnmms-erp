@@ -5,6 +5,7 @@ import { initialTeachers, initialStaff } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
 import { withKeyLock } from '../server/concurrencyLock.ts';
 import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts';
+import { generateDynamicTeacherId, generateDynamicStaffId } from '../utils/studentIdGenerator.ts';
 
 function dedupeByCode(items: any[], codeField: 'teacher_id' | 'staff_id'): any[] {
   const seen = new Set<string>();
@@ -39,13 +40,53 @@ export async function createTeacher(data: any) {
   const instStringId = resolveInstitutionStringId(instNumericId);
 
   return withKeyLock(`teachers:${instStringId}`, async () => {
-    const teacherId = data.teacher_id || data.teacherId || `TCH-${Date.now().toString().slice(-4)}`;
-    const canonicalId = data.id || `tch-${Date.now()}`;
+    const canonicalId = data.id || `tch-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const explicitTeacherId = String(data.teacher_id || data.teacherId || '').trim();
+    const sameInstMemory = memoryTeachers.filter(
+      (t) => (t.institution_id || 'inst-001') === instStringId || t.institutionId === instNumericId
+    );
+    const existingSameIdIdx = memoryTeachers.findIndex(
+      (t) =>
+        t.id === canonicalId &&
+        ((t.institution_id || 'inst-001') === instStringId || t.institutionId === instNumericId)
+    );
+
+    let teacherId =
+      explicitTeacherId ||
+      generateDynamicTeacherId({
+        existingTeachers: sameInstMemory,
+        tenantId: instStringId,
+        numericInstId: instNumericId,
+        sessionOrYear: data.session_id || data.academic_year,
+      });
+
+    // Never overwrite a DIFFERENT teacher on ID collision; auto-increment safely instead
+    if (existingSameIdIdx < 0 && !data._preserve_teacher_id) {
+      const usedIds = new Set(
+        sameInstMemory
+          .filter((t) => t.id !== canonicalId)
+          .map((t) => String(t.teacher_id || t.teacherId || t.metaPayload?.teacher_id || '').trim())
+          .filter(Boolean)
+      );
+      if (usedIds.has(teacherId)) {
+        teacherId = generateDynamicTeacherId({
+          existingTeachers: sameInstMemory,
+          tenantId: instStringId,
+          numericInstId: instNumericId,
+          sessionOrYear: data.session_id || data.academic_year,
+        });
+      }
+    }
+
     const { metaPayload: _incomingTeacherMeta, ...cleanData } = data || {};
-    const newT = {
+    const qrToken = cleanData.qr_token && !explicitTeacherId
+      ? `QR-VERIFY-${teacherId}`
+      : cleanData.qr_token || `QR-VERIFY-${teacherId}`;
+    const newT: any = {
       ...cleanData,
       id: canonicalId,
       teacher_id: teacherId,
+      qr_token: qrToken,
       institution_id: instStringId,
       institutionId: instNumericId,
       metaPayload: {
@@ -53,17 +94,15 @@ export async function createTeacher(data: any) {
         id: canonicalId,
         institution_id: instStringId,
         teacher_id: teacherId,
+        qr_token: qrToken,
       },
     };
+    delete newT._preserve_teacher_id;
+    delete newT.metaPayload._preserve_teacher_id;
 
     const prevTeachers = [...memoryTeachers];
-    const existingIdx = memoryTeachers.findIndex(
-      t =>
-        (t.id === newT.id || t.teacher_id === newT.teacher_id) &&
-        ((t.institution_id || 'inst-001') === instStringId || t.institutionId === instNumericId)
-    );
-    if (existingIdx >= 0) {
-      memoryTeachers[existingIdx] = { ...memoryTeachers[existingIdx], ...newT };
+    if (existingSameIdIdx >= 0) {
+      memoryTeachers[existingSameIdIdx] = { ...memoryTeachers[existingSameIdIdx], ...newT };
     } else {
       memoryTeachers.unshift(newT);
     }
@@ -74,19 +113,17 @@ export async function createTeacher(data: any) {
     }
     try {
       const result = await withSqlWrite(async () => {
-        const existing = await db
+        // Match upsert strictly by primary record ID — never overwrite a different teacher by code collision
+        const existingById = await db
           .select()
           .from(teachers)
           .where(
             and(
               eq(teachers.institutionId, instNumericId),
-              or(
-                eq(teachers.teacherId, String(newT.teacher_id)),
-                sql`${teachers.metaPayload}->>'id' = ${String(newT.id)}`
-              )
+              sql`${teachers.metaPayload}->>'id' = ${String(newT.id)}`
             )
           );
-        if (existing.length > 0) {
+        if (existingById.length > 0) {
           return await db
             .update(teachers)
             .set({
@@ -95,9 +132,36 @@ export async function createTeacher(data: any) {
               email: data.email,
               metaPayload: newT.metaPayload,
             })
-            .where(eq(teachers.id, existing[0].id))
+            .where(eq(teachers.id, existingById[0].id))
             .returning();
         }
+
+        // Authoritative SQL sequence & collision check under per-tenant lock
+        if (!data._preserve_teacher_id) {
+          const sqlTenantRows = await db
+            .select({ teacherId: teachers.teacherId })
+            .from(teachers)
+            .where(eq(teachers.institutionId, instNumericId));
+          const sqlUsed = new Set(sqlTenantRows.map((r) => String(r.teacherId || '').trim()));
+          if (!explicitTeacherId || sqlUsed.has(teacherId)) {
+            teacherId = generateDynamicTeacherId({
+              existingTeachers: [...sameInstMemory, ...sqlTenantRows],
+              tenantId: instStringId,
+              numericInstId: instNumericId,
+              sessionOrYear: data.session_id || data.academic_year,
+            });
+            newT.teacher_id = teacherId;
+            newT.metaPayload.teacher_id = teacherId;
+            newT.qr_token = `QR-VERIFY-${teacherId}`;
+            newT.metaPayload.qr_token = newT.qr_token;
+            const memIdx = memoryTeachers.findIndex((t) => t.id === canonicalId);
+            if (memIdx >= 0) {
+              memoryTeachers[memIdx] = { ...memoryTeachers[memIdx], ...newT };
+              await persistCollectionAsync('teachers', memoryTeachers);
+            }
+          }
+        }
+
         return await withSequenceHeal('teachers', () =>
           db.insert(teachers)
             .values({
@@ -160,14 +224,54 @@ export async function createStaff(data: any) {
   const instStringId = resolveInstitutionStringId(instNumericId);
 
   return withKeyLock(`staff:${instStringId}`, async () => {
-    const staffId = data.employee_id || data.staff_id || data.staffId || `STF-${Date.now().toString().slice(-4)}`;
-    const canonicalId = data.id || `stf-${Date.now()}`;
+    const canonicalId = data.id || `stf-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const explicitStaffId = String(data.employee_id || data.staff_id || data.staffId || '').trim();
+    const sameInstMemory = memoryStaff.filter(
+      (s) => (s.institution_id || 'inst-001') === instStringId || s.institutionId === instNumericId
+    );
+    const existingSameIdIdx = memoryStaff.findIndex(
+      (s) =>
+        s.id === canonicalId &&
+        ((s.institution_id || 'inst-001') === instStringId || s.institutionId === instNumericId)
+    );
+
+    let staffId =
+      explicitStaffId ||
+      generateDynamicStaffId({
+        existingStaff: sameInstMemory,
+        tenantId: instStringId,
+        numericInstId: instNumericId,
+        sessionOrYear: data.session_id || data.academic_year,
+      });
+
+    // Never overwrite a DIFFERENT staff member on ID collision; auto-increment safely instead
+    if (existingSameIdIdx < 0 && !data._preserve_staff_id) {
+      const usedIds = new Set(
+        sameInstMemory
+          .filter((s) => s.id !== canonicalId)
+          .map((s) => String(s.employee_id || s.staff_id || s.staffId || s.metaPayload?.employee_id || '').trim())
+          .filter(Boolean)
+      );
+      if (usedIds.has(staffId)) {
+        staffId = generateDynamicStaffId({
+          existingStaff: sameInstMemory,
+          tenantId: instStringId,
+          numericInstId: instNumericId,
+          sessionOrYear: data.session_id || data.academic_year,
+        });
+      }
+    }
+
     const { metaPayload: _incomingStaffMeta, ...cleanData } = data || {};
-    const newS = {
+    const qrToken = cleanData.qr_token && !explicitStaffId
+      ? `QR-VERIFY-${staffId}`
+      : cleanData.qr_token || `QR-VERIFY-${staffId}`;
+    const newS: any = {
       ...cleanData,
       id: canonicalId,
       employee_id: staffId,
       staff_id: staffId,
+      qr_token: qrToken,
       institution_id: instStringId,
       institutionId: instNumericId,
       metaPayload: {
@@ -176,17 +280,15 @@ export async function createStaff(data: any) {
         institution_id: instStringId,
         employee_id: staffId,
         staff_id: staffId,
+        qr_token: qrToken,
       },
     };
+    delete newS._preserve_staff_id;
+    delete newS.metaPayload._preserve_staff_id;
 
     const prevStaff = [...memoryStaff];
-    const existingIdx = memoryStaff.findIndex(
-      s =>
-        (s.id === newS.id || s.staff_id === newS.staff_id || s.employee_id === newS.staff_id) &&
-        ((s.institution_id || 'inst-001') === instStringId || s.institutionId === instNumericId)
-    );
-    if (existingIdx >= 0) {
-      memoryStaff[existingIdx] = { ...memoryStaff[existingIdx], ...newS };
+    if (existingSameIdIdx >= 0) {
+      memoryStaff[existingSameIdIdx] = { ...memoryStaff[existingSameIdIdx], ...newS };
     } else {
       memoryStaff.unshift(newS);
     }
@@ -197,19 +299,17 @@ export async function createStaff(data: any) {
     }
     try {
       const result = await withSqlWrite(async () => {
-        const existing = await db
+        // Match upsert strictly by primary record ID — never overwrite a different staff member
+        const existingById = await db
           .select()
           .from(staff)
           .where(
             and(
               eq(staff.institutionId, instNumericId),
-              or(
-                eq(staff.staffId, String(newS.staff_id)),
-                sql`${staff.metaPayload}->>'id' = ${String(newS.id)}`
-              )
+              sql`${staff.metaPayload}->>'id' = ${String(newS.id)}`
             )
           );
-        if (existing.length > 0) {
+        if (existingById.length > 0) {
           return await db
             .update(staff)
             .set({
@@ -218,9 +318,38 @@ export async function createStaff(data: any) {
               email: data.email,
               metaPayload: newS.metaPayload,
             })
-            .where(eq(staff.id, existing[0].id))
+            .where(eq(staff.id, existingById[0].id))
             .returning();
         }
+
+        // Authoritative SQL sequence & collision check under per-tenant lock
+        if (!data._preserve_staff_id) {
+          const sqlTenantRows = await db
+            .select({ staffId: staff.staffId })
+            .from(staff)
+            .where(eq(staff.institutionId, instNumericId));
+          const sqlUsed = new Set(sqlTenantRows.map((r) => String(r.staffId || '').trim()));
+          if (!explicitStaffId || sqlUsed.has(staffId)) {
+            staffId = generateDynamicStaffId({
+              existingStaff: [...sameInstMemory, ...sqlTenantRows],
+              tenantId: instStringId,
+              numericInstId: instNumericId,
+              sessionOrYear: data.session_id || data.academic_year,
+            });
+            newS.employee_id = staffId;
+            newS.staff_id = staffId;
+            newS.metaPayload.employee_id = staffId;
+            newS.metaPayload.staff_id = staffId;
+            newS.qr_token = `QR-VERIFY-${staffId}`;
+            newS.metaPayload.qr_token = newS.qr_token;
+            const memIdx = memoryStaff.findIndex((s) => s.id === canonicalId);
+            if (memIdx >= 0) {
+              memoryStaff[memIdx] = { ...memoryStaff[memIdx], ...newS };
+              await persistCollectionAsync('staff', memoryStaff);
+            }
+          }
+        }
+
         return await withSequenceHeal('staff', () =>
           db.insert(staff)
             .values({
@@ -285,7 +414,11 @@ export async function deleteTeacher(id: string, tenantId?: string | number) {
   return withKeyLock(`teachers:${targetStringId || 'global'}`, async () => {
     const prevTeachers = [...memoryTeachers];
     memoryTeachers = memoryTeachers.filter(t => {
-      const isMatch = t.id === id || t.teacher_id === id;
+      const isMatch =
+        t.id === id ||
+        t.teacher_id === id ||
+        t.legacy_teacher_id === id ||
+        t.metaPayload?.legacy_teacher_id === id;
       if (!isMatch) return true;
       if (targetStringId && (t.institution_id || 'inst-001') !== targetStringId && t.institutionId !== targetNumId) {
         return true;
@@ -298,7 +431,11 @@ export async function deleteTeacher(id: string, tenantId?: string | number) {
     try {
       await withSqlWrite(async () => {
         const numId = Number(id);
-        const strMatch = or(eq(teachers.teacherId, id), sql`${teachers.metaPayload}->>'id' = ${String(id)}`);
+        const strMatch = or(
+          eq(teachers.teacherId, id),
+          sql`${teachers.metaPayload}->>'id' = ${String(id)}`,
+          sql`${teachers.metaPayload}->>'legacy_teacher_id' = ${String(id)}`
+        );
         if (!isNaN(numId)) {
           const cond = targetNumId !== null ? and(eq(teachers.id, numId), eq(teachers.institutionId, targetNumId)) : eq(teachers.id, numId);
           await db.delete(teachers).where(cond);
@@ -332,6 +469,7 @@ export async function updateTeacher(id: string, data: any, tenantId?: string | n
     delete safePatch.db_id;
     delete safePatch.teacher_id;
     delete safePatch.teacherId;
+    delete safePatch.legacy_teacher_id;
     delete safePatch.metaPayload;
     safePatch.updated_at = new Date().toISOString();
 
@@ -343,7 +481,8 @@ export async function updateTeacher(id: string, data: any, tenantId?: string | n
       const isMatch =
         String(t.id) === String(id) ||
         String(meta.id || '') === String(id) ||
-        String(t.teacher_id || (t as any).teacherId || meta.teacher_id || '') === String(id);
+        String(t.teacher_id || (t as any).teacherId || meta.teacher_id || '') === String(id) ||
+        String(t.legacy_teacher_id || meta.legacy_teacher_id || '') === String(id);
       const isSameTenant = !tenantId || (t.institution_id || 'inst-001') === targetStringId || t.institutionId === targetNumId;
       if (isMatch && isSameTenant) {
         foundInMemory = true;
@@ -389,7 +528,8 @@ export async function updateTeacher(id: string, data: any, tenantId?: string | n
         if (!existingSqlRow) {
           const strMatch = or(
             eq(teachers.teacherId, String(id)),
-            sql`${teachers.metaPayload}->>'id' = ${String(id)}`
+            sql`${teachers.metaPayload}->>'id' = ${String(id)}`,
+            sql`${teachers.metaPayload}->>'legacy_teacher_id' = ${String(id)}`
           );
           const cond = tenantId ? and(strMatch, eq(teachers.institutionId, targetNumId)) : strMatch;
           const rows = await db.select().from(teachers).where(cond);
@@ -498,6 +638,7 @@ export async function updateStaff(id: string, data: any, tenantId?: string | num
     delete safePatch.staff_id;
     delete safePatch.staffId;
     delete safePatch.employee_id;
+    delete safePatch.legacy_employee_id;
     delete safePatch.metaPayload;
     safePatch.updated_at = new Date().toISOString();
 
@@ -509,7 +650,8 @@ export async function updateStaff(id: string, data: any, tenantId?: string | num
       const isMatch =
         String(s.id) === String(id) ||
         String(meta.id || '') === String(id) ||
-        String(s.staff_id || (s as any).staffId || s.employee_id || meta.staff_id || meta.employee_id || '') === String(id);
+        String(s.staff_id || (s as any).staffId || s.employee_id || meta.staff_id || meta.employee_id || '') === String(id) ||
+        String(s.legacy_employee_id || meta.legacy_employee_id || '') === String(id);
       const isSameTenant = !tenantId || (s.institution_id || 'inst-001') === targetStringId || s.institutionId === targetNumId;
       if (isMatch && isSameTenant) {
         foundInMemory = true;
@@ -556,7 +698,8 @@ export async function updateStaff(id: string, data: any, tenantId?: string | num
         if (!existingSqlRow) {
           const strMatch = or(
             eq(staff.staffId, String(id)),
-            sql`${staff.metaPayload}->>'id' = ${String(id)}`
+            sql`${staff.metaPayload}->>'id' = ${String(id)}`,
+            sql`${staff.metaPayload}->>'legacy_employee_id' = ${String(id)}`
           );
           const cond = tenantId ? and(strMatch, eq(staff.institutionId, targetNumId)) : strMatch;
           const rows = await db.select().from(staff).where(cond);
@@ -647,7 +790,13 @@ export async function deleteStaff(id: string, tenantId?: string | number) {
   return withKeyLock(`staff:${targetStringId || 'global'}`, async () => {
     const prevStaff = [...memoryStaff];
     memoryStaff = memoryStaff.filter(s => {
-      const isMatch = s.id === id || s.staff_id === id || s.employee_id === id || String(s.id) === id;
+      const isMatch =
+        s.id === id ||
+        s.staff_id === id ||
+        s.employee_id === id ||
+        s.legacy_employee_id === id ||
+        s.metaPayload?.legacy_employee_id === id ||
+        String(s.id) === id;
       if (!isMatch) return true;
       if (targetStringId && (s.institution_id || 'inst-001') !== targetStringId && s.institutionId !== targetNumId) {
         return true;
@@ -660,7 +809,11 @@ export async function deleteStaff(id: string, tenantId?: string | number) {
     try {
       await withSqlWrite(async () => {
         const numId = Number(id);
-        const strMatch = or(eq(staff.staffId, id), sql`${staff.metaPayload}->>'id' = ${String(id)}`);
+        const strMatch = or(
+          eq(staff.staffId, id),
+          sql`${staff.metaPayload}->>'id' = ${String(id)}`,
+          sql`${staff.metaPayload}->>'legacy_employee_id' = ${String(id)}`
+        );
         if (!isNaN(numId)) {
           const cond = targetNumId !== null ? and(eq(staff.id, numId), eq(staff.institutionId, targetNumId)) : eq(staff.id, numId);
           await db.delete(staff).where(cond);
@@ -679,4 +832,23 @@ export async function deleteStaff(id: string, tenantId?: string | number) {
     }
   });
 }
+
+export function getMemoryTeachersSnapshot(): any[] {
+  return [...memoryTeachers];
+}
+
+export async function replaceMemoryTeachersSnapshot(nextTeachers: any[]): Promise<void> {
+  memoryTeachers = Array.isArray(nextTeachers) ? nextTeachers : memoryTeachers;
+  await persistCollectionAsync('teachers', memoryTeachers);
+}
+
+export function getMemoryStaffSnapshot(): any[] {
+  return [...memoryStaff];
+}
+
+export async function replaceMemoryStaffSnapshot(nextStaff: any[]): Promise<void> {
+  memoryStaff = Array.isArray(nextStaff) ? nextStaff : memoryStaff;
+  await persistCollectionAsync('staff', memoryStaff);
+}
+
 

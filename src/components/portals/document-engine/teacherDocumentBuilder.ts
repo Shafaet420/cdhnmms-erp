@@ -1,6 +1,7 @@
 import { generateDocumentSerial, toBengaliDigits } from '../../../services/documentEngine';
 import { Institution, IssuedDocument } from '../../../types';
 import { DocTypeOption } from './documentOptions';
+import { formatDynamicInstitutionCode3, normalizeStudentIdYear } from '../../../utils/studentIdGenerator';
 
 export function buildTeacherDocumentPayload(params: {
   selectedDocOption: DocTypeOption;
@@ -82,6 +83,9 @@ export function buildTeacherDocumentPayload(params: {
     );
   const qrToken = `VERIFY-TCH-${(person as any)?.teacher_id || (person as any)?.employee_id || person?.id || '01'}-${serial}`;
 
+  const fallbackTeacherId = `TCH-${formatDynamicInstitutionCode3(institution.id)}-${normalizeStudentIdYear(institution.current_session)}-001`;
+  const resolvedPersonCode = (person as any)?.teacher_id || (person as any)?.employee_id || fallbackTeacherId;
+
   const baseTeacherData = {
     institution_name: institution.name_bn,
     institution_name_bn: institution.name_bn,
@@ -95,10 +99,10 @@ export function buildTeacherDocumentPayload(params: {
     name_bn: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
     name_en: person?.name_en || 'Principal / Head Teacher',
     person_name: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
-    person_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    person_id: resolvedPersonCode,
     teacher_name_bn: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
     teacher_name_en: person?.name_en || 'Principal / Head Teacher',
-    teacher_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    teacher_id: resolvedPersonCode,
     designation: person?.designation || 'সিনিয়র শিক্ষক ও বিভাগীয় প্রধান',
     department: person?.department || 'একাডেমিক বিভাগ',
     joining_date: (person as any)?.joining_date ? toBengaliDigits((person as any).joining_date) : '-',
@@ -127,9 +131,9 @@ export function buildTeacherDocumentPayload(params: {
     employee_id: (person as any)?.employee_id || (person as any)?.teacher_id || '',
     photo_url: (person as any)?.photo_url || '',
 
-    recipient_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    recipient_id: resolvedPersonCode,
     recipient_name: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
-    student_id: (person as any)?.teacher_id || (person as any)?.employee_id || `${institution.code || 'INST'}-TCH-001`,
+    student_id: resolvedPersonCode,
     student_name_bn: person?.name_bn || institution.principal_name || 'অধ্যক্ষ / প্রধান শিক্ষক',
     class_name: person?.department || 'অনুষদ',
     roll_no: '',

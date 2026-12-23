@@ -45,10 +45,15 @@ export const AdminHealthEnginesAndLaunchpad: React.FC<AdminHealthEnginesAndLaunc
 }) => {
   const { tenantMessagingSummary, isOnline = true, paymentGateways = [] } = useERP();
   const smsQuota = tenantMessagingSummary?.quota;
+  const smsConfigured = Boolean(tenantMessagingSummary?.sms_configured);
   const smsActive = Boolean(
-    (tenantMessagingSummary?.global_sms_enabled ?? true) && (smsQuota?.sms_enabled ?? true)
+    smsConfigured &&
+      (tenantMessagingSummary?.global_sms_enabled ?? false) &&
+      (smsQuota?.sms_enabled ?? false)
   );
-  const smsStatusText = !smsActive
+  const smsStatusText = !smsConfigured
+    ? 'এসএমএস: সেট নেই'
+    : !smsActive
     ? 'এসএমএস: বন্ধ'
     : `এসএমএস বাকি: ${Number(smsQuota?.sms_remaining ?? 0).toLocaleString('en-US')} টি`;
   const qrGateway = paymentGateways.find(

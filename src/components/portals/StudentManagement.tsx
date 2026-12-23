@@ -171,6 +171,7 @@ export const StudentManagement: React.FC = () => {
       (s.name_bn || '').toLowerCase().includes(q) ||
       (s.name_en || '').toLowerCase().includes(q) ||
       (s.student_id || '').toLowerCase().includes(q) ||
+      (s.legacy_student_id || '').toLowerCase().includes(q) ||
       (s.roll_no || '').includes(q) ||
       (s.roll_no || '').includes(qBn) ||
       toEnDigits(s.roll_no || '').includes(qEn) ||

@@ -29,9 +29,28 @@ const SUB_ADMIN_ROLES = [
   'coaching_admin',
   'branch_admin',
 ];
-const COMMUNICATION_ALLOWED_ROLES = ['super_admin', ...SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'accountant'];
-const SMS_BROADCAST_ROLES = ['super_admin', ...SUB_ADMIN_ROLES, 'office_staff', 'accountant'];
-const WHATSAPP_BOT_ROLES = ['super_admin', ...SUB_ADMIN_ROLES, 'office_staff'];
+const COMMUNICATION_ALLOWED_ROLES = [
+  'super_admin',
+  ...SUB_ADMIN_ROLES,
+  'teacher',
+  'office_staff',
+  'accountant',
+  'admission_officer',
+];
+const SMS_BROADCAST_ROLES = [
+  'super_admin',
+  ...SUB_ADMIN_ROLES,
+  'office_staff',
+  'accountant',
+  'admission_officer',
+];
+const WHATSAPP_BOT_ROLES = [
+  'super_admin',
+  ...SUB_ADMIN_ROLES,
+  'office_staff',
+  'accountant',
+  'admission_officer',
+];
 
 export const CommunicationPortal: React.FC = () => {
   const {
@@ -47,27 +66,22 @@ export const CommunicationPortal: React.FC = () => {
   } = useERP();
   const { students, teachers, staffList = [] } = useAcademic();
 
-  const effectiveRoles = [currentUserRole, ...(Array.isArray(currentUserRoles) ? currentUserRoles : [])].map((r) =>
-    String(r || '')
-  );
+  const activeRole = String(currentUserRole || '').trim().toLowerCase();
   const isSuperAdmin = Boolean(
     currentUserDetails &&
-      (effectiveRoles.includes('super_admin') ||
+      (activeRole === 'super_admin' ||
         (currentUserDetails.type === 'admin' && currentUserDetails.id === 'admin'))
   );
   const canAccessCommunication = Boolean(
-    currentUserDetails && (isSuperAdmin || effectiveRoles.some((r) => COMMUNICATION_ALLOWED_ROLES.includes(r)))
+    currentUserDetails && (isSuperAdmin || COMMUNICATION_ALLOWED_ROLES.includes(activeRole))
   );
-  const canBroadcastSms = Boolean(
-    isSuperAdmin || effectiveRoles.some((r) => SMS_BROADCAST_ROLES.includes(r))
-  );
-  const canManageWhatsApp = Boolean(
-    isSuperAdmin || effectiveRoles.some((r) => WHATSAPP_BOT_ROLES.includes(r))
-  );
+  const canBroadcastSms = Boolean(isSuperAdmin || SMS_BROADCAST_ROLES.includes(activeRole));
+  const canManageWhatsApp = Boolean(isSuperAdmin || WHATSAPP_BOT_ROLES.includes(activeRole));
 
   const smsQuota = tenantMessagingSummary?.quota;
-  const globalSmsOn = tenantMessagingSummary?.global_sms_enabled ?? true;
-  const isSmsActive = Boolean(globalSmsOn && (smsQuota?.sms_enabled ?? true));
+  const isSmsConfigured = Boolean(tenantMessagingSummary?.sms_configured);
+  const globalSmsOn = tenantMessagingSummary?.global_sms_enabled ?? false;
+  const isSmsActive = Boolean(isSmsConfigured && globalSmsOn && (smsQuota?.sms_enabled ?? false));
   const totalSmsCredits = Number(smsQuota?.sms_remaining ?? 0);
   const { isSubmitting: isSendingBulk, runWithLock } = useSubmitLock();
 
@@ -93,6 +107,11 @@ export const CommunicationPortal: React.FC = () => {
       text: `আসসালামু আলাইকুম, আগামী ১৫ তারিখ থেকে ${institution.name_bn}-এর ১ম সাময়িক পরীক্ষা শুরু হবে। সকল শিক্ষার্থীকে প্রবেশপত্র সংগ্রহ করতে বলা হচ্ছে।`,
     },
     {
+      id: 'admission_interview',
+      title: 'ভর্তি সাক্ষাৎকার ও ফি জমাদানের নোটিশ',
+      text: `${institution.name_bn}: নতুন ভর্তিচ্ছু শিক্ষার্থীদের মৌখিক সাক্ষাৎকার ও ভর্তি ফি জমাদান কার্যক্রম চলছে। নির্ধারিত সময়ে অফিসে যোগাযোগ করুন।`,
+    },
+    {
       id: 'urgent_closure',
       title: 'জরুরি ছুটি সংক্রান্ত বার্তা',
       text: `আসসালামু আলাইকুম, বিশেষ কারণে আগামীকাল ${institution.name_bn}-এর সকল শ্রেণির পাঠদান স্থগিত থাকবে।`,
@@ -109,6 +128,10 @@ export const CommunicationPortal: React.FC = () => {
     e.preventDefault();
     if (!canBroadcastSms) {
       showToast('বাল্ক এসএমএস পাঠানোর অনুমতি আপনার নেই।', 'error');
+      return;
+    }
+    if (!isSmsConfigured) {
+      showToast('মাস্টার SMS গেটওয়ে এখনো কনফিগার করা হয়নি। সুপার এডমিন প্যানেল থেকে API সেট করুন।', 'warning');
       return;
     }
     if (!isSmsActive) {
@@ -305,7 +328,9 @@ export const CommunicationPortal: React.FC = () => {
                     : 'text-emerald-800 dark:text-emerald-300'
                 }`}
               >
-                {isSmsActive ? (
+                {!isSmsConfigured ? (
+                  'SMS গেটওয়ে সেট নেই'
+                ) : isSmsActive ? (
                   <>
                     বাকি SMS: <strong>{totalSmsCredits.toLocaleString('en-US')} টি</strong>
                   </>
@@ -434,7 +459,9 @@ export const CommunicationPortal: React.FC = () => {
               <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
-                  {!isSmsActive
+                  {!isSmsConfigured
+                    ? 'মাস্টার SMS গেটওয়ে এখনো কনফিগার করা হয়নি। সুপার এডমিনের মাধ্যমে API যুক্ত করুন।'
+                    : !isSmsActive
                     ? 'আপনার প্রতিষ্ঠানের বাল্ক SMS সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে।'
                     : 'আপনার SMS ব্যালেন্স শূন্য। নতুন SMS প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।'}
                 </span>

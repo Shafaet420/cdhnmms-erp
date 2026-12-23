@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { Teacher, Institution } from '../../../types';
 import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialTeachers } from '../../../mock/initialData';
-import { resolveInstCode, getInstitutionPrefix } from '../normalizers';
+import { resolveInstCode } from '../normalizers';
+import { generateDynamicTeacherId } from '../../../utils/studentIdGenerator';
 import {
   demotePrincipalRole,
   findExistingPrincipalInTenant,
@@ -50,7 +51,13 @@ export function useTeachersSubModule({
 
     for (const item of parsed) {
       const initMatch = initialTeachers.find(
-        (it) => it.id === item.id || it.teacher_id === item.teacher_id
+        (it) =>
+          it.id === item.id ||
+          it.teacher_id === item.teacher_id ||
+          (it.legacy_teacher_id && it.legacy_teacher_id === item.teacher_id)
+      );
+      const shouldUpgradeSeedId = Boolean(
+        initMatch?.legacy_teacher_id && item.teacher_id === initMatch.legacy_teacher_id
       );
       const resolvedInstId = resolveInstCode(
         item.institution_id || item.institutionId || initMatch?.institution_id || 'inst-001'
@@ -59,6 +66,13 @@ export function useTeachersSubModule({
       const sanitized: Teacher = {
         ...(initMatch || {}),
         ...item,
+        ...(shouldUpgradeSeedId && initMatch
+          ? {
+              teacher_id: initMatch.teacher_id,
+              legacy_teacher_id: initMatch.legacy_teacher_id,
+              qr_token: initMatch.qr_token,
+            }
+          : {}),
         name_bn:
           item.name_bn || item.name || item.fullNameBn || initMatch?.name_bn || 'সম্মানিত শিক্ষক',
         name_en: item.name_en || item.fullNameEn || initMatch?.name_en || 'Faculty Member',
@@ -213,20 +227,14 @@ export function useTeachersSubModule({
   const addTeacher = async (data: Omit<Teacher, 'id' | 'teacher_id' | 'qr_token'> | any): Promise<Teacher | null> => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
     const tenantTeachers = teachers.filter((t) => (t.institution_id || 'inst-001') === targetInst);
-    const instPrefix = institution?.code || getInstitutionPrefix(institution?.name_en || '');
-    const maxSeq = tenantTeachers.reduce((max, t) => {
-      const match = String(t.teacher_id || '').match(/(\d+)$/);
-      const num = match ? parseInt(match[1], 10) : 0;
-      return num > max ? num : max;
-    }, tenantTeachers.length);
-    let nextNum = maxSeq + 1;
-    let candidateTeacherId =
-      data.teacher_id || `${instPrefix}-TCH-${String(nextNum).padStart(3, '0')}`;
-    while (!data.teacher_id && teachers.some((t) => t.teacher_id === candidateTeacherId)) {
-      nextNum += 1;
-      candidateTeacherId = `${instPrefix}-TCH-${String(nextNum).padStart(3, '0')}`;
-    }
-    const teacher_id = candidateTeacherId;
+    const hasExplicitTeacherId = Boolean(String(data.teacher_id || '').trim());
+    const teacher_id =
+      String(data.teacher_id || '').trim() ||
+      generateDynamicTeacherId({
+        existingTeachers: tenantTeachers,
+        tenantId: targetInst,
+        sessionOrYear: data.session_id || institution?.current_session,
+      });
     const qr_token = data.qr_token || `QR-VERIFY-${teacher_id}`;
     const shouldBePrincipal =
       hasExplicitPrincipalRole(data) ||
@@ -235,13 +243,14 @@ export function useTeachersSubModule({
     if (shouldBePrincipal && !rawRoles.includes('principal')) {
       rawRoles.unshift('principal');
     }
+    const { _skip_sms: skipSms, ...cleanInputData } = data || {};
     const newTeacher: Teacher = {
-      ...data,
-      id: data.id || `tch-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+      ...cleanInputData,
+      id: cleanInputData.id || `tch-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
       institution_id: targetInst,
       teacher_id,
       qr_token,
-      role: shouldBePrincipal ? 'principal' : data.role || 'teacher',
+      role: shouldBePrincipal ? 'principal' : cleanInputData.role || 'teacher',
       roles: rawRoles,
     };
 
@@ -266,13 +275,18 @@ export function useTeachersSubModule({
       return next;
     });
 
-    const teacherPayload = {
-      teacher_id: newTeacher.teacher_id,
+    const teacherPayload: Record<string, any> = {
+      ...newTeacher,
       name_en: newTeacher.name_en,
       mobile: newTeacher.mobile,
       email: newTeacher.email,
-      ...newTeacher,
+      session_id: cleanInputData.session_id || institution?.current_session,
     };
+    if (!hasExplicitTeacherId) {
+      delete teacherPayload.teacher_id;
+      delete teacherPayload.qr_token;
+    }
+
     const queueCreate = () => {
       if (!setOfflineSyncQueue) return;
       setOfflineSyncQueue((prev) => [
@@ -290,6 +304,7 @@ export function useTeachersSubModule({
       ]);
     };
 
+    let finalTeacher: Teacher = newTeacher;
     const onlineTch = isOnline ?? (typeof navigator !== 'undefined' ? navigator.onLine : true);
     if (onlineTch) {
       try {
@@ -311,6 +326,29 @@ export function useTeachersSubModule({
             return null;
           }
           queueCreate();
+        } else {
+          const savedJson = await res.json().catch(() => null);
+          const savedData = savedJson?.data;
+          const serverTeacherId = String(
+            savedData?.teacher_id || savedData?.teacherId || savedData?.metaPayload?.teacher_id || ''
+          ).trim();
+          const serverQr = String(
+            savedData?.qr_token ||
+              savedData?.metaPayload?.qr_token ||
+              (serverTeacherId ? `QR-VERIFY-${serverTeacherId}` : '')
+          ).trim();
+          if (serverTeacherId && serverTeacherId !== finalTeacher.teacher_id) {
+            finalTeacher = {
+              ...finalTeacher,
+              teacher_id: serverTeacherId,
+              qr_token: serverQr || `QR-VERIFY-${serverTeacherId}`,
+            };
+            setTeachers((prev) => {
+              const synced = prev.map((t) => (t.id === finalTeacher.id ? finalTeacher : t));
+              safeStorage.setItem('cdhnms_teachers', JSON.stringify(synced));
+              return synced;
+            });
+          }
         }
       } catch {
         queueCreate();
@@ -318,6 +356,8 @@ export function useTeachersSubModule({
     } else {
       queueCreate();
     }
+
+    const finalTeacherId = finalTeacher.teacher_id;
 
     if (shouldBePrincipal && demotedPrincipals.length > 0) {
       demotedPrincipals.forEach((demoted) => {
@@ -339,10 +379,10 @@ export function useTeachersSubModule({
 
     if (shouldBePrincipal && updateInstitutionConfig && targetInst === (institution?.id || currentInstId)) {
       const nextInstPatch: Partial<Institution> = {
-        principal_teacher_id: newTeacher.id,
-        principal_name: newTeacher.name_bn,
-        principal_designation: newTeacher.designation || institution?.principal_designation,
-        ...(newTeacher.photo_url ? { principal_photo: newTeacher.photo_url } : {}),
+        principal_teacher_id: finalTeacher.id,
+        principal_name: finalTeacher.name_bn,
+        principal_designation: finalTeacher.designation || institution?.principal_designation,
+        ...(finalTeacher.photo_url ? { principal_photo: finalTeacher.photo_url } : {}),
       };
       void updateInstitutionConfig(nextInstPatch);
     }
@@ -350,43 +390,44 @@ export function useTeachersSubModule({
     addAuditLog(
       'CREATE',
       'TEACHER_MANAGEMENT',
-      teacher_id,
-      `নতুন শিক্ষক ${newTeacher.name_bn} (${newTeacher.designation}) যুক্ত হয়েছেন। অটো ইউজার: ${teacher_id}`
+      finalTeacherId,
+      `নতুন শিক্ষক ${finalTeacher.name_bn} (${finalTeacher.designation}) যুক্ত হয়েছেন। অটো ইউজার: ${finalTeacherId}`
     );
 
     const defaultPassword = (data.password || generateRandom6DigitPin()).trim();
-    void resetUserPassword(newTeacher.id, defaultPassword, {
+    void resetUserPassword(finalTeacher.id, defaultPassword, {
       silent: true,
       institutionId: targetInst,
-      displayId: teacher_id,
-      email: newTeacher.email,
+      displayId: finalTeacherId,
+      email: finalTeacher.email,
     });
 
-    if (newTeacher.mobile) {
+    if (!skipSms && finalTeacher.mobile) {
       sendSMSNotification(
-        newTeacher.mobile,
-        newTeacher.name_bn,
+        finalTeacher.mobile,
+        finalTeacher.name_bn,
         'Credentials',
-        `মুহতারাম ${newTeacher.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে শিক্ষক হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${teacher_id} অথবা আপনার মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন।`
+        `মুহতারাম ${finalTeacher.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে শিক্ষক হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${finalTeacherId} অথবা আপনার মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন।`,
+        { institution_id: targetInst }
       );
     }
 
     addPortalNotification({
       target_portal: 'admin',
       title: 'শিক্ষক অটো ইউজার সক্রিয় ও কনফার্মেশন প্রেরণ',
-      message: `শিক্ষক ${newTeacher.name_bn} (আইডি: ${teacher_id})-এর অটো ইউজার ৬-অঙ্কের র‍্যান্ডম পিনসহ সক্রিয় হয়েছে।`,
+      message: `শিক্ষক ${finalTeacher.name_bn} (আইডি: ${finalTeacherId})-এর অটো ইউজার ৬-অঙ্কের র‍্যান্ডম পিনসহ সক্রিয় হয়েছে।`,
       type: 'system',
     });
 
     showToast(
-      `শিক্ষক ${newTeacher.name_bn} সফলভাবে যুক্ত হয়েছেন। আইডি: ${teacher_id} • ৬-অঙ্কের পিন: ${defaultPassword}`,
+      `শিক্ষক ${finalTeacher.name_bn} সফলভাবে যুক্ত হয়েছেন। আইডি: ${finalTeacherId} • ৬-অঙ্কের পিন: ${defaultPassword}`,
       'success'
     );
-    return newTeacher;
+    return finalTeacher;
   };
 
   const updateTeacher = async (id: string, updated: Partial<Teacher>): Promise<boolean> => {
-    const target = teachers.find((t) => t.id === id || t.teacher_id === id);
+    const target = teachers.find((t) => t.id === id || t.teacher_id === id || t.legacy_teacher_id === id);
     if (!target) {
       showToast('হালনাগাদ করার জন্য সংশ্লিষ্ট শিক্ষক খুঁজে পাওয়া যায়নি।', 'error');
       return false;
@@ -416,7 +457,7 @@ export function useTeachersSubModule({
     const demotedPrincipals: Teacher[] = [];
     setTeachers((prev) =>
       prev.map((t) => {
-        if (t.id === id || t.teacher_id === id) return nextTeacher;
+        if (t.id === target.id || t.id === id || t.teacher_id === id || t.legacy_teacher_id === id) return nextTeacher;
         if (
           promotedToPrincipal &&
           (t.institution_id || 'inst-001') === targetInst &&
@@ -563,7 +604,7 @@ export function useTeachersSubModule({
   };
 
   const deleteTeacher = async (id: string, reason?: string): Promise<boolean> => {
-    const target = teachers.find((t) => t.id === id || t.teacher_id === id);
+    const target = teachers.find((t) => t.id === id || t.teacher_id === id || t.legacy_teacher_id === id);
     if (!target) return false;
 
     const permission = canDeleteTarget(
@@ -607,7 +648,7 @@ export function useTeachersSubModule({
       }
     }
 
-    markDeletedIds(DELETED_TEACHER_IDS_KEY, [target.id, target.teacher_id]);
+    markDeletedIds(DELETED_TEACHER_IDS_KEY, [target.id, target.teacher_id, target.legacy_teacher_id]);
     const remainingTenantTeachers = teachers.filter(
       (t) =>
         (t.institution_id || 'inst-001') === (target.institution_id || currentInstId) &&

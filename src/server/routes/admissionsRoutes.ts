@@ -32,7 +32,7 @@ import {
   deleteTransaction,
 } from '../../db/finance.ts';
 import { getTenantSettingsBundle } from '../../db/settings.ts';
-import { extractTenantId, resolveInstitutionStringId } from '../../db/tenant.ts';
+import { extractTenantId, resolveInstitutionStringId, resolveInstitutionNumericId } from '../../db/tenant.ts';
 import { rateLimiter } from '../../middleware/security.ts';
 import {
   normalizeBdMobile,
@@ -42,6 +42,7 @@ import {
   isValidNid,
   isFutureDate,
 } from '../../utils/numberValidation.ts';
+import { generateDynamicStudentId } from '../../utils/studentIdGenerator.ts';
 import { resolveAuthorizedTenantId, isSafeMediaUrl } from '../serverHelpers.ts';
 import { withKeyLock, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { normalizeFinancePaymentMethod } from '../financeValidators.ts';
@@ -65,9 +66,8 @@ const PUBLIC_ADMISSION_SMS_TENANT_MAX_PER_HOUR = 25;
 const publicSmsPhoneTimestamps = new Map<string, number>();
 const publicSmsTenantWindows = new Map<string, { count: number; resetAt: number }>();
 
-function shouldAllowPublicAdmissionSms(tenantId: string, normalizedMobile: string): boolean {
+function canSendPublicAdmissionSms(tenantId: string, normalizedMobile: string): boolean {
   const now = Date.now();
-  // Prune stale entries to keep memory bounded
   if (publicSmsPhoneTimestamps.size > 2000) {
     for (const [k, ts] of publicSmsPhoneTimestamps.entries()) {
       if (now - ts > PUBLIC_ADMISSION_SMS_PHONE_COOLDOWN_MS) {
@@ -82,19 +82,25 @@ function shouldAllowPublicAdmissionSms(tenantId: string, normalizedMobile: strin
   }
 
   const tenantWin = publicSmsTenantWindows.get(tenantId);
+  if (tenantWin && now < tenantWin.resetAt && tenantWin.count >= PUBLIC_ADMISSION_SMS_TENANT_MAX_PER_HOUR) {
+    return false;
+  }
+  return true;
+}
+
+function recordPublicAdmissionSmsSent(tenantId: string, normalizedMobile: string): void {
+  const now = Date.now();
+  const phoneKey = `${tenantId}::${normalizedMobile}`;
+  publicSmsPhoneTimestamps.set(phoneKey, now);
+  const tenantWin = publicSmsTenantWindows.get(tenantId);
   if (!tenantWin || now >= tenantWin.resetAt) {
     publicSmsTenantWindows.set(tenantId, {
       count: 1,
       resetAt: now + PUBLIC_ADMISSION_SMS_TENANT_WINDOW_MS,
     });
-  } else if (tenantWin.count >= PUBLIC_ADMISSION_SMS_TENANT_MAX_PER_HOUR) {
-    return false;
   } else {
     tenantWin.count += 1;
   }
-
-  publicSmsPhoneTimestamps.set(phoneKey, now);
-  return true;
 }
 
 function normalizeAdmissionItem(raw: any): Record<string, any> {
@@ -110,55 +116,6 @@ function normalizeAdmissionItem(raw: any): Record<string, any> {
     workflow_status: raw?.workflow_status || raw?.status || meta.workflow_status || 'Submitted',
     status: raw?.workflow_status || raw?.status || meta.workflow_status || 'Submitted',
   };
-}
-
-function generateNextStudentId(
-  existingStudents: any[],
-  tenantId: string,
-  year: string,
-  instCode?: string
-): string {
-  const cleanCode = String(instCode || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 6);
-  const codePrefix =
-    tenantId === 'inst-002'
-      ? 'QWM'
-      : tenantId === 'inst-003'
-      ? 'CDT'
-      : tenantId === 'inst-004'
-      ? 'KGS'
-      : tenantId === 'inst-005'
-      ? 'TEC'
-      : tenantId === 'inst-001'
-      ? 'STD'
-      : cleanCode || 'STD';
-  const prefix = `${codePrefix}-${year}-`;
-
-  const usedIds = new Set<string>();
-  let maxSeq = 0;
-  for (const s of existingStudents || []) {
-    const sid = String(s.student_id || s.studentId || s.metaPayload?.student_id || '').trim();
-    if (!sid) continue;
-    usedIds.add(sid);
-    const numMatch = sid.match(/(\d+)$/);
-    if (numMatch) {
-      const parsed = parseInt(numMatch[1], 10);
-      if (Number.isFinite(parsed) && parsed > maxSeq) {
-        maxSeq = parsed;
-      }
-    }
-  }
-
-  let seq = Math.max(maxSeq, (existingStudents || []).length) + 1;
-  let candidate = `${prefix}${String(seq).padStart(4, '0')}`;
-  while (usedIds.has(candidate)) {
-    seq += 1;
-    candidate = `${prefix}${String(seq).padStart(4, '0')}`;
-  }
-  return candidate;
 }
 
 export function registerAdmissionsRoutes(app: Express) {
@@ -500,18 +457,23 @@ export function registerAdmissionsRoutes(app: Express) {
         meta: { method: isAuthorizedStaff ? 'Staff Entry' : 'Online Admission' },
       });
 
-      if (isAuthorizedStaff || shouldAllowPublicAdmissionSms(targetInst, normalizedMobile)) {
+      if (isAuthorizedStaff || canSendPublicAdmissionSms(targetInst, normalizedMobile)) {
         void (async () => {
           try {
             const instInfo = await findInstitutionByIdExact(targetInst).catch(() => null);
-            const instName = instInfo?.name_bn || instInfo?.name_en || 'শিক্ষা প্রতিষ্ঠান';
-            await sendServerSideTenantSms({
+            const instShort = String(instInfo?.name_bn || instInfo?.name_en || 'শিক্ষা প্রতিষ্ঠান').trim().slice(0, 38);
+            const applicantShort = String(applicantName || 'আবেদনকারী').trim().slice(0, 30);
+            const submitKind = isAuthorizedStaff ? 'ভর্তি আবেদন' : 'অনলাইন ভর্তি আবেদন';
+            const smsRes = await sendServerSideTenantSms({
               tenantId: targetInst,
               to: normalizedMobile,
               recipientName: applicantName,
               templateType: 'Admission',
-              message: `আসসালামু আলাইকুম, ${instName}-এ ${applicantName}-এর অনলাইন ভর্তি আবেদন গৃহীত হয়েছে। আবেদন নং: ${appNo}।`,
+              message: `${instShort}: ${applicantShort}-এর ${submitKind} গৃহীত। নং: ${appNo}।`,
             });
+            if (!isAuthorizedStaff && smsRes.ok) {
+              recordPublicAdmissionSmsSent(targetInst, normalizedMobile);
+            }
           } catch {
             // Non-blocking confirmation SMS
           }
@@ -596,6 +558,7 @@ export function registerAdmissionsRoutes(app: Express) {
           compliance_tag: 'ADMISSION_STATUS_UPDATED',
         });
 
+        let smsNotification: { sent: boolean; mode?: string; code?: string; error?: string } | undefined;
         if (nextStatus !== normExisting.workflow_status) {
           createServerPortalNotification(tenantId, {
             institution_id: tenantId,
@@ -607,9 +570,48 @@ export function registerAdmissionsRoutes(app: Express) {
             type: 'admission',
             meta: { method: 'Admission Workflow', action_view: 'admissions' },
           });
+
+          const guardianMob = normalizeBdMobile(String(normExisting.guardian_mobile || ''));
+          if (
+            guardianMob &&
+            (nextStatus === 'Verified' || nextStatus === 'Need Correction' || nextStatus === 'Rejected')
+          ) {
+            const instInfo = await findInstitutionByIdExact(tenantId).catch(() => null);
+            const instShort = String(instInfo?.name_bn || instInfo?.name_en || 'শিক্ষা প্রতিষ্ঠান').trim().slice(0, 38);
+            const appNameShort = String(normExisting.applicant_name_bn || normExisting.applicant_name_en || 'আবেদনকারী')
+              .trim()
+              .slice(0, 30);
+            const appNo = String(normExisting.application_no || req.params.id).trim();
+            const statusSmsText =
+              nextStatus === 'Verified'
+                ? `${instShort}: ${appNameShort}-এর ভর্তি আবেদন (${appNo}) যাচাই সম্পন্ন হয়েছে। পরবর্তী নির্দেশনার অপেক্ষা করুন।`
+                : nextStatus === 'Need Correction'
+                ? `${instShort}: ${appNameShort}-এর ভর্তি আবেদনে (${appNo}) সংশোধনী প্রয়োজন। অফিসে যোগাযোগ করুন।`
+                : `${instShort}: দুঃখিত, ${appNameShort}-এর ভর্তি আবেদন (${appNo}) গ্রহণ করা সম্ভব হয়নি।`;
+            const smsRes = await sendServerSideTenantSms({
+              tenantId,
+              to: guardianMob,
+              recipientName: String(normExisting.applicant_name_bn || 'অভিভাবক'),
+              templateType: 'Admission',
+              message: statusSmsText,
+            }).catch((err: any) => ({
+              ok: false,
+              mode: undefined,
+              code: 'SMS_ERROR',
+              quota: undefined,
+              error: String(err?.message || 'SMS error'),
+            }));
+            smsNotification = {
+              sent: Boolean(smsRes.ok),
+              mode: smsRes.mode,
+              code: smsRes.code,
+              ...(smsRes.quota ? { quota: smsRes.quota } : {}),
+              error: smsRes.ok ? undefined : smsRes.error,
+            };
+          }
         }
 
-        res.json({ success: true, data: updated });
+        res.json({ success: true, data: updated, ...(smsNotification ? { sms_notification: smsNotification } : {}) });
       } catch (error: any) {
         return sendSafeErrorResponse(res, error, 'ভর্তি আবেদন হালনাগাদ করা যায়নি।');
       }
@@ -795,12 +797,13 @@ export function registerAdmissionsRoutes(app: Express) {
             'Cash'
           );
 
-          const generatedStudentId = generateNextStudentId(
+          const numericInstId = await resolveInstitutionNumericId(tenantId);
+          const generatedStudentId = generateDynamicStudentId({
             existingStudents,
             tenantId,
-            sessionYear,
-            instInfo?.code
-          );
+            numericInstId,
+            sessionOrYear: sessionYear,
+          });
           const todayIso = new Date().toISOString().split('T')[0];
           const guardianMobile = normalizeBdMobile(String(appItem.guardian_mobile || ''));
           const studentRecordId = `std-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1006,8 +1009,22 @@ export function registerAdmissionsRoutes(app: Express) {
               compliance_tag: 'ADMISSION_ATOMIC_APPROVE',
             });
 
+            const classList = Array.isArray((bundle as any)?.classes) ? (bundle as any).classes : [];
+            const matchedClassObj = classList.find((c: any) => String(c?.id || '') === targetClassId);
+            const resolvedClassNameBn = String(matchedClassObj?.name_bn || matchedClassObj?.name || '').trim();
+
             return {
               status: 200,
+              smsPayload: guardianMobile
+                ? {
+                    to: guardianMobile,
+                    instName: String(instInfo?.name_bn || instInfo?.name_en || 'শিক্ষা প্রতিষ্ঠান').trim(),
+                    studentName: String(createdStudent.name_bn || appItem.applicant_name_bn || 'শিক্ষার্থী').trim(),
+                    classNameBn: resolvedClassNameBn,
+                    rollNo: finalRollNo,
+                    studentId: finalStudentId,
+                  }
+                : null,
               body: {
                 success: true,
                 data: {
@@ -1033,6 +1050,44 @@ export function registerAdmissionsRoutes(app: Express) {
             throw approveStepErr;
           }
         });
+
+        // Dispatch concise admission approval SMS server-side OUTSIDE the tenant concurrency lock
+        if (outcome.status === 200 && (outcome as any).smsPayload) {
+          const sp = (outcome as any).smsPayload as {
+            to: string;
+            instName: string;
+            studentName: string;
+            classNameBn: string;
+            rollNo: string;
+            studentId: string;
+          };
+          const instShort = sp.instName.slice(0, 36);
+          const studentShort = sp.studentName.slice(0, 28);
+          const clsPart = sp.classNameBn ? `শ্রেণি: ${sp.classNameBn.slice(0, 24)}, ` : '';
+          const approveSmsMsg = `${instShort}: অভিনন্দন! ${studentShort} ভর্তি নিশ্চিত। ${clsPart}রোল: ${sp.rollNo}, আইডি: ${sp.studentId}। পিন অফিস থেকে নিন।`;
+          const smsRes = await sendServerSideTenantSms({
+            tenantId,
+            to: sp.to,
+            recipientName: sp.studentName,
+            templateType: 'Admission',
+            message: approveSmsMsg,
+          }).catch((err: any) => ({
+            ok: false,
+            mode: undefined,
+            code: 'SMS_ERROR',
+            quota: undefined,
+            error: String(err?.message || 'SMS error'),
+          }));
+          if ((outcome.body as any)?.data) {
+            (outcome.body as any).data.sms_notification = {
+              sent: Boolean(smsRes.ok),
+              mode: smsRes.mode,
+              code: smsRes.code,
+              ...(smsRes.quota ? { quota: smsRes.quota } : {}),
+              error: smsRes.ok ? undefined : smsRes.error,
+            };
+          }
+        }
 
         return res.status(outcome.status).json(outcome.body);
       } catch (error: any) {

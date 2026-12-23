@@ -41,7 +41,7 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
     currentUserDetails,
   } = useERP();
 
-  const isSuperAdmin = currentUserRole === 'super_admin' || currentUserRoles.includes('super_admin');
+  const isSuperAdmin = String(currentUserRole || '').trim().toLowerCase() === 'super_admin';
   const canManageGateways = hasInstitutionAdminAuthority({
     currentUserDetails,
     currentUserRole,
@@ -114,7 +114,11 @@ export const GatewaysManagementTab: React.FC<GatewaysManagementTabProps> = ({
   };
 
   const enabledPaymentCount = currentInstGateways.filter((g) => g.is_enabled).length;
-  const smsBalanceBadge = `${Number(tenantMessagingSummary?.quota?.sms_remaining ?? 0).toLocaleString('en-US')} বাকি`;
+  const smsRemainingCount = Number(tenantMessagingSummary?.quota?.sms_remaining ?? 0);
+  const smsBalanceBadge =
+    !tenantMessagingSummary?.sms_configured && smsRemainingCount === 0
+      ? 'সেট নেই'
+      : `${smsRemainingCount.toLocaleString('en-US')} বাকি`;
 
   return (
     <div className="space-y-6">

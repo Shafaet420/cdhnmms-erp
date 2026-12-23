@@ -60,6 +60,9 @@ function formatStudentRow(s: any, tenantId: string) {
     id: meta.id || (s.id ? s.id.toString() : `std-${Date.now()}`),
     institution_id: resolvedInstId,
     student_id: studentId,
+    ...(meta.legacy_student_id || s.legacy_student_id
+      ? { legacy_student_id: String(meta.legacy_student_id || s.legacy_student_id) }
+      : {}),
     name_bn: fullNameBn,
     name_en: fullNameEn,
     mobile: s.mobile || meta.mobile || meta.guardian_mobile || '',
@@ -196,7 +199,7 @@ export function registerStudentsRoutes(app: Express) {
         const isStudentOnly = effectiveRole === 'student';
         const callerAllowedIds = await resolveCallerStudentIds(tenantId, callerUid, effectiveRole);
         const ownStudents = studentsList.filter((st: any) => {
-          const ownKeys = [st.id, st.student_id].filter(Boolean).map(String);
+          const ownKeys = [st.id, st.student_id, st.legacy_student_id].filter(Boolean).map(String);
           if (isStudentOnly) {
             return ownKeys.some((k) => callerAllowedIds.has(k));
           }
@@ -384,7 +387,15 @@ export function registerStudentsRoutes(app: Express) {
 
           const meta = existing.metaPayload || {};
           const studentKeys = new Set(
-            [existing.id, meta.id, existing.studentId, existing.student_id, meta.student_id]
+            [
+              existing.id,
+              meta.id,
+              existing.studentId,
+              existing.student_id,
+              meta.student_id,
+              existing.legacy_student_id,
+              meta.legacy_student_id,
+            ]
               .filter(Boolean)
               .map(String)
           );
@@ -486,8 +497,10 @@ export function registerStudentsRoutes(app: Express) {
           matched?.id ? String(matched.id) : undefined,
           matched?.studentId,
           matched?.student_id,
+          matched?.legacy_student_id,
           matched?.metaPayload?.id,
           matched?.metaPayload?.student_id,
+          matched?.metaPayload?.legacy_student_id,
         ], tenantId);
 
         await appendServerAuditLog(req, {

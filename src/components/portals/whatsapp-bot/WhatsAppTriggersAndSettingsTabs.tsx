@@ -5,14 +5,18 @@ import { BotConfigState, BotTriggerItem } from './whatsappBotEngine';
 
 interface WhatsAppTriggersTabProps {
   triggers: BotTriggerItem[];
+  canManageBotSettings?: boolean;
   onSimulateTrigger: (triggerId: string) => void;
   onToggleTrigger?: (triggerId: string) => void;
+  onUpdateTriggerTemplate?: (triggerId: string, patch: { metaTemplateName?: string; metaTemplateLang?: string }) => void;
 }
 
 export const WhatsAppTriggersTab: React.FC<WhatsAppTriggersTabProps> = ({
   triggers,
+  canManageBotSettings = false,
   onSimulateTrigger,
   onToggleTrigger,
+  onUpdateTriggerTemplate,
 }) => {
   return (
     <div className="space-y-5">
@@ -53,8 +57,45 @@ export const WhatsAppTriggersTab: React.FC<WhatsAppTriggersTabProps> = ({
               "{trg.template}"
             </div>
 
+            {onUpdateTriggerTemplate && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    Meta Template Name (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canManageBotSettings}
+                    value={trg.metaTemplateName || ''}
+                    onChange={(e) =>
+                      onUpdateTriggerTemplate(trg.id, { metaTemplateName: e.target.value.trim() })
+                    }
+                    placeholder="খালি থাকলে সাধারণ টেক্সট হিসেবে যাবে"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    ভাষা কোড
+                  </label>
+                  <select
+                    disabled={!canManageBotSettings}
+                    value={trg.metaTemplateLang || 'bn'}
+                    onChange={(e) =>
+                      onUpdateTriggerTemplate(trg.id, { metaTemplateLang: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                  >
+                    <option value="bn">bn</option>
+                    <option value="en_US">en_US</option>
+                    <option value="en">en</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
-              <div>আজ প্রেরিত: <strong>{trg.sentToday} টি</strong></div>
+              <div>আজ প্রেরিত: <strong className="tabular-nums">{trg.sentToday} টি</strong></div>
               <div>সর্বশেষ ব্রডকাস্ট: {trg.lastRun}</div>
             </div>
 
@@ -94,8 +135,9 @@ export const WhatsAppBotSettingsTab: React.FC<WhatsAppBotSettingsTabProps> = ({
   onSaveSettings,
 }) => {
   const quota = messagingSummary?.quota;
-  const globalWaOn = messagingSummary?.global_whatsapp_enabled ?? true;
-  const waEnabled = Boolean(globalWaOn && (quota?.whatsapp_enabled ?? false));
+  const waConfigured = Boolean(messagingSummary?.whatsapp_configured);
+  const globalWaOn = messagingSummary?.global_whatsapp_enabled ?? false;
+  const waEnabled = Boolean(waConfigured && globalWaOn && (quota?.whatsapp_enabled ?? false));
   const waRemaining = Number(quota?.whatsapp_remaining ?? 0);
   const waAllocated = Number(quota?.whatsapp_total_allocated ?? 0);
   const waUsed = Number(quota?.whatsapp_used ?? 0);
@@ -165,11 +207,15 @@ export const WhatsAppBotSettingsTab: React.FC<WhatsAppBotSettingsTabProps> = ({
             <div className="text-[11px] text-slate-500 dark:text-slate-400">সার্ভিস স্ট্যাটাস</div>
             <div
               className={`text-sm font-bold mt-1.5 flex items-center gap-1.5 ${
-                waEnabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                waEnabled
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : !waConfigured
+                  ? 'text-slate-500 dark:text-slate-400'
+                  : 'text-rose-600 dark:text-rose-400'
               }`}
             >
               <ShieldCheck className="w-4 h-4" />
-              {waEnabled ? 'সচল আছে' : 'বন্ধ রয়েছে'}
+              {!waConfigured ? 'গেটওয়ে সেট নেই' : waEnabled ? 'সচল আছে' : 'বন্ধ রয়েছে'}
             </div>
           </div>
         </div>
@@ -256,6 +302,15 @@ export const WhatsAppBotSettingsTab: React.FC<WhatsAppBotSettingsTabProps> = ({
               className="w-full text-xs p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-slate-900 dark:text-slate-100"
             />
           </div>
+        </div>
+
+        <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-600 dark:text-slate-300 font-semibold">
+            Meta Cloud API ও ওয়েবহুক স্ট্যাটাস:
+          </span>
+          <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+            {botConfig.webhookStatus || 'যাচাই চলছে...'} ({botConfig.cloudApiVersion || 'v21.0'})
+          </span>
         </div>
 
         <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">

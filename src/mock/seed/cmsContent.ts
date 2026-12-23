@@ -29,8 +29,8 @@ export const initialNotices: CMSNotice[] = [
     signed_by: 'মাওলানা মোঃ আব্দুর রহমান কাসেমী (মুহতামিম)',
     attachment_name: 'holiday_notice_sep2026.pdf',
     send_in_app_notification: true,
-    send_sms_alert: true,
-    sms_sent_count: 145,
+    send_sms_alert: false,
+    sms_sent_count: 0,
   },
   {
     id: 'ntc-02',
@@ -80,8 +80,8 @@ export const initialNotices: CMSNotice[] = [
     signed_by: 'হাফেজ ক্বারী আনোয়ার হোসাইন (পরীক্ষা নিয়ন্ত্রক)',
     attachment_name: 'exam_schedule_sep2026.pdf',
     send_in_app_notification: true,
-    send_sms_alert: true,
-    sms_sent_count: 120,
+    send_sms_alert: false,
+    sms_sent_count: 0,
   },
   // inst-002 Notices (দারুল উলূম কওমিয়া মাদ্রাসা)
   {
@@ -106,7 +106,7 @@ export const initialNotices: CMSNotice[] = [
     priority: 'important',
     signed_by: 'মাওলানা মুফতি মাহফুজুর রহমান কাসেমী (মুহতামিম)',
     send_in_app_notification: true,
-    send_sms_alert: true,
+    send_sms_alert: false,
   },
   // inst-003 Notices (আল-হেরা ক্যাডেট একাডেমি)
   {
@@ -131,7 +131,7 @@ export const initialNotices: CMSNotice[] = [
     priority: 'important',
     signed_by: 'অধ্যাপক মোঃ জহিরুল ইসলাম (অধ্যক্ষ)',
     send_in_app_notification: true,
-    send_sms_alert: true,
+    send_sms_alert: false,
   },
   // inst-004 Notices (লাকসাম আইডিয়াল কেজি)
   {
@@ -156,7 +156,7 @@ export const initialNotices: CMSNotice[] = [
     priority: 'normal',
     signed_by: 'মোসাঃ নাসরিন আক্তার (প্রধান শিক্ষিকা)',
     send_in_app_notification: true,
-    send_sms_alert: true,
+    send_sms_alert: false,
   },
   // inst-005 Notices (কুমিল্লা মডেল পলিটেকনিক)
   {
@@ -181,7 +181,7 @@ export const initialNotices: CMSNotice[] = [
     priority: 'important',
     signed_by: 'প্রকৌশলী এনামুল কবির (অধ্যক্ষ)',
     send_in_app_notification: true,
-    send_sms_alert: true,
+    send_sms_alert: false,
   }
 ];
 

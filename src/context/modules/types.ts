@@ -314,13 +314,27 @@ export interface ERPContextType {
   updateDownload: (id: string, updated: Partial<CMSDownloadItem>) => void;
   deleteDownload: (id: string) => void;
 
-  sendSMSNotification: (recipientMobile: string, nameOrMessage: string, templateType?: any, message?: string) => void;
+  sendSMSNotification: (
+    recipientMobile: string,
+    nameOrMessage: string,
+    templateType?: any,
+    message?: string,
+    options?: { institution_id?: string; silent?: boolean }
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    units_used?: number;
+    mode?: 'live_master_api' | 'central_sandbox';
+    quota?: InstitutionMessagingQuota;
+  }> | void;
   dispatchServerSMS: (params: {
     to: string;
     recipient_name?: string;
     template_type?: SMSQueueItem['template_type'];
     message: string;
     silent?: boolean;
+    institution_id?: string;
   }) => Promise<{
     success: boolean;
     error?: string;
@@ -337,6 +351,7 @@ export interface ERPContextType {
       message: string;
     }>;
     silent?: boolean;
+    institution_id?: string;
   }) => Promise<{
     success: boolean;
     sent_count: number;

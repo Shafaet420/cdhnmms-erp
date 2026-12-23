@@ -111,6 +111,25 @@ export interface SMSQueueItem {
   units_used?: number;
 }
 
+export interface WhatsAppDeliveryLog {
+  id: string;
+  institution_id: string;
+  recipient_mobile: string;
+  recipient_name?: string;
+  trigger_type?: string;
+  message_type: 'template' | 'text';
+  template_name?: string;
+  message_preview: string;
+  meta_message_id?: string;
+  status: 'sent' | 'delivered' | 'read' | 'failed' | 'sandbox';
+  error_message?: string;
+  mode: 'live_master_api' | 'central_sandbox';
+  units_used: number;
+  refunded?: boolean;
+  sent_at: string;
+  updated_at?: string;
+}
+
 export interface OfflineSyncQueueItem {
   id: string;
   entity_type: 'attendance' | 'student' | 'fee' | 'admission' | 'mark';
@@ -279,6 +298,7 @@ export interface GlobalMasterSmsConfigPublic {
   sender_id: string;
   api_endpoint: string;
   master_enabled: boolean;
+  batch_mode?: 'auto' | 'one_to_one';
   default_rate_bdt: number;
   has_api_key: boolean;
   api_key_masked: string;

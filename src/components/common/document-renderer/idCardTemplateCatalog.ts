@@ -379,7 +379,7 @@ export function extractIdCardData(
     nameBn: safeData.name_bn || safeData.student_name || safeData.recipient_name || 'শিক্ষার্থী',
     subtitle: safeData.name_en || 'Student',
     idLabel: 'আইডি',
-    idValue: safeData.student_id || safeData.recipient_id || 'CDH-STD-001',
+    idValue: safeData.student_id || safeData.recipient_id || 'STD-001-2026-001',
     fields: [
       { label: 'শ্রেণি', value: safeData.class_name || safeData.class_id || '১ম শ্রেণি' },
       { label: 'রোল', value: safeData.roll_no || '০১' },

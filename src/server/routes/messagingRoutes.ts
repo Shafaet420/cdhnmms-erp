@@ -3,8 +3,6 @@ import type { Express } from 'express';
 import {
   verifyTenantGuard,
   requireRoles,
-  ACADEMIC_WRITE_ROLES,
-  FINANCE_WRITE_ROLES,
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { rateLimiter } from '../../middleware/security.ts';
@@ -25,86 +23,24 @@ import {
 import { classifyClientError, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import {
-  checkInstitutionMessagingQuotaOnly,
   consumeInstitutionMessagingQuotaAtomic,
   ensureMessagingControlHydrated,
   getGlobalMessagingConfigRaw,
+  reconcileWhatsAppWebhookStatus,
+  recordWhatsAppDispatchLog,
+  recordWhatsAppDispatchLogsBatch,
   refundInstitutionMessagingQuotaAtomic,
 } from '../../db/messagingControl.ts';
-import { createServerPortalNotification } from '../../db/portalNotifications.ts';
-import { getInstitutions } from '../../db/institutions.ts';
-import { getStudents } from '../../db/students.ts';
 import { getTeachers, getStaff } from '../../db/teachers.ts';
-import { dispatchLiveWhatsAppCloud, normalizeWhatsAppE164 } from '../messagingProviders.ts';
-
-function last10Digits(raw?: unknown): string {
-  const digits = String(raw || '').replace(/\D/g, '');
-  return digits.length >= 10 ? digits.slice(-10) : digits;
-}
-
-async function resolveInboundWhatsAppTenantId(params: {
-  phoneNumberId: string;
-  displayPhoneNumber: string;
-  senderPhone: string;
-}): Promise<string | null> {
-  const institutions = await getInstitutions().catch(() => []);
-  const targetPhoneId = String(params.phoneNumberId || '').trim();
-  const targetDisplay10 = last10Digits(params.displayPhoneNumber);
-
-  // 1. Match by institution-level WhatsApp phone_number_id or display phone number
-  for (const inst of institutions || []) {
-    const instId = String(inst?.id || '').trim();
-    if (!instId) continue;
-    const meta = (inst as any)?.metaPayload || {};
-    const instWaPhoneId = String((inst as any)?.whatsapp_phone_number_id || meta?.whatsapp_phone_number_id || '').trim();
-    if (targetPhoneId && instWaPhoneId && instWaPhoneId === targetPhoneId) {
-      return instId;
-    }
-    if (targetDisplay10) {
-      const instPhones = [
-        (inst as any)?.whatsapp_number,
-        (inst as any)?.phone,
-        meta?.whatsapp_number,
-        meta?.phone,
-      ]
-        .map(last10Digits)
-        .filter(Boolean);
-      if (instPhones.includes(targetDisplay10)) {
-        return instId;
-      }
-    }
-  }
-
-  // 2. Match uniquely by sender's guardian/student mobile across institutions
-  const sender10 = last10Digits(params.senderPhone);
-  if (sender10.length >= 10) {
-    const matchedTenants = new Set<string>();
-    for (const inst of institutions || []) {
-      const instId = String(inst?.id || '').trim();
-      if (!instId) continue;
-      const stdList = await getStudents(instId).catch(() => []);
-      const hit = (stdList || []).some((s: any) => {
-        const p = s?.metaPayload || {};
-        return (
-          last10Digits(s?.guardian_mobile || p?.guardian_mobile) === sender10 ||
-          last10Digits(s?.mobile || p?.mobile) === sender10
-        );
-      });
-      if (hit) matchedTenants.add(instId);
-      if (matchedTenants.size > 1) break;
-    }
-    if (matchedTenants.size === 1) {
-      return Array.from(matchedTenants)[0];
-    }
-  }
-
-  // 3. Optional explicit operator default; otherwise skip to guarantee strict white-label isolation
-  const envDefaultTenant = String(process.env.WHATSAPP_DEFAULT_TENANT_ID || '').trim();
-  return envDefaultTenant || null;
-}
+import {
+  dispatchLiveWhatsAppCloud,
+  formatSmsTimestamp,
+  normalizeWhatsAppE164,
+} from '../messagingProviders.ts';
+import { handleInboundWhatsAppMessage } from '../whatsappAutoReply.ts';
 
 const WHATSAPP_DISPATCH_ROLES = Array.from(
-  new Set([...ADMIN_INSTITUTION_ROLES, ...ACADEMIC_WRITE_ROLES, ...FINANCE_WRITE_ROLES])
+  new Set([...ADMIN_INSTITUTION_ROLES, 'office_staff', 'accountant', 'admission_officer'])
 );
 
 const ALLOWED_MESSAGE_ROLES = new Set([
@@ -131,7 +67,9 @@ export function registerMessagingRoutes(app: Express) {
       success: true,
       data: {
         cloud_api_configured: cloudConfigured,
+        live_api_configured: cloudConfigured,
         webhook_verify_configured: verifyTokenConfigured,
+        webhook_verified_token_configured: verifyTokenConfigured,
         webhook_signature_verified: appSecretConfigured,
         webhook_path: '/api/whatsapp/webhook',
         api_version: rawMaster.api_version || 'v21.0',
@@ -141,7 +79,7 @@ export function registerMessagingRoutes(app: Express) {
             ? 'Live & Connected'
             : cloudConfigured
             ? 'Outbound Live (Webhook Verify Token Pending)'
-            : 'Sandbox Mode (Master API Unconfigured)',
+            : 'Not Configured (Master API Pending)',
       },
     });
   });
@@ -192,26 +130,38 @@ export function registerMessagingRoutes(app: Express) {
         for (const change of changes) {
           const metaPhoneNumberId = String(change?.value?.metadata?.phone_number_id || '').trim();
           const metaDisplayPhone = String(change?.value?.metadata?.display_phone_number || '').trim();
+
+          // 1. Reconcile outbound delivery statuses (sent / delivered / read / failed + auto-refund on async failure)
+          const statuses = Array.isArray(change?.value?.statuses) ? change.value.statuses : [];
+          for (const st of statuses.slice(0, 40)) {
+            const msgId = String(st?.id || '').trim();
+            const rawStatus = String(st?.status || '').trim().toLowerCase();
+            if (msgId && (rawStatus === 'sent' || rawStatus === 'delivered' || rawStatus === 'read' || rawStatus === 'failed')) {
+              const errMsg =
+                st?.errors?.[0]?.message ||
+                st?.errors?.[0]?.error_data?.details ||
+                st?.errors?.[0]?.title ||
+                undefined;
+              await reconcileWhatsAppWebhookStatus({
+                metaMessageId: msgId,
+                status: rawStatus as 'sent' | 'delivered' | 'read' | 'failed',
+                errorMessage: errMsg ? String(errMsg) : undefined,
+              }).catch(() => {});
+            }
+          }
+
+          // 2. Process inbound guardian messages (live auto-reply bot + admin portal notification)
           const messages = Array.isArray(change?.value?.messages) ? change.value.messages : [];
           for (const msg of messages.slice(0, 20)) {
             const from = String(msg?.from || '').trim().slice(0, 24);
             const textBody = String(msg?.text?.body || msg?.button?.text || '').trim().slice(0, 400);
             if (from && textBody) {
-              const resolvedTenantId = await resolveInboundWhatsAppTenantId({
+              await handleInboundWhatsAppMessage({
                 phoneNumberId: metaPhoneNumberId,
                 displayPhoneNumber: metaDisplayPhone,
                 senderPhone: from,
+                textBody,
               });
-              if (resolvedTenantId) {
-                createServerPortalNotification(resolvedTenantId, {
-                  institution_id: resolvedTenantId,
-                  target_portal: 'admin',
-                  title: `WhatsApp ইনবাউন্ড বার্তা (${from})`,
-                  message: textBody,
-                  type: 'system',
-                  meta: { method: 'WhatsApp Cloud Webhook', action_view: 'whatsapp_bot' },
-                });
-              }
             }
           }
         }
@@ -239,11 +189,16 @@ export function registerMessagingRoutes(app: Express) {
         const rawTo = String(req.body?.to || '').trim();
         const e164To = normalizeWhatsAppE164(rawTo);
         const message = String(req.body?.message || '').trim();
+        const recipientName = String(req.body?.recipient_name || 'অভিভাবক').trim().slice(0, 120);
+        const triggerType = String(req.body?.trigger_type || 'Notification').trim().slice(0, 60);
         const templateName = req.body?.template_name ? String(req.body.template_name).trim() : undefined;
         const templateLang = req.body?.template_lang ? String(req.body.template_lang).trim() : undefined;
         const templateParams = Array.isArray(req.body?.template_params)
           ? req.body.template_params.map((p: any) => String(p ?? ''))
           : undefined;
+        const usedMessageType: 'template' | 'text' =
+          templateName && /^[a-z0-9_]{2,128}$/.test(templateName) ? 'template' : 'text';
+        const previewText = (message || (templateName ? `[Template: ${templateName}]` : '')).slice(0, 220);
 
         if (!e164To || (!message && !templateName) || message.length > 2000) {
           return res.status(400).json({
@@ -257,32 +212,13 @@ export function registerMessagingRoutes(app: Express) {
         const phoneNumberId = rawMaster.phone_number_id;
         const apiVersion = /^v\d+\.\d+$/.test(rawMaster.api_version || '') ? rawMaster.api_version : 'v21.0';
 
-        // Sandbox mode validates toggles & positive balance WITHOUT deducting real paid credits
+        // Block dispatch when master WhatsApp Cloud API credentials are not configured
         if (!whatsappToken || !phoneNumberId) {
-          const check = await checkInstitutionMessagingQuotaOnly(tenantId, 'whatsapp', 1);
-          if (check.ok === false) {
-            return res.status(check.status).json({
-              success: false,
-              code: check.code,
-              error: check.error,
-              quota: check.quota,
-            });
-          }
-          await appendServerAuditLog(req, {
-            institution_id: tenantId,
-            action_type: 'CREATE',
-            module: 'WHATSAPP_NOTIFY',
-            target_id: e164To.slice(-6),
-            details: `হোয়াটসঅ্যাপ স্যান্ডবক্স বার্তা (${e164To}) — ক্রেডিট কাটা হয়নি, অবশিষ্ট কোটা: ${check.quota.whatsapp_remaining}`,
-          });
-          return res.status(200).json({
-            success: true,
-            mode: 'central_sandbox',
-            simulated: true,
+          return res.status(503).json({
+            success: false,
+            code: 'GATEWAY_NOT_CONFIGURED',
             configured: false,
-            units_used: 0,
-            quota: check.quota,
-            data: { status: 'queued_sandbox', to: e164To },
+            error: 'কেন্দ্রীয় WhatsApp Cloud API এখনো কনফিগার করা হয়নি। সুপার এডমিন প্যানেল থেকে Access Token ও Phone Number ID সেট করুন।',
           });
         }
 
@@ -309,18 +245,50 @@ export function registerMessagingRoutes(app: Express) {
           templateParams,
         });
 
+        const metaMsgId = String(live.data?.messages?.[0]?.id || '').trim() || undefined;
         if (!live.ok) {
           const refunded = await refundInstitutionMessagingQuotaAtomic(tenantId, 'whatsapp', 1);
           quotaConsumed = false;
+          const failLog = await recordWhatsAppDispatchLog({
+            institution_id: tenantId,
+            recipient_mobile: rawTo || e164To,
+            recipient_name: recipientName,
+            trigger_type: triggerType,
+            message_type: usedMessageType,
+            template_name: usedMessageType === 'template' ? templateName : undefined,
+            message_preview: previewText,
+            meta_message_id: metaMsgId,
+            status: 'failed',
+            error_message: live.error || 'Meta API Error',
+            mode: 'live_master_api',
+            units_used: 0,
+            refunded: true,
+            sent_at: formatSmsTimestamp(),
+          });
           return res.status(live.status === 504 ? 504 : 502).json({
             success: false,
             code: live.status === 504 ? 'PROVIDER_TIMEOUT' : 'PROVIDER_FAILED',
             error: `${live.error || 'হোয়াটসঅ্যাপ ক্লাউড API থেকে বার্তা পাঠানো যায়নি।'} (আপনার ক্রেডিট ফেরত দেওয়া হয়েছে)`,
             quota: refunded,
+            log: failLog,
           });
         }
 
         quotaConsumed = false;
+        const okLog = await recordWhatsAppDispatchLog({
+          institution_id: tenantId,
+          recipient_mobile: rawTo || e164To,
+          recipient_name: recipientName,
+          trigger_type: triggerType,
+          message_type: usedMessageType,
+          template_name: usedMessageType === 'template' ? templateName : undefined,
+          message_preview: previewText,
+          meta_message_id: metaMsgId,
+          status: 'sent',
+          mode: 'live_master_api',
+          units_used: 1,
+          sent_at: formatSmsTimestamp(),
+        });
         await appendServerAuditLog(req, {
           institution_id: tenantId,
           action_type: 'CREATE',
@@ -335,6 +303,7 @@ export function registerMessagingRoutes(app: Express) {
           configured: true,
           units_used: 1,
           quota: consumption.quota,
+          log: okLog,
           data: live.data,
         });
       } catch (error: any) {
@@ -389,7 +358,10 @@ export function registerMessagingRoutes(app: Express) {
 
         const sanitized = rawItems
           .map((item: any) => ({
+            rawTo: String(item?.to || '').trim(),
             to: normalizeWhatsAppE164(item?.to),
+            recipientName: String(item?.recipient_name || 'অভিভাবক').trim().slice(0, 120),
+            triggerType: String(item?.trigger_type || 'Broadcast').trim().slice(0, 60),
             message: String(item?.message || '').trim(),
             templateName: item?.template_name ? String(item.template_name).trim() : undefined,
             templateLang: item?.template_lang ? String(item.template_lang).trim() : undefined,
@@ -412,30 +384,11 @@ export function registerMessagingRoutes(app: Express) {
         const apiVersion = /^v\d+\.\d+$/.test(rawMaster.api_version || '') ? rawMaster.api_version : 'v21.0';
 
         if (!whatsappToken || !phoneNumberId) {
-          const check = await checkInstitutionMessagingQuotaOnly(tenantId, 'whatsapp', sanitized.length);
-          if (check.ok === false) {
-            return res.status(check.status).json({
-              success: false,
-              code: check.code,
-              error: check.error,
-              quota: check.quota,
-            });
-          }
-          await appendServerAuditLog(req, {
-            institution_id: tenantId,
-            action_type: 'CREATE',
-            module: 'WHATSAPP_BATCH_NOTIFY',
-            target_id: `wa_batch_${sanitized.length}`,
-            details: `বাল্ক WhatsApp স্যান্ডবক্স ব্রডকাস্ট: ${sanitized.length} জন (ক্রেডিট কাটা হয়নি)`,
-          });
-          return res.status(200).json({
-            success: true,
-            mode: 'central_sandbox',
-            simulated: true,
-            sent_count: sanitized.length,
-            failed_count: 0,
-            units_used: 0,
-            quota: check.quota,
+          return res.status(503).json({
+            success: false,
+            code: 'GATEWAY_NOT_CONFIGURED',
+            configured: false,
+            error: 'কেন্দ্রীয় WhatsApp Cloud API এখনো কনফিগার করা হয়নি। সুপার এডমিন প্যানেল থেকে Access Token ও Phone Number ID সেট করুন।',
           });
         }
 
@@ -454,12 +407,13 @@ export function registerMessagingRoutes(app: Express) {
         let sentCount = 0;
         let failedCount = 0;
         let firstError = '';
+        const pendingWaLogs: Array<Parameters<typeof recordWhatsAppDispatchLog>[0]> = [];
         const CONCURRENCY = 5;
         for (let i = 0; i < sanitized.length; i += CONCURRENCY) {
           const chunk = sanitized.slice(i, i + CONCURRENCY);
-          const results = await Promise.all(
-            chunk.map((it: any) =>
-              dispatchLiveWhatsAppCloud({
+          const outcomes = await Promise.all(
+            chunk.map(async (it: any) => {
+              const live = await dispatchLiveWhatsAppCloud({
                 apiVersion,
                 phoneNumberId,
                 accessToken: whatsappToken,
@@ -468,22 +422,63 @@ export function registerMessagingRoutes(app: Express) {
                 templateName: it.templateName,
                 templateLang: it.templateLang,
                 templateParams: it.templateParams,
-              })
-            )
+              });
+              return { it, live };
+            })
           );
-          for (const r of results) {
-            if (r.ok) sentCount++;
-            else {
+          const ts = formatSmsTimestamp();
+          for (const { it, live } of outcomes) {
+            const msgType: 'template' | 'text' =
+              it.templateName && /^[a-z0-9_]{2,128}$/.test(it.templateName) ? 'template' : 'text';
+            const metaMsgId = String(live.data?.messages?.[0]?.id || '').trim() || undefined;
+            if (live.ok) {
+              sentCount++;
+              pendingWaLogs.push({
+                institution_id: tenantId,
+                recipient_mobile: it.rawTo || it.to,
+                recipient_name: it.recipientName,
+                trigger_type: it.triggerType,
+                message_type: msgType,
+                template_name: msgType === 'template' ? it.templateName : undefined,
+                message_preview: (it.message || `[Template: ${it.templateName}]`).slice(0, 220),
+                meta_message_id: metaMsgId,
+                status: 'sent',
+                mode: 'live_master_api',
+                units_used: 1,
+                sent_at: ts,
+              });
+            } else {
               failedCount++;
-              if (!firstError && r.error) firstError = r.error;
+              if (!firstError && live.error) firstError = live.error;
+              pendingWaLogs.push({
+                institution_id: tenantId,
+                recipient_mobile: it.rawTo || it.to,
+                recipient_name: it.recipientName,
+                trigger_type: it.triggerType,
+                message_type: msgType,
+                template_name: msgType === 'template' ? it.templateName : undefined,
+                message_preview: (it.message || `[Template: ${it.templateName}]`).slice(0, 220),
+                meta_message_id: metaMsgId,
+                status: 'failed',
+                error_message: live.error || 'Meta API Error',
+                mode: 'live_master_api',
+                units_used: 0,
+                refunded: true,
+                sent_at: ts,
+              });
             }
           }
         }
 
+        reservedUnits = failedCount;
         if (failedCount > 0) {
           finalQuota = await refundInstitutionMessagingQuotaAtomic(tenantId, 'whatsapp', failedCount);
+          reservedUnits = 0;
         }
-        reservedUnits = 0;
+
+        await recordWhatsAppDispatchLogsBatch(pendingWaLogs).catch((logErr) => {
+          console.error('[WhatsApp Batch] Log persistence warning (messages already dispatched):', logErr);
+        });
 
         await appendServerAuditLog(req, {
           institution_id: tenantId,
@@ -491,7 +486,7 @@ export function registerMessagingRoutes(app: Express) {
           module: 'WHATSAPP_BATCH_NOTIFY',
           target_id: `wa_batch_${sentCount}`,
           details: `বাল্ক WhatsApp প্রেরণ: সফল ${sentCount}, ব্যর্থ ${failedCount}, অবশিষ্ট ${finalQuota.whatsapp_remaining}`,
-        });
+        }).catch(() => {});
 
         res.status(200).json({
           success: sentCount > 0,

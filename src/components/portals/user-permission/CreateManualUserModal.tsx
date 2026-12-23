@@ -4,6 +4,13 @@ import { UserRole } from '../../../types';
 import { ROLE_METAS, generateRandom6DigitPin } from './rbacMetadata';
 import { getLocalIsoDate, TOP_ADMIN_ROLES } from '../../../utils/deletePermissions';
 import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
+import {
+  formatDynamicInstitutionCode3,
+  generateDynamicStudentId,
+  generateDynamicTeacherId,
+  generateDynamicStaffId,
+  normalizeStudentIdYear,
+} from '../../../utils/studentIdGenerator';
 
 interface CreateManualUserModalProps {
   isOpen: boolean;
@@ -28,7 +35,13 @@ interface CreateManualUserModalProps {
     pass: string,
     opts?: { silent?: boolean; institutionId?: string; displayId?: string; email?: string }
   ) => Promise<boolean> | void;
-  sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
+  sendSMSNotification: (
+    mobile: string,
+    name: string,
+    category: any,
+    msg: string,
+    options?: { institution_id?: string; silent?: boolean }
+  ) => Promise<any> | void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
@@ -71,13 +84,43 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
   const [sendSMSOnCreate, setSendSMSOnCreate] = useState<boolean>(true);
   const { isSubmitting, runWithLock } = useSubmitLock();
 
+  const [suggestedUsername, setSuggestedUsername] = useState<string>('');
+  const targetInstId = isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id || 'inst-001';
+  const sessionYear = normalizeStudentIdYear(institution?.current_session);
+
+  const computeSuggestedUsername = (type: 'teacher' | 'staff' | 'student' | 'system') => {
+    if (type === 'teacher') {
+      return generateDynamicTeacherId({
+        existingTeachers: teachers.filter((t) => (t.institution_id || 'inst-001') === targetInstId),
+        tenantId: targetInstId,
+        sessionOrYear: sessionYear,
+      });
+    }
+    if (type === 'staff') {
+      return generateDynamicStaffId({
+        existingStaff: staffList.filter((s) => (s.institution_id || 'inst-001') === targetInstId),
+        tenantId: targetInstId,
+        sessionOrYear: sessionYear,
+      });
+    }
+    if (type === 'student') {
+      return generateDynamicStudentId({
+        existingStudents: students.filter((st) => (st.institution_id || 'inst-001') === targetInstId),
+        tenantId: targetInstId,
+        sessionOrYear: sessionYear,
+      });
+    }
+    return `USR-${sessionYear}-${String((customUsers?.length || 0) + 1).padStart(3, '0')}`;
+  };
+
   useEffect(() => {
     if (isOpen) {
-      const instPrefix = (institution.code || 'INST').toUpperCase();
+      const nextSuggested = computeSuggestedUsername('teacher');
       setCreateType('teacher');
       setCreateNameBn('');
       setCreateNameEn('');
-      setCreateUsername(`${instPrefix}-TCH-${String(teachers.length + 1).padStart(3, '0')}`);
+      setCreateUsername(nextSuggested);
+      setSuggestedUsername(nextSuggested);
       setCreateMobile('017');
       setCreateEmail('');
       setCreateDesignation('সহকারী শিক্ষক');
@@ -89,35 +132,31 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
       setCreatePermissions(ROLE_METAS.teacher.defaultPermissions);
       setSendSMSOnCreate(true);
     }
-  }, [isOpen]);
+  }, [isOpen, targetInstId]);
 
   if (!isOpen) return null;
 
   const handleTypeChange = (type: 'teacher' | 'staff' | 'student' | 'system') => {
     setCreateType(type);
-    const instPrefix = (institution.code || 'INST').toUpperCase();
+    const nextSuggested = computeSuggestedUsername(type);
+    setCreateUsername(nextSuggested);
+    setSuggestedUsername(nextSuggested);
     if (type === 'teacher') {
-      setCreateUsername(`${instPrefix}-TCH-${String(teachers.length + 1).padStart(3, '0')}`);
       setCreateDesignation('সহকারী শিক্ষক');
       setCreatePrimaryRole('teacher');
       setCreateRoles(['teacher']);
       setCreatePermissions(ROLE_METAS.teacher.defaultPermissions);
     } else if (type === 'staff') {
-      setCreateUsername(`${instPrefix}-EMP-${String(staffList.length + 1).padStart(3, '0')}`);
       setCreateDesignation('অফিস সহকারী');
       setCreatePrimaryRole('office_staff');
       setCreateRoles(['office_staff']);
       setCreatePermissions(ROLE_METAS.office_staff.defaultPermissions);
     } else if (type === 'student') {
-      setCreateUsername(
-        `${instPrefix}-STD-${institution.current_session || new Date().getFullYear()}-${String(students.length + 1).padStart(3, '0')}`
-      );
       setCreateDesignation(classes[0]?.name_bn ? `${classes[0].name_bn} শিক্ষার্থী` : 'নিয়মিত শিক্ষার্থী');
       setCreatePrimaryRole('student');
       setCreateRoles(['student']);
       setCreatePermissions(ROLE_METAS.student.defaultPermissions);
     } else {
-      setCreateUsername(`USR-${new Date().getFullYear()}-${String((customUsers?.length || 0) + 1).padStart(3, '0')}`);
       const defaultSysRole: UserRole = isSuperAdmin
         ? 'super_admin'
         : canAssignTopAdmin
@@ -143,12 +182,25 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
       return;
     }
 
-    const username = createUsername.trim() || `USR-${Date.now().toString().slice(-4)}`;
+    const username = createUsername.trim() || computeSuggestedUsername(createType);
+    const isAutoSuggestedId = username === suggestedUsername;
     const normalizedUsername = username.toLowerCase();
     const isDuplicateUser =
-      teachers.some((t) => (t.teacher_id || '').toLowerCase() === normalizedUsername) ||
-      staffList.some((s) => (s.employee_id || s.id || '').toLowerCase() === normalizedUsername) ||
-      students.some((st) => (st.student_id || '').toLowerCase() === normalizedUsername) ||
+      teachers.some(
+        (t) =>
+          (t.teacher_id || '').toLowerCase() === normalizedUsername ||
+          (t.legacy_teacher_id || '').toLowerCase() === normalizedUsername
+      ) ||
+      staffList.some(
+        (s) =>
+          (s.employee_id || s.id || '').toLowerCase() === normalizedUsername ||
+          (s.legacy_employee_id || '').toLowerCase() === normalizedUsername
+      ) ||
+      students.some(
+        (st) =>
+          (st.student_id || '').toLowerCase() === normalizedUsername ||
+          (st.legacy_student_id || '').toLowerCase() === normalizedUsername
+      ) ||
       (customUsers || []).some((cu) => (cu.username || '').toLowerCase() === normalizedUsername);
 
     if (isDuplicateUser) {
@@ -160,17 +212,18 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
     const localToday = getLocalIsoDate();
     const resolvedRoles = createRoles.length > 0 ? createRoles : [createPrimaryRole];
     const resolvedPrimaryRole = resolvedRoles.includes(createPrimaryRole) ? createPrimaryRole : resolvedRoles[0];
-    const targetInstId = isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id;
+    const trimmedEmail = createEmail.trim();
 
     await runWithLock(async () => {
       let created: any = true;
       if (createType === 'teacher') {
         created = await addTeacher({
-          teacher_id: username,
-          name_bn: createNameBn,
-          name_en: createNameEn || createNameBn,
-          mobile: createMobile,
-          email: createEmail,
+          institution_id: targetInstId,
+          ...(isAutoSuggestedId ? {} : { teacher_id: username }),
+          name_bn: createNameBn.trim(),
+          name_en: (createNameEn || createNameBn).trim(),
+          mobile: createMobile.trim(),
+          email: trimmedEmail,
           designation: createDesignation || 'শিক্ষক',
           role: resolvedPrimaryRole,
           roles: resolvedRoles,
@@ -179,16 +232,19 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           password: pass,
           qualification: isMadrasa ? 'দাওরায়ে হাদিস / স্নাতক' : 'স্নাতক / স্নাতকোত্তর',
           joining_date: localToday,
+          session_id: sessionYear,
           assigned_classes: [classes[0]?.id || 'cls-01'],
           assigned_subjects: [subjects?.[0]?.name_bn || (isMadrasa ? 'সহীহ কুরআন ও তাজবীদ' : 'বাংলা ও ইংরেজি')],
+          _skip_sms: !sendSMSOnCreate,
         });
       } else if (createType === 'staff') {
         created = await addStaff({
-          employee_id: username,
-          name_bn: createNameBn,
-          name_en: createNameEn || createNameBn,
-          mobile: createMobile,
-          email: createEmail,
+          institution_id: targetInstId,
+          ...(isAutoSuggestedId ? {} : { employee_id: username }),
+          name_bn: createNameBn.trim(),
+          name_en: (createNameEn || createNameBn).trim(),
+          mobile: createMobile.trim(),
+          email: trimmedEmail,
           designation: createDesignation || 'অফিস সহকারী',
           role: resolvedPrimaryRole,
           roles: resolvedRoles,
@@ -198,14 +254,17 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           department: 'সাধারণ প্রশাসন',
           salary_amount: 15000,
           joining_date: localToday,
+          session_id: sessionYear,
+          _skip_sms: !sendSMSOnCreate,
         });
       } else if (createType === 'student') {
         created = await addStudent({
-          student_id: username,
-          name_bn: createNameBn,
-          name_en: createNameEn || createNameBn,
-          mobile: createMobile,
-          email: createEmail,
+          institution_id: targetInstId,
+          ...(isAutoSuggestedId ? {} : { student_id: username }),
+          name_bn: createNameBn.trim(),
+          name_en: (createNameEn || createNameBn).trim(),
+          mobile: createMobile.trim(),
+          email: trimmedEmail,
           role: resolvedPrimaryRole,
           roles: resolvedRoles,
           permissions: createPermissions,
@@ -214,14 +273,15 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           admission_no: `ADM-${Date.now().toString().slice(-4)}`,
           roll_no: String(students.length + 1).padStart(2, '0'),
           class_id: classes[0]?.id || 'cls-01',
-          session_id: institution.current_session || String(new Date().getFullYear()),
+          session_id: sessionYear,
+          _skip_sms: !sendSMSOnCreate,
         });
       } else {
         created = addCustomUser({
           username,
-          name: createNameBn,
-          email: createEmail,
-          mobile: createMobile,
+          name: createNameBn.trim(),
+          email: trimmedEmail,
+          mobile: createMobile.trim(),
           role: resolvedPrimaryRole,
           roles: resolvedRoles,
           permissions: createPermissions,
@@ -233,25 +293,19 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
 
       if (created === null || created === false) return;
 
-      if (createType !== 'system') {
-        await resetUserPassword(created?.id || username, pass, {
-          silent: true,
-          institutionId: targetInstId,
-          displayId: username,
-          email: createEmail,
-        });
+      // Non-system entities already persist PIN, send tenant-scoped SMS, and show toast inside addTeacher/addStaff/addStudent
+      if (createType === 'system') {
+        if (sendSMSOnCreate && createMobile.trim()) {
+          void sendSMSNotification(
+            createMobile.trim(),
+            createNameBn.trim(),
+            'Credentials',
+            `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn.trim()}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। লগইন আইডি: ${username} অথবা মোবাইল নম্বর। অফিস থেকে প্রদত্ত ৬-অঙ্কের পিন দিয়ে লগইন করুন।`,
+            { institution_id: targetInstId }
+          );
+        }
+        showToast(`নতুন ব্যবহারকারী '${createNameBn.trim()}' (আইডি: ${username} • পিন: ${pass}) সফলভাবে তৈরি হয়েছে।`, 'success');
       }
-
-      if (sendSMSOnCreate && createMobile) {
-        sendSMSNotification(
-          createMobile,
-          createNameBn,
-          'Credentials',
-          `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। লগইন আইডি: ${username} অথবা মোবাইল নম্বর। অফিস থেকে প্রদত্ত ৬-অঙ্কের পিন দিয়ে লগইন করুন।`
-        );
-      }
-
-      showToast(`নতুন ব্যবহারকারী '${createNameBn}' (আইডি: ${username} • পিন: ${pass}) সফলভাবে তৈরি হয়েছে।`, 'success');
       onClose();
     });
   };
@@ -343,7 +397,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
                 type="text"
                 value={createUsername}
                 onChange={(e) => setCreateUsername(e.target.value)}
-                placeholder="e.g. CDH-TCH-005"
+                placeholder={`e.g. TCH-${formatDynamicInstitutionCode3(targetInstId)}-${sessionYear}-001`}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono font-bold text-indigo-700 dark:text-indigo-400 outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>

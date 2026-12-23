@@ -273,7 +273,7 @@ export const ensureServerSessionToken = async (
         safeStorage.getItem('cdhnms_active_institution_id') ||
         'inst-001';
       const currentRole = safeStorage.getItem('cdhnms_current_role');
-      const primaryRole = userDetails.role || currentRole || 'institution_admin';
+      const primaryRole = userDetails.role || currentRole || 'guest';
       const rolesList =
         Array.isArray(userDetails.roles) && userDetails.roles.length > 0
           ? userDetails.roles

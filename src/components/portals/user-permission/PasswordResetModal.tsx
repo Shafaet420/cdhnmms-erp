@@ -15,7 +15,13 @@ interface PasswordResetModalProps {
   ) => Promise<boolean> | void;
   onRevealCurrentPin?: (user: any) => Promise<string | null>;
   onPasswordUpdated?: (user: any, newPin: string) => void;
-  sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
+  sendSMSNotification: (
+    mobile: string,
+    name: string,
+    category: any,
+    msg: string,
+    options?: { institution_id?: string; silent?: boolean }
+  ) => Promise<any> | void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
@@ -109,11 +115,12 @@ export const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
       }
 
       if (sendSMSOnReset && resetTargetUser.mobile) {
-        sendSMSNotification(
+        void sendSMSNotification(
           resetTargetUser.mobile,
           resetTargetUser.name,
           'Credentials',
-          `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${resetTargetUser.name}, আপনার ${institution.name_bn} একাউন্টের (আইডি: ${uid}) পাসওয়ার্ড/পিন পরিবর্তন করা হয়েছে। লগইন আইডি বা মোবাইল নম্বর এবং অফিস থেকে প্রাপ্ত নতুন পিন দিয়ে লগইন করুন।`
+          `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${resetTargetUser.name}, আপনার ${institution.name_bn} একাউন্টের (আইডি: ${uid}) পাসওয়ার্ড/পিন পরিবর্তন করা হয়েছে। লগইন আইডি বা মোবাইল নম্বর এবং অফিস থেকে প্রাপ্ত নতুন পিন দিয়ে লগইন করুন।`,
+          { institution_id: targetInst }
         );
       }
 

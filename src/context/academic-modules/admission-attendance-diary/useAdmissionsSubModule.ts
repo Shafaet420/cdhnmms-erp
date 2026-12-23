@@ -56,7 +56,7 @@ export function useAdmissionsSubModule({
   checkTenantAccess,
   showToast,
   addAuditLog,
-  sendSMSNotification,
+  sendSMSNotification: _sendSMSNotification,
   addPortalNotification,
   resetUserPassword,
   issueDocument,
@@ -263,6 +263,7 @@ export function useAdmissionsSubModule({
       let atomicApprovedOnServer = false;
       let serverApprovedInvoice: any = null;
       let serverApprovedAdmission: any = null;
+      let serverSmsNotification: { sent?: boolean; mode?: string; code?: string; quota?: any; error?: string } | null = null;
 
       if (online) {
         try {
@@ -290,6 +291,14 @@ export function useAdmissionsSubModule({
             const srvInv = approveJson?.data?.invoice;
             serverApprovedInvoice = srvInv || null;
             serverApprovedAdmission = srvAdm || null;
+            serverSmsNotification = approveJson?.data?.sms_notification || null;
+            if (serverSmsNotification?.quota && typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('cdhnms_messaging_quota_updated', {
+                  detail: { institution_id: resolvedAppInst, quota: serverSmsNotification.quota },
+                })
+              );
+            }
             if (srvStd) {
               finalStd = {
                 ...finalStd,
@@ -429,7 +438,7 @@ export function useAdmissionsSubModule({
         'CREATE',
         'USER_MANAGEMENT',
         finalStd.id,
-        `স্বয়ংক্রিয় শিক্ষার্থী পোর্টাল একাউন্ট সক্রিয়: ${finalStd.student_id} (ডিফল্ট পাসওয়ার্ড নিরাপদভাবে হ্যাশকৃত ও গোপন)`
+        `স্বয়ংক্রিয় শিক্ষার্থী পোর্টাল একাউন্ট সক্রিয়: ${finalStd.student_id} (৬-অঙ্কের গোপন পিন নিরাপদভাবে হ্যাশকৃত ও সংরক্ষিত)`
       );
 
       const newIdCard = buildAdmissionIdCard({
@@ -460,17 +469,18 @@ export function useAdmissionsSubModule({
         }
       }
 
-      sendSMSNotification(
-        app.guardian_mobile,
-        app.applicant_name_bn,
-        'Admission',
-        `মুবারকবাদ! ${app.applicant_name_bn}-এর ভর্তি নিশ্চিত হয়েছে। লগইন ইউজার আইডি: ${finalStd.student_id} অথবা নিবন্ধিত মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন। ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}।`
-      );
+      const smsStatusNote = !atomicApprovedOnServer
+        ? 'অফলাইন সিঙ্ক সম্পন্ন হলে সার্ভার থেকে কনফার্মেশন SMS পাঠানো হবে।'
+        : serverSmsNotification?.sent
+        ? serverSmsNotification.mode === 'central_sandbox'
+          ? 'অভিভাবকের মোবাইলে কনফার্মেশন SMS প্রেরিত (স্যান্ডবক্স মোড)।'
+          : 'অভিভাবকের নিবন্ধিত মোবাইলে কনফার্মেশন SMS সফলভাবে পাঠানো হয়েছে।'
+        : 'SMS সার্ভিস বন্ধ বা ব্যালেন্স শূন্য থাকায় কনফার্মেশন SMS পাঠানো যায়নি।';
 
       addPortalNotification({
         target_portal: 'admin',
         title: 'ভর্তি নিশ্চিতকরণ ও নিরাপদ অ্যাকাউন্ট সক্রিয়',
-        message: `শিক্ষার্থী ${app.applicant_name_bn} (আইডি: ${finalStd.student_id}, রোল: ${finalStd.roll_no})-এর ভর্তি অ্যাটমিকভাবে নিশ্চিত হয়েছে। অভিভাবকের নিবন্ধিত মোবাইলে কনফার্মেশন পাঠানো হয়েছে।`,
+        message: `শিক্ষার্থী ${app.applicant_name_bn} (আইডি: ${finalStd.student_id}, রোল: ${finalStd.roll_no})-এর ভর্তি অ্যাটমিকভাবে নিশ্চিত হয়েছে। ${smsStatusNote}`,
         type: 'system',
       });
 
@@ -531,6 +541,8 @@ export function useAdmissionsSubModule({
     };
 
     let admSynced = false;
+    let statusSmsSent = false;
+    let statusSmsMode: string | undefined;
     if (online) {
       try {
         const res = await fetchWithAuthRetry(
@@ -543,6 +555,16 @@ export function useAdmissionsSubModule({
           resolvedAppInst
         );
         if (res.ok) {
+          const putJson = await res.json().catch(() => null);
+          statusSmsSent = Boolean(putJson?.sms_notification?.sent);
+          statusSmsMode = putJson?.sms_notification?.mode;
+          if (putJson?.sms_notification?.quota && typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('cdhnms_messaging_quota_updated', {
+                detail: { institution_id: resolvedAppInst, quota: putJson.sms_notification.quota },
+              })
+            );
+          }
           admSynced = true;
         } else if (res.status >= 400 && res.status < 500) {
           const errJson = await res.json().catch(() => null);
@@ -592,7 +614,12 @@ export function useAdmissionsSubModule({
       `ভর্তি আবেদনের অবস্থা পরিবর্তন: ${target.workflow_status} → ${status}`
     );
 
-    showToast(`আবেদনের স্ট্যাটাস পরিবর্তিত হয়েছে: ${status}`, 'info');
+    showToast(
+      statusSmsSent
+        ? `আবেদনের স্ট্যাটাস পরিবর্তিত হয়েছে: ${status} (অভিভাবককে SMS ${statusSmsMode === 'central_sandbox' ? 'স্যান্ডবক্সে' : 'সফলভাবে'} পাঠানো হয়েছে)`
+        : `আবেদনের স্ট্যাটাস পরিবর্তিত হয়েছে: ${status}`,
+      statusSmsSent ? 'success' : 'info'
+    );
     return updatedApp;
   };
 

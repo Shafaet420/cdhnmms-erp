@@ -159,10 +159,10 @@ export const NoticeFeedList: React.FC<NoticeFeedListProps> = ({
                       </span>
                     ) : null}
 
-                    {notice.send_sms_alert ? (
+                    {notice.send_sms_alert && Number(notice.sms_sent_count || 0) > 0 ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60">
                         <Smartphone size={12} className="text-rose-600" />
-                        এসএমএস ব্রডকাস্ট ({notice.sms_sent_count || studentsCount || 50} টি)
+                        এসএমএস ব্রডকাস্ট ({Number(notice.sms_sent_count)} টি)
                       </span>
                     ) : null}
 

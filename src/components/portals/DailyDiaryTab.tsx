@@ -33,7 +33,7 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
   mode,
   teacher,
 }) => {
-  const { institution, showToast, currentUserDetails, currentUserRole, currentUserRoles = [] } = useERP();
+  const { institution, showToast, currentUserDetails, currentUserRole } = useERP();
   const {
     dailyDiaries,
     toggleDiaryHomeworkStatus,
@@ -45,13 +45,7 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
     students = [],
   } = useAcademic();
 
-  const effectiveDiaryRoles = [
-    currentUserRole,
-    ...(Array.isArray(currentUserRoles) ? currentUserRoles : []),
-    ...(Array.isArray(currentUserDetails?.roles) ? currentUserDetails.roles : []),
-  ]
-    .filter(Boolean)
-    .map((r) => String(r));
+  const activeRole = String(currentUserRole || 'guest');
   const DIARY_WRITE_ROLES = [
     'super_admin',
     'institution_admin',
@@ -67,16 +61,14 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
     'academic_incharge',
     'teacher',
   ];
-  const hasDiaryWriteRole = effectiveDiaryRoles.some((r) => DIARY_WRITE_ROLES.includes(r));
+  const hasDiaryWriteRole = DIARY_WRITE_ROLES.includes(activeRole);
   const isStudentMode =
     mode === 'student' ||
-    (!mode &&
-      !hasDiaryWriteRole &&
-      (effectiveDiaryRoles.includes('student') || effectiveDiaryRoles.includes('guardian')));
+    (!mode && !hasDiaryWriteRole && (activeRole === 'student' || activeRole === 'guardian'));
   const canAddOrEditDiary =
-    mode === 'teacher' ||
-    mode === 'admin' ||
-    (!isStudentMode && hasDiaryWriteRole);
+    mode === 'teacher' || mode === 'admin'
+      ? hasDiaryWriteRole
+      : !isStudentMode && hasDiaryWriteRole;
 
   const isMadrasa = isMadrasaCategory(institution?.category);
 
@@ -208,7 +200,7 @@ export const DailyDiaryTab: React.FC<DailyDiaryTabProps> = ({
     classes[0];
   const isStudentEnrolledClass = student ? selectedClassId === student.class_id : false;
   const canStudentOrGuardianInteract = !student || isStudentEnrolledClass;
-  const isGuardianActor = effectiveDiaryRoles.includes('guardian');
+  const isGuardianActor = activeRole === 'guardian';
   const canSignAsGuardian = canStudentOrGuardianInteract && (isGuardianActor || hasDiaryWriteRole);
 
   const dateDiaries = useMemo(() => {

@@ -24,8 +24,7 @@ export const OfficeStaffDashboardView: React.FC = () => {
     showToast,
     institution,
     smsQueue = [],
-    smsGateways = [],
-    getInstitutionSmsGateways,
+    tenantMessagingSummary,
   } = useERP();
   const { students = [], teachers = [], classes = [], attendanceRecords = [] } = useAcademic();
 
@@ -37,11 +36,8 @@ export const OfficeStaffDashboardView: React.FC = () => {
   const validDocs = issuedDocuments.filter((d) => d.status === 'Valid').length;
   const todayStr = new Date().toISOString().split('T')[0];
   const todayPunchCount = attendanceRecords.filter((r) => r.date === todayStr).length;
-  const instSmsGateways = getInstitutionSmsGateways ? getInstitutionSmsGateways(institution?.id) : smsGateways;
-  const smsBalanceCount =
-    instSmsGateways.length > 0
-      ? instSmsGateways.reduce((sum: number, g: any) => sum + Number(g.balance_credits ?? g.balance ?? 0), 0)
-      : 0;
+  const smsConfigured = Boolean(tenantMessagingSummary?.sms_configured);
+  const smsBalanceCount = Number(tenantMessagingSummary?.quota?.sms_remaining ?? 0);
 
   const handlePrintDoc = (doc: any) => {
     if (doc.status !== 'Valid') {
@@ -118,9 +114,11 @@ export const OfficeStaffDashboardView: React.FC = () => {
           <div className="mt-4">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">এসএমএস ব্রডকাস্ট হাব</p>
             <p className="text-2xl font-black text-purple-600 dark:text-purple-400 tabular-nums mt-0.5">
-              {smsBalanceCount} ক্রেডিট
+              {smsBalanceCount.toLocaleString('en-US')} ক্রেডিট
             </p>
-            <p className="text-[11px] text-slate-500 mt-1">প্রেরিত বার্তা: {smsQueue.length} টি</p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {!smsConfigured ? 'গেটওয়ে সেট করা হয়নি · ' : ''}প্রেরিত বার্তা: {smsQueue.length} টি
+            </p>
           </div>
         </div>
 

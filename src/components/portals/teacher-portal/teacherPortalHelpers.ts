@@ -14,7 +14,6 @@ export const TEACHER_PORTAL_ADMIN_ROLES = new Set([
   'cadet_admin',
   'coaching_admin',
   'branch_admin',
-  'office_staff',
 ]);
 
 export const MADRASA_INSTITUTION_CATEGORIES = MADRASA_CATEGORY_SET;
@@ -54,23 +53,19 @@ export function isTeacherPortalAdminViewer(
     return false;
   }
   if (currentUserDetails?.is_super_admin) return true;
-  if (currentUserRole && TEACHER_PORTAL_ADMIN_ROLES.has(String(currentUserRole))) {
-    return true;
+  const activeRole = String(currentUserRole || '').trim();
+  if (activeRole) {
+    return TEACHER_PORTAL_ADMIN_ROLES.has(activeRole);
+  }
+  const detailRole = String(currentUserDetails?.role || '').trim();
+  if (detailRole) {
+    return TEACHER_PORTAL_ADMIN_ROLES.has(detailRole);
   }
   if (
     Array.isArray(currentUserRoles) &&
     currentUserRoles.some((r) => TEACHER_PORTAL_ADMIN_ROLES.has(String(r)))
   ) {
     return true;
-  }
-  const detailRole = String(currentUserDetails?.role || '');
-  if (detailRole && TEACHER_PORTAL_ADMIN_ROLES.has(detailRole)) {
-    return true;
-  }
-  if (Array.isArray(currentUserDetails?.roles)) {
-    return currentUserDetails.roles.some((r: any) =>
-      TEACHER_PORTAL_ADMIN_ROLES.has(String(r))
-    );
   }
   return false;
 }

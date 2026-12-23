@@ -22,6 +22,7 @@ import type {
 } from '../../../types';
 import { fetchWithAuthRetry, getApiHeaders } from '../../../utils/safeStorage';
 import { SuperAdminQuotaModal } from './SuperAdminQuotaModal';
+import { SuperAdminLiveTestConsole } from './SuperAdminLiveTestConsole';
 
 interface OverviewInstitution {
   id: string;
@@ -65,7 +66,8 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
     api_endpoint: '',
     api_key: '',
     clear_api_key: false,
-    master_enabled: true,
+    master_enabled: false,
+    batch_mode: 'auto' as 'auto' | 'one_to_one',
     default_rate_bdt: '0.35',
   });
   const [waForm, setWaForm] = useState({
@@ -75,7 +77,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
     verified_sender_name: '',
     access_token: '',
     clear_access_token: false,
-    master_enabled: true,
+    master_enabled: false,
     default_rate_bdt: '0.65',
   });
   const [savingSms, setSavingSms] = useState(false);
@@ -97,6 +99,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
       api_key: '',
       clear_api_key: false,
       master_enabled: Boolean(cfg.sms.master_enabled),
+      batch_mode: cfg.sms.batch_mode === 'one_to_one' ? 'one_to_one' : 'auto',
       default_rate_bdt: String(cfg.sms.default_rate_bdt ?? 0.35),
     });
     setWaForm({
@@ -246,6 +249,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
         sender_id: smsForm.sender_id.trim(),
         api_endpoint: smsForm.api_endpoint.trim(),
         master_enabled: smsForm.master_enabled,
+        batch_mode: smsForm.batch_mode,
         default_rate_bdt: Number(smsForm.default_rate_bdt) || 0.35,
       };
       if (smsForm.clear_api_key) {
@@ -404,23 +408,47 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
             <span>মাস্টার SMS গেটওয়ে</span>
-            <Power className={`w-4 h-4 ${config?.sms.master_enabled ? 'text-emerald-600' : 'text-rose-500'}`} />
+            <Power
+              className={`w-4 h-4 ${
+                config?.sms.has_api_key && config?.sms.api_endpoint && config?.sms.master_enabled
+                  ? 'text-emerald-600'
+                  : 'text-slate-400'
+              }`}
+            />
           </div>
           <div className="mt-2 text-lg font-bold text-slate-900 dark:text-slate-100">
-            {config?.sms.master_enabled ? 'গ্লোবাল চালু' : 'গ্লোবাল বন্ধ'}
+            {!config?.sms.has_api_key || !config?.sms.api_endpoint
+              ? 'সেট করা হয়নি'
+              : config.sms.master_enabled
+              ? 'গ্লোবাল চালু'
+              : 'গ্লোবাল বন্ধ'}
           </div>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {config?.sms.provider || '—'} • {config?.sms.has_api_key ? `Key: ${config.sms.api_key_masked}` : 'API Key সেট নেই'}
+            {config?.sms.has_api_key
+              ? `${config.sms.provider || '—'} • Key: ${config.sms.api_key_masked}`
+              : 'API Key সেট নেই'}
           </p>
         </div>
 
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
             <span>মাস্টার WhatsApp Cloud</span>
-            <ShieldCheck className={`w-4 h-4 ${config?.whatsapp.master_enabled ? 'text-teal-600' : 'text-rose-500'}`} />
+            <ShieldCheck
+              className={`w-4 h-4 ${
+                config?.whatsapp.has_access_token &&
+                config?.whatsapp.phone_number_id &&
+                config?.whatsapp.master_enabled
+                  ? 'text-teal-600'
+                  : 'text-slate-400'
+              }`}
+            />
           </div>
           <div className="mt-2 text-lg font-bold text-slate-900 dark:text-slate-100">
-            {config?.whatsapp.master_enabled ? 'গ্লোবাল চালু' : 'গ্লোবাল বন্ধ'}
+            {!config?.whatsapp.has_access_token || !config?.whatsapp.phone_number_id
+              ? 'সেট করা হয়নি'
+              : config.whatsapp.master_enabled
+              ? 'গ্লোবাল চালু'
+              : 'গ্লোবাল বন্ধ'}
           </div>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
             {config?.whatsapp.has_access_token
@@ -716,18 +744,43 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                API Endpoint (HTTPS)
-              </label>
-              <input
-                type="url"
-                value={smsForm.api_endpoint}
-                onChange={(e) => setSmsForm((p) => ({ ...p, api_endpoint: e.target.value }))}
-                placeholder="https://api.greenweb.com.bd/api.php"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  API Endpoint (HTTPS)
+                </label>
+                <input
+                  type="url"
+                  value={smsForm.api_endpoint}
+                  onChange={(e) => setSmsForm((p) => ({ ...p, api_endpoint: e.target.value }))}
+                  placeholder="https://api.greenweb.com.bd/api.php"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  বাল্ক ডিসপ্যাচ মোড
+                </label>
+                <select
+                  value={smsForm.batch_mode}
+                  onChange={(e) =>
+                    setSmsForm((p) => ({
+                      ...p,
+                      batch_mode: e.target.value === 'one_to_one' ? 'one_to_one' : 'auto',
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="auto">Smart Auto (One-to-Many)</option>
+                  <option value="one_to_one">Safe One-to-One Only</option>
+                </select>
+              </div>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 -mt-1.5">
+              {smsForm.batch_mode === 'auto'
+                ? 'Smart Auto: একই বার্তা ৫০ জন করে ১ কলে (One-to-Many) এবং ব্যক্তিগত ভিন্ন বার্তা Safe One-to-One মোডে যাবে।'
+                : 'Safe One-to-One: সব বাল্ক SMS প্রতি নম্বরে আলাদা কলে যাবে (সর্বোচ্চ ৫০ জনের নিরাপদ চাঙ্ক)।'}
+            </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
@@ -989,6 +1042,11 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
             </div>
           </form>
           </div>
+          <SuperAdminLiveTestConsole
+            config={config}
+            onConfigUpdated={(cfg) => setConfig(cfg)}
+            showToast={showToast}
+          />
         </div>
       )}
 

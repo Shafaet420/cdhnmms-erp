@@ -138,8 +138,15 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
       return HEADER_ROLES;
     }
     const assigned: UserRole[] = Array.isArray(currentUserDetails.roles)
-      ? currentUserDetails.roles.filter((r: string) => r !== 'super_admin')
+      ? currentUserDetails.roles.filter(
+          (r: string): r is UserRole => r !== 'super_admin' && r !== 'student' && r !== 'guardian'
+        )
       : [];
+    const TOP_ADMIN_SWITCHERS: UserRole[] = ['institution_admin', 'principal', 'vice_principal'];
+    const isTopAdminSwitcher = assigned.some((r) => TOP_ADMIN_SWITCHERS.includes(r));
+    if (!isTopAdminSwitcher) {
+      return [];
+    }
     if (assigned.length > 1) {
       return HEADER_ROLES.filter((r) => assigned.includes(r.role));
     }

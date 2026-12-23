@@ -76,10 +76,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed: propCollapsed, setC
   const filteredGroups = useMemo(() => {
     const q = menuSearch.trim().toLowerCase();
 
+    const isActiveSuperAdmin = isSuper && currentUserRole === 'super_admin';
+
     return menuGroups
       .map((grp) => {
-        // Strict Multi-Tenant Security Isolation: Super Admin platform is 100% hidden for non-super users
-        if (grp.groupKey === 'super_admin' && !isSuper) {
+        // Strict Multi-Tenant Security Isolation: Super Admin platform is 100% hidden unless active super_admin
+        if (grp.groupKey === 'super_admin' && !isActiveSuperAdmin) {
           return null;
         }
 
@@ -90,26 +92,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed: propCollapsed, setC
           }
         }
 
-        // Role check on group level
+        // Role check strictly against active currentUserRole
         if (grp.roles && !grp.roles.includes('all')) {
           const hasGroupRole =
-            isSuper ||
-            grp.roles.includes(currentUserRole) ||
-            grp.roles.some((r) => (currentUserRoles as any[]).includes(r));
+            isActiveSuperAdmin ||
+            grp.roles.includes(currentUserRole);
           if (!hasGroupRole) return null;
         }
 
-        // Filter individual items
+        // Filter individual items strictly against active currentUserRole
         const allowedItems = grp.items.filter((item) => {
-          if (item.targetView === 'super_admin' && !isSuper) {
+          if (item.targetView === 'super_admin' && !isActiveSuperAdmin) {
             return false;
           }
 
           const hasItemRole =
             item.roles.includes('all') ||
-            isSuper ||
-            item.roles.includes(currentUserRole) ||
-            item.roles.some((r: any) => (currentUserRoles as any[]).includes(r));
+            isActiveSuperAdmin ||
+            item.roles.includes(currentUserRole);
 
           if (!hasItemRole) return false;
 
@@ -128,7 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed: propCollapsed, setC
         return { ...grp, items: allowedItems };
       })
       .filter((grp): grp is NonNullable<typeof grp> => grp !== null);
-  }, [menuGroups, currentUserRole, currentUserRoles, isSuper, isStudentOrGuardian, menuSearch]);
+  }, [menuGroups, currentUserRole, isSuper, isStudentOrGuardian, menuSearch]);
 
   const handleItemClick = (item: SidebarMenuItem) => {
     if (item.targetView === 'teacher_portal') {

@@ -116,6 +116,7 @@ export const TeacherManagement: React.FC = () => {
       (t.name_bn || '').toLowerCase().includes(normalizedQuery) ||
       (t.name_en || '').toLowerCase().includes(normalizedQuery) ||
       (t.teacher_id || '').toLowerCase().includes(normalizedQuery) ||
+      (t.legacy_teacher_id || '').toLowerCase().includes(normalizedQuery) ||
       (t.mobile || '').toLowerCase().includes(normalizedQuery) ||
       (t.designation || '').toLowerCase().includes(normalizedQuery) ||
       (t.qualification || '').toLowerCase().includes(normalizedQuery) ||
@@ -128,6 +129,7 @@ export const TeacherManagement: React.FC = () => {
       (s.name_bn || '').toLowerCase().includes(normalizedQuery) ||
       (s.name_en || '').toLowerCase().includes(normalizedQuery) ||
       (s.employee_id || '').toLowerCase().includes(normalizedQuery) ||
+      (s.legacy_employee_id || '').toLowerCase().includes(normalizedQuery) ||
       (s.mobile || '').toLowerCase().includes(normalizedQuery) ||
       (s.designation || '').toLowerCase().includes(normalizedQuery) ||
       (s.department || '').toLowerCase().includes(normalizedQuery)

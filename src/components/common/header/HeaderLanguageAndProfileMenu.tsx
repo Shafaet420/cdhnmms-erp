@@ -51,14 +51,14 @@ export const HeaderLanguageAndProfileMenu: React.FC<HeaderLanguageAndProfileMenu
 
   const resolvedProfileName =
     !isPlatformSuperAdminAccount &&
-    (currentUserRole === 'principal' ||
-      currentUserRole === 'institution_admin' ||
-      currentUserDetails?.role === 'principal' ||
-      (Array.isArray(currentUserDetails?.roles) && currentUserDetails.roles.includes('principal')) ||
-      String(currentUserDetails?.id || '').startsWith('usr-admin-')) &&
+    (currentUserRole === 'principal' || currentUserRole === 'institution_admin') &&
     institutionPrincipalName
       ? institutionPrincipalName
       : currentUserDetails?.name || t(currentUserRole as any);
+
+  const safeSwitchableRoles = switchableRoles.filter(
+    (item) => isPlatformSuperAdminAccount || (item.role !== 'super_admin' && item.role !== 'student' && item.role !== 'guardian')
+  );
 
   return (
     <>
@@ -159,14 +159,14 @@ export const HeaderLanguageAndProfileMenu: React.FC<HeaderLanguageAndProfileMenu
               </div>
 
               {/* Role Switcher (If multiple roles authorized) */}
-              {switchableRoles.length > 1 ? (
+              {safeSwitchableRoles.length > 1 ? (
                 <>
                   <div className="px-4 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    <span>{t('switchRole')} ({switchableRoles.length})</span>
+                    <span>{t('switchRole')} ({safeSwitchableRoles.length})</span>
                     <span className="font-mono text-emerald-600 dark:text-emerald-400">অনুমোদিত</span>
                   </div>
                   <div className="max-h-48 overflow-y-auto py-1">
-                    {switchableRoles.map((item) => (
+                    {safeSwitchableRoles.map((item) => (
                       <button
                         key={item.role}
                         onClick={() => onRoleSelect(item.role)}

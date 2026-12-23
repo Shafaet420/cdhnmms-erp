@@ -55,6 +55,7 @@ import {
   getRoleLabelBn,
   type ResolvedLoginCandidate,
 } from '../authAccountResolver.ts';
+import { ALLOWED_SYSTEM_ROLES } from '../studentAdmissionValidators.ts';
 
 function formatAuthUserPayload(candidate: ResolvedLoginCandidate, finalRole: string, finalRoles: string[]) {
   return {
@@ -649,7 +650,15 @@ export function registerAuthRoutes(app: Express) {
       // If an admin is registering or updating a custom user's role metadata, persist it in the server registry
       if (isAdminCaller && req.body?.role) {
         const requestedRole = String(req.body.role).trim();
-        const requestedRoles = Array.isArray(req.body.roles) ? req.body.roles.map((r: any) => String(r).trim()) : [requestedRole];
+        const requestedRoles: string[] = Array.isArray(req.body.roles)
+          ? Array.from(new Set<string>(req.body.roles.map((r: unknown) => String(r || '').trim()).filter(Boolean)))
+          : [requestedRole];
+        if (!ALLOWED_SYSTEM_ROLES.has(requestedRole) || requestedRoles.length === 0 || requestedRoles.some((r) => !ALLOWED_SYSTEM_ROLES.has(r))) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ সিস্টেম রোল প্রদান করা হয়েছে।',
+          });
+        }
         if (!isSuperCaller && (requestedRole === 'super_admin' || requestedRoles.includes('super_admin'))) {
           return res.status(403).json({
             success: false,

@@ -9,6 +9,7 @@ import {
 } from '../../../utils/numberValidation';
 import { ProfilePhotoUploader } from '../../common/ProfilePhotoUploader';
 import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
+import { formatDynamicInstitutionCode3, normalizeStudentIdYear } from '../../../utils/studentIdGenerator';
 
 interface AddTeacherStaffModalProps {
   modalType: 'teacher' | 'staff';
@@ -118,25 +119,6 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
       return;
     }
 
-    const rawDomain = (institution.domain || '')
-      .replace(/^https?:\/\//i, '')
-      .split('/')[0]
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9.-]/g, '');
-    const codeSlug = (institution.code || 'edu')
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, '') || 'edu';
-    const emailDomain = rawDomain && rawDomain.includes('.') ? rawDomain : `${codeSlug}.edu.bd`;
-    const buildFallbackEmail = (fallbackPrefix: string) => {
-      const asciiLocal = (formData.name_en || '')
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]/g, '')
-        .replace(/^\.+|\.+$/g, '')
-        .slice(0, 40);
-      return `${asciiLocal || fallbackPrefix}@${emailDomain}`;
-    };
-
     await runWithLock(async () => {
       let created: any = null;
       if (modalType === 'teacher') {
@@ -151,7 +133,7 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
           joining_date: formData.joining_date,
           ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
           mobile: normalizedMobile,
-          email: trimmedEmail || buildFallbackEmail('teacher'),
+          email: trimmedEmail,
           gender: formData.gender,
           blood_group: formData.blood_group,
           address: formData.address.trim(),
@@ -169,7 +151,7 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
           department: formData.department.trim() || 'সাধারণ প্রশাসন',
           ...(canEditSensitiveHr ? { salary_amount: salaryNum, nid: cleanedNid } : {}),
           mobile: normalizedMobile,
-          email: trimmedEmail || buildFallbackEmail('staff'),
+          email: trimmedEmail,
           gender: formData.gender,
           blood_group: formData.blood_group,
           address: formData.address.trim(),
@@ -244,7 +226,11 @@ export const AddTeacherStaffModal: React.FC<AddTeacherStaffModalProps> = ({
           <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
             <Sparkles className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
             <div className="text-[11px] leading-relaxed">
-              <strong>স্বয়ংক্রিয় ইউজার ও মেসেজ:</strong> যুক্ত করার সাথে সাথেই {modalType === 'teacher' ? `শিক্ষক আইডি (${institution.code || 'INST'}-TCH-XXX)` : `স্টাফ আইডি (${institution.code || 'INST'}-EMP-XXX)`} দিয়ে অটো ইউজার একাউন্ট তৈরি হবে। মোবাইল নম্বরটি হবে ডিফল্ট পাসওয়ার্ড এবং তৎক্ষণাৎ মোবাইলে এসএমএস চলে যাবে।
+              <strong>স্বয়ংক্রিয় ইউজার ও মেসেজ:</strong> যুক্ত করার সাথে সাথেই{' '}
+              {modalType === 'teacher'
+                ? `শিক্ষক আইডি (TCH-${formatDynamicInstitutionCode3(activeInstitutionId || institution.id)}-${normalizeStudentIdYear(institution.current_session)}-XXX)`
+                : `স্টাফ আইডি (STF-${formatDynamicInstitutionCode3(activeInstitutionId || institution.id)}-${normalizeStudentIdYear(institution.current_session)}-XXX)`}{' '}
+              ও মোবাইল নম্বর দিয়ে অটো লগইন ইউজার একাউন্ট তৈরি হবে। নিরাপদ ৬-অঙ্কের গোপন পিন স্বয়ংক্রিয়ভাবে তৈরি হবে এবং তৎক্ষণাৎ মোবাইলে এসএমএস চলে যাবে।
             </div>
           </div>
 

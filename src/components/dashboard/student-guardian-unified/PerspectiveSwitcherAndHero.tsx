@@ -13,11 +13,9 @@ import { Institution } from '../../../types';
 interface PerspectiveSwitcherAndHeroProps {
   institution: Institution;
   isGuardianMode: boolean;
+  canUseGuardianPerspective: boolean;
   setPerspectiveMode: (mode: 'guardian' | 'student') => void;
-  showAllSiblingsDemo: boolean;
-  setShowAllSiblingsDemo: React.Dispatch<React.SetStateAction<boolean>>;
   siblingChildren: any[];
-  studentsCount: number;
   activeStudent: any;
   classes: any[];
   invoices: any[];
@@ -35,11 +33,9 @@ interface PerspectiveSwitcherAndHeroProps {
 export const PerspectiveSwitcherAndHero: React.FC<PerspectiveSwitcherAndHeroProps> = ({
   institution,
   isGuardianMode,
+  canUseGuardianPerspective,
   setPerspectiveMode,
-  showAllSiblingsDemo,
-  setShowAllSiblingsDemo,
   siblingChildren,
-  studentsCount,
   activeStudent,
   classes,
   invoices,
@@ -76,42 +72,38 @@ export const PerspectiveSwitcherAndHero: React.FC<PerspectiveSwitcherAndHeroProp
             </div>
           </div>
 
-          {/* Role Mode Switcher & Multi-Child Demo Toggle */}
+          {/* Role Mode Switcher (Guardian / Admin only — locked for pure student accounts) */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {siblingChildren.length < 2 && studentsCount > 1 && (
-              <button
-                type="button"
-                onClick={() => setShowAllSiblingsDemo((prev) => !prev)}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {showAllSiblingsDemo ? 'একক সন্তান ভিউ' : `একাধিক সন্তান সুইচার (${Math.min(studentsCount, 3)})`}
-              </button>
-            )}
-
-            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
-              <button
-                type="button"
-                onClick={() => setPerspectiveMode('student')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  !isGuardianMode
-                    ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
+            {canUseGuardianPerspective ? (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                <button
+                  type="button"
+                  onClick={() => setPerspectiveMode('student')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    !isGuardianMode
+                      ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  শিক্ষার্থী ভিউ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPerspectiveMode('guardian')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isGuardianMode
+                      ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  অভিভাবক ভিউ
+                </button>
+              </div>
+            ) : (
+              <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70 whitespace-nowrap shrink-0">
                 শিক্ষার্থী ভিউ
-              </button>
-              <button
-                type="button"
-                onClick={() => setPerspectiveMode('guardian')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  isGuardianMode
-                    ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                অভিভাবক ভিউ
-              </button>
-            </div>
+              </span>
+            )}
           </div>
         </div>
 

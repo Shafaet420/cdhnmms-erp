@@ -18,7 +18,6 @@ import { getInstitutions } from '../../db/institutions.ts';
 import {
   adjustInstitutionMessagingQuota,
   calculateSmsUnits,
-  checkInstitutionMessagingQuotaOnly,
   consumeInstitutionMessagingQuotaAtomic,
   ensureMessagingControlHydrated,
   getAllInstitutionQuotas,
@@ -27,8 +26,10 @@ import {
   getGlobalMessagingConfigRaw,
   getTenantMessagingSummary,
   getTenantSmsLogs,
+  getTenantWhatsAppLogs,
   isValidInstitutionId,
   recordSmsDispatchLog,
+  recordSmsDispatchLogsBatch,
   refundInstitutionMessagingQuotaAtomic,
   toggleInstitutionMessagingStatus,
   updateGlobalMessagingConfig,
@@ -52,17 +53,37 @@ import { sendTestWebPushToUser } from '../webPushDispatcher.ts';
 import { isSafeExternalGatewayUrl } from '../financeValidators.ts';
 import {
   dispatchLiveMasterSms,
+  dispatchLiveMasterSmsOneToMany,
+  dispatchLiveWhatsAppCloud,
   formatSmsTimestamp,
   normalizeBdSmsPhone,
+  normalizeWhatsAppE164,
   probeMasterSmsGateway,
+  supportsNativeOneToMany,
 } from '../messagingProviders.ts';
 import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
 import { classifyClientError, sendSafeErrorResponse } from '../concurrencyLock.ts';
 import type { MessagingChannel, MessagingLedgerType, SMSQueueItem } from '../../types/securityAndComms.ts';
 
-const SMS_DISPATCH_ROLES = Array.from(
+const BULK_MESSAGING_ADMIN_ROLES = Array.from(
+  new Set([...ADMIN_INSTITUTION_ROLES, 'office_staff', 'accountant', 'admission_officer'])
+);
+
+const SMS_DISPATCH_ROLES = Array.from(new Set([...BULK_MESSAGING_ADMIN_ROLES, 'teacher']));
+
+const NOTIFICATION_CREATE_ROLES = Array.from(
   new Set([...ADMIN_INSTITUTION_ROLES, ...ACADEMIC_WRITE_ROLES, ...FINANCE_WRITE_ROLES])
 );
+
+const TEACHER_ALLOWED_SMS_TEMPLATE_REGEX =
+  /^(attendance|class|class alert|class_alert|diary|homework|proxy class alert|proxy_class_alert|হাজিরা|ক্লাস|ডায়েরি)$/i;
+
+function isCallerBulkMessagingAdmin(user: AuthRequest['user']): boolean {
+  if (!user) return false;
+  if (user.is_super_admin) return true;
+  const activeRole = String(user.role || '').trim().toLowerCase();
+  return BULK_MESSAGING_ADMIN_ROLES.includes(activeRole);
+}
 
 const ALLOWED_CHANNELS = new Set<MessagingChannel>(['sms', 'whatsapp']);
 const ALLOWED_LEDGER_TYPES = new Set<MessagingLedgerType>([
@@ -136,6 +157,49 @@ export function registerMessagingControlRoutes(app: Express) {
           });
         }
 
+        await ensureMessagingControlHydrated();
+        const currentRaw = getGlobalMessagingConfigRaw();
+
+        if (smsPatch?.master_enabled === true) {
+          const nextSmsKey = smsPatch.clear_api_key
+            ? ''
+            : typeof smsPatch.api_key === 'string' && smsPatch.api_key.trim() && !smsPatch.api_key.includes('••••')
+            ? smsPatch.api_key.trim()
+            : currentRaw.sms.api_key;
+          const nextSmsEndpoint =
+            typeof smsPatch.api_endpoint === 'string'
+              ? smsPatch.api_endpoint.trim()
+              : currentRaw.sms.api_endpoint;
+          if (!nextSmsKey || !nextSmsEndpoint || !isSafeExternalGatewayUrl(nextSmsEndpoint)) {
+            return res.status(400).json({
+              success: false,
+              code: 'GATEWAY_NOT_CONFIGURED',
+              error: 'মাস্টার SMS গেটওয়ে চালু করতে আগে বৈধ API Key ও https:// API Endpoint প্রদান করুন।',
+            });
+          }
+        }
+
+        if (whatsappPatch?.master_enabled === true) {
+          const nextWaToken = whatsappPatch.clear_access_token
+            ? ''
+            : typeof whatsappPatch.access_token === 'string' &&
+              whatsappPatch.access_token.trim() &&
+              !whatsappPatch.access_token.includes('••••')
+            ? whatsappPatch.access_token.trim()
+            : currentRaw.whatsapp.access_token;
+          const nextWaPhoneId =
+            typeof whatsappPatch.phone_number_id === 'string'
+              ? whatsappPatch.phone_number_id.trim()
+              : currentRaw.whatsapp.phone_number_id;
+          if (!nextWaToken || !nextWaPhoneId) {
+            return res.status(400).json({
+              success: false,
+              code: 'GATEWAY_NOT_CONFIGURED',
+              error: 'মাস্টার WhatsApp গেটওয়ে চালু করতে আগে Access Token এবং Phone Number ID প্রদান করুন।',
+            });
+          }
+        }
+
         const actor = String((req.user as any)?.name || req.user?.uid || 'Super Admin');
         const updated = await updateGlobalMessagingConfig(
           {
@@ -169,6 +233,7 @@ export function registerMessagingControlRoutes(app: Express) {
     requireRoles(['super_admin']),
     async (req: AuthRequest, res) => {
       try {
+        await ensureMessagingControlHydrated();
         const channel = String(req.body?.channel || '').trim() as MessagingChannel;
         if (!ALLOWED_CHANNELS.has(channel)) {
           return res.status(400).json({ success: false, error: 'চ্যানেল অবশ্যই sms অথবা whatsapp হতে হবে।' });
@@ -321,6 +386,174 @@ export function registerMessagingControlRoutes(app: Express) {
     }
   );
 
+  // SUPER ADMIN LIVE TEST SEND (1 live SMS or 1 live WhatsApp to Super Admin's chosen number)
+  app.post(
+    '/api/super-admin/messaging/test-send',
+    rateLimiter(60000, 10, 'master_msg_live_test'),
+    verifyTenantGuard,
+    requireRoles(['super_admin']),
+    async (req: AuthRequest, res) => {
+      try {
+        await ensureMessagingControlHydrated();
+        const channel = String(req.body?.channel || '').trim() as MessagingChannel;
+        if (!ALLOWED_CHANNELS.has(channel)) {
+          return res.status(400).json({ success: false, error: 'চ্যানেল অবশ্যই sms অথবা whatsapp হতে হবে।' });
+        }
+
+        const rawTo = String(req.body?.to || '').trim();
+        const customMessage = String(req.body?.message || '').trim().slice(0, 800);
+        const raw = getGlobalMessagingConfigRaw();
+        const actor = String((req.user as any)?.name || req.user?.uid || 'Super Admin');
+        const nowIso = new Date().toISOString();
+
+        if (channel === 'sms') {
+          const normalizedTo = normalizeBdSmsPhone(rawTo);
+          if (!normalizedTo || !/^\d{8,15}$/.test(normalizedTo)) {
+            return res.status(400).json({ success: false, error: 'সঠিক টেস্ট মোবাইল নম্বর দিন (যেমন 017XXXXXXXX)।' });
+          }
+          if (!raw.sms.api_key || !raw.sms.api_endpoint || !isSafeExternalGatewayUrl(raw.sms.api_endpoint)) {
+            return res.status(400).json({
+              success: false,
+              error: 'লাইভ টেস্ট SMS পাঠাতে আগে মাস্টার SMS API Key এবং বৈধ https:// Endpoint সংরক্ষণ করুন।',
+            });
+          }
+
+          const message =
+            customMessage ||
+            `CDHNMS ERP মাস্টার SMS লাইভ টেস্ট সফল (${raw.sms.provider}) — সময়: ${formatSmsTimestamp()}`;
+          const live = await dispatchLiveMasterSms({
+            provider: raw.sms.provider,
+            endpoint: raw.sms.api_endpoint,
+            apiKey: raw.sms.api_key,
+            senderId: raw.sms.sender_id,
+            to: normalizedTo,
+            message,
+          });
+
+          const statusMsg = live.ok
+            ? `লাইভ টেস্ট SMS সফল (${rawTo} • ${live.statusText})`
+            : `লাইভ টেস্ট SMS ব্যর্থ (${live.statusText})`;
+          const config = await updateGlobalMessagingConfig(
+            {
+              sms: {
+                last_tested_at: nowIso,
+                last_test_status: live.ok ? 'ok' : 'error',
+                last_test_message: statusMsg.slice(0, 180),
+              },
+            },
+            actor
+          );
+
+          await appendServerAuditLog(req, {
+            institution_id: 'global',
+            action_type: 'CREATE',
+            module: 'Global Messaging Live Test',
+            target_id: normalizedTo.slice(-6),
+            severity: live.ok ? 'info' : 'medium',
+            details: statusMsg,
+          });
+
+          if (!live.ok) {
+            return res.status(502).json({
+              success: false,
+              error: statusMsg,
+              delivery_status: live.statusText,
+              data: config,
+            });
+          }
+          return res.json({
+            success: true,
+            message: statusMsg,
+            delivery_status: live.statusText,
+            units_estimated: calculateSmsUnits(message),
+            data: config,
+          });
+        }
+
+        // Live Test WhatsApp
+        const e164To = normalizeWhatsAppE164(rawTo);
+        if (!e164To) {
+          return res.status(400).json({
+            success: false,
+            error: 'সঠিক WhatsApp মোবাইল নম্বর দিন (যেমন 017XXXXXXXX বা 88017XXXXXXXX)।',
+          });
+        }
+        if (!raw.whatsapp.access_token || !raw.whatsapp.phone_number_id) {
+          return res.status(400).json({
+            success: false,
+            error: 'লাইভ টেস্ট WhatsApp পাঠাতে আগে Meta Access Token ও Phone Number ID সংরক্ষণ করুন।',
+          });
+        }
+
+        const templateName = req.body?.template_name
+          ? String(req.body.template_name).trim().slice(0, 128)
+          : undefined;
+        const templateLang = req.body?.template_lang
+          ? String(req.body.template_lang).trim().slice(0, 16)
+          : 'en_US';
+        const templateParams = Array.isArray(req.body?.template_params)
+          ? req.body.template_params.map((p: any) => String(p ?? '').slice(0, 250))
+          : undefined;
+
+        const message =
+          customMessage ||
+          `CDHNMS ERP মাস্টার WhatsApp লাইভ টেস্ট বার্তা সফল — সময়: ${formatSmsTimestamp()}`;
+        const liveWa = await dispatchLiveWhatsAppCloud({
+          apiVersion: raw.whatsapp.api_version || 'v21.0',
+          phoneNumberId: raw.whatsapp.phone_number_id,
+          accessToken: raw.whatsapp.access_token,
+          to: e164To,
+          message,
+          templateName,
+          templateLang,
+          templateParams,
+        });
+
+        const metaMsgId = String(liveWa.data?.messages?.[0]?.id || '').trim();
+        const statusMsg = liveWa.ok
+          ? `লাইভ টেস্ট WhatsApp সফল (${e164To}${templateName ? ` • Template: ${templateName}` : ' • Text'}${metaMsgId ? ` • ID: ${metaMsgId.slice(-10)}` : ''})`
+          : `লাইভ টেস্ট WhatsApp ব্যর্থ: ${liveWa.error || 'Meta API Error'}`;
+
+        const config = await updateGlobalMessagingConfig(
+          {
+            whatsapp: {
+              last_tested_at: nowIso,
+              last_test_status: liveWa.ok ? 'ok' : 'error',
+              last_test_message: statusMsg.slice(0, 180),
+            },
+          },
+          actor
+        );
+
+        await appendServerAuditLog(req, {
+          institution_id: 'global',
+          action_type: 'CREATE',
+          module: 'Global Messaging Live Test',
+          target_id: e164To.slice(-6),
+          severity: liveWa.ok ? 'info' : 'medium',
+          details: statusMsg,
+        });
+
+        if (!liveWa.ok) {
+          return res.status(liveWa.status === 504 ? 504 : 502).json({
+            success: false,
+            error: statusMsg,
+            data: config,
+          });
+        }
+        return res.json({
+          success: true,
+          message: statusMsg,
+          meta_message_id: metaMsgId || undefined,
+          message_type: templateName ? 'template' : 'text',
+          data: config,
+        });
+      } catch (error: any) {
+        return sendSafeErrorResponse(res, error, 'লাইভ টেস্ট বার্তা পাঠানো যায়নি।');
+      }
+    }
+  );
+
   app.patch(
     '/api/super-admin/messaging/institutions/:instId/status',
     verifyTenantGuard,
@@ -443,14 +676,9 @@ export function registerMessagingControlRoutes(app: Express) {
         await ensureMessagingControlHydrated();
         const tenantId = resolveAuthorizedTenantId(req);
         const summary = getTenantMessagingSummary(tenantId);
-        const authRoles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
-          ? (req.user as any).roles.map(String)
-          : req.user?.role
-          ? [String(req.user.role)]
-          : [];
+        const activeRole = String(req.user?.role || '').trim().toLowerCase();
         const isAdminViewer = Boolean(
-          req.user?.is_super_admin ||
-            authRoles.some((r) => ADMIN_INSTITUTION_ROLES.includes(r))
+          req.user?.is_super_admin || ADMIN_INSTITUTION_ROLES.includes(activeRole)
         );
         res.json({
           success: true,
@@ -463,12 +691,12 @@ export function registerMessagingControlRoutes(app: Express) {
   );
 
   // -------------------------------------------------------------
-  // TENANT SERVER-SIDE SMS DELIVERY LOGS
+  // TENANT SERVER-SIDE SMS DELIVERY LOGS (ADMIN/OFFICE/ACCOUNTANT ONLY)
   // -------------------------------------------------------------
   app.get(
     '/api/messaging/sms/logs',
     verifyTenantGuard,
-    requireRoles(SMS_DISPATCH_ROLES),
+    requireRoles(BULK_MESSAGING_ADMIN_ROLES),
     async (req: AuthRequest, res) => {
       try {
         await ensureMessagingControlHydrated();
@@ -478,6 +706,26 @@ export function registerMessagingControlRoutes(app: Express) {
         res.json({ success: true, data: logs });
       } catch (error: any) {
         return sendSafeErrorResponse(res, error, 'SMS ডেলিভারি লগ লোড করা যায়নি।');
+      }
+    }
+  );
+
+  // -------------------------------------------------------------
+  // TENANT SERVER-SIDE WHATSAPP DELIVERY LOGS (ADMIN/OFFICE/ACCOUNTANT ONLY)
+  // -------------------------------------------------------------
+  app.get(
+    '/api/messaging/whatsapp/logs',
+    verifyTenantGuard,
+    requireRoles(BULK_MESSAGING_ADMIN_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        await ensureMessagingControlHydrated();
+        const tenantId = resolveAuthorizedTenantId(req);
+        const limit = Number(req.query.limit) || 150;
+        const logs = getTenantWhatsAppLogs(tenantId, limit);
+        res.json({ success: true, data: logs });
+      } catch (error: any) {
+        return sendSafeErrorResponse(res, error, 'WhatsApp ডেলিভারি লগ লোড করা যায়নি।');
       }
     }
   );
@@ -502,6 +750,14 @@ export function registerMessagingControlRoutes(app: Express) {
         const recipientName = String(req.body?.recipient_name || 'অভিভাবক').trim().slice(0, 120);
         const templateType = String(req.body?.template_type || 'General').trim().slice(0, 40);
 
+        if (!isCallerBulkMessagingAdmin(req.user) && !TEACHER_ALLOWED_SMS_TEMPLATE_REGEX.test(templateType)) {
+          return res.status(403).json({
+            success: false,
+            code: 'TEACHER_SMS_SCOPE_RESTRICTED',
+            error: 'শিক্ষকরা কেবল হাজিরা ও ক্লাস-সংক্রান্ত SMS পাঠাতে পারবেন। সাধারণ বাল্ক SMS পাঠানোর অনুমতি নেই।',
+          });
+        }
+
         if (!normalizedTo || !/^\d{8,15}$/.test(normalizedTo) || !message || message.length > 1600) {
           return res.status(400).json({
             success: false,
@@ -515,47 +771,12 @@ export function registerMessagingControlRoutes(app: Express) {
           raw.sms.api_key && raw.sms.api_endpoint && isSafeExternalGatewayUrl(raw.sms.api_endpoint)
         );
 
-        // Sandbox mode validates toggles & positive balance WITHOUT burning paid tenant credits
+        // Block dispatch when master SMS gateway credentials are not configured (never write fake Sent logs)
         if (!isLiveConfigured) {
-          const check = await checkInstitutionMessagingQuotaOnly(tenantId, 'sms', units);
-          if (check.ok === false) {
-            return res.status(check.status).json({
-              success: false,
-              code: check.code,
-              error: check.error,
-              quota: check.quota,
-            });
-          }
-
-          const logItem = await recordSmsDispatchLog({
-            institution_id: tenantId,
-            recipient_mobile: rawTo,
-            recipient_name: recipientName,
-            template_type: templateType,
-            message,
-            sent_at: formatSmsTimestamp(),
-            status: 'Sent',
-            delivery_status: 'স্যান্ডবক্স (ক্রেডিট কাটা হয়নি)',
-            mode: 'central_sandbox',
-            units_used: 0,
-          });
-
-          await appendServerAuditLog(req, {
-            institution_id: tenantId,
-            action_type: 'CREATE',
-            module: 'SMS Dispatch',
-            target_id: normalizedTo.slice(-6),
-            severity: 'info',
-            details: `${templateType} SMS স্যান্ডবক্স প্রেরণ (${recipientName}): ক্রেডিট কাটা হয়নি, অবশিষ্ট ${check.quota.sms_remaining} টি`,
-          });
-
-          return res.json({
-            success: true,
-            mode: 'central_sandbox',
-            delivery_status: 'স্যান্ডবক্স (ক্রেডিট কাটা হয়নি)',
-            units_used: 0,
-            quota: check.quota,
-            log: logItem,
+          return res.status(503).json({
+            success: false,
+            code: 'GATEWAY_NOT_CONFIGURED',
+            error: 'কেন্দ্রীয় SMS গেটওয়ে এখনো কনফিগার করা হয়নি। সুপার এডমিন প্যানেল থেকে বৈধ API Key ও Endpoint সেট করুন।',
           });
         }
 
@@ -657,7 +878,7 @@ export function registerMessagingControlRoutes(app: Express) {
   // -------------------------------------------------------------
   app.post(
     '/api/messaging/sms/dispatch-batch',
-    rateLimiter(60000, 15, 'sms_dispatch_batch'),
+    rateLimiter(60000, 30, 'sms_dispatch_batch'),
     verifyTenantGuard,
     requireRoles(SMS_DISPATCH_ROLES),
     async (req: AuthRequest, res) => {
@@ -683,10 +904,19 @@ export function registerMessagingControlRoutes(app: Express) {
           units: number;
         }> = [];
 
+        const callerIsBulkAdmin = isCallerBulkMessagingAdmin(req.user);
         for (const item of rawItems) {
           const rawTo = String(item?.to || '').trim();
           const normalizedTo = normalizeBdSmsPhone(rawTo);
           const message = String(item?.message || '').trim();
+          const templateType = String(item?.template_type || 'General').trim().slice(0, 40);
+          if (!callerIsBulkAdmin && !TEACHER_ALLOWED_SMS_TEMPLATE_REGEX.test(templateType)) {
+            return res.status(403).json({
+              success: false,
+              code: 'TEACHER_SMS_SCOPE_RESTRICTED',
+              error: 'শিক্ষকরা কেবল হাজিরা ও ক্লাস-সংক্রান্ত SMS পাঠাতে পারবেন। সাধারণ বাল্ক SMS পাঠানোর অনুমতি নেই।',
+            });
+          }
           if (!normalizedTo || !/^\d{8,15}$/.test(normalizedTo) || !message || message.length > 1600) {
             continue;
           }
@@ -694,7 +924,7 @@ export function registerMessagingControlRoutes(app: Express) {
             rawTo,
             normalizedTo,
             recipientName: String(item?.recipient_name || 'অভিভাবক').trim().slice(0, 120),
-            templateType: String(item?.template_type || 'General').trim().slice(0, 40),
+            templateType,
             message,
             units: calculateSmsUnits(message),
           });
@@ -713,59 +943,17 @@ export function registerMessagingControlRoutes(app: Express) {
           raw.sms.api_key && raw.sms.api_endpoint && isSafeExternalGatewayUrl(raw.sms.api_endpoint)
         );
 
-        const logs: SMSQueueItem[] = [];
+        let logs: SMSQueueItem[] = [];
         let sentCount = 0;
         let failedCount = 0;
         let actualUnitsUsed = 0;
         let finalQuota: any;
 
         if (!isLiveConfigured) {
-          const check = await checkInstitutionMessagingQuotaOnly(tenantId, 'sms', totalUnitsNeeded);
-          if (check.ok === false) {
-            return res.status(check.status).json({
-              success: false,
-              code: check.code,
-              error: check.error,
-              quota: check.quota,
-            });
-          }
-          finalQuota = check.quota;
-          const ts = formatSmsTimestamp();
-          for (const it of sanitizedItems) {
-            sentCount++;
-            const logItem = await recordSmsDispatchLog({
-              institution_id: tenantId,
-              recipient_mobile: it.rawTo,
-              recipient_name: it.recipientName,
-              template_type: it.templateType,
-              message: it.message,
-              sent_at: ts,
-              status: 'Sent',
-              delivery_status: 'স্যান্ডবক্স (ক্রেডিট কাটা হয়নি)',
-              mode: 'central_sandbox',
-              units_used: 0,
-            });
-            logs.push(logItem);
-          }
-
-          await appendServerAuditLog(req, {
-            institution_id: tenantId,
-            action_type: 'CREATE',
-            module: 'SMS Batch Dispatch',
-            target_id: `batch_${sentCount}`,
-            severity: 'info',
-            details: `বাল্ক স্যান্ডবক্স SMS প্রেরণ: ${sentCount} জন প্রাপক (ক্রেডিট কাটা হয়নি)`,
-          });
-
-          return res.json({
-            success: true,
-            mode: 'central_sandbox',
-            sent_count: sentCount,
-            failed_count: 0,
-            skipped_count: rawItems.length - sanitizedItems.length,
-            units_used: 0,
-            quota: finalQuota,
-            logs: logs.slice(0, 50),
+          return res.status(503).json({
+            success: false,
+            code: 'GATEWAY_NOT_CONFIGURED',
+            error: 'কেন্দ্রীয় SMS গেটওয়ে এখনো কনফিগার করা হয়নি। সুপার এডমিন প্যানেল থেকে বৈধ API Key ও Endpoint সেট করুন।',
           });
         }
 
@@ -781,66 +969,157 @@ export function registerMessagingControlRoutes(app: Express) {
         reservedUnits = totalUnitsNeeded;
         finalQuota = consumption.quota;
 
-        let failedUnits = 0;
-        const CONCURRENCY = 5;
-        for (let i = 0; i < sanitizedItems.length; i += CONCURRENCY) {
-          const chunk = sanitizedItems.slice(i, i + CONCURRENCY);
-          const outcomes = await Promise.all(
-            chunk.map(async (it) => {
-              const live = await dispatchLiveMasterSms({
-                provider: raw.sms.provider,
-                endpoint: raw.sms.api_endpoint,
-                apiKey: raw.sms.api_key,
-                senderId: raw.sms.sender_id,
-                to: it.normalizedTo,
-                message: it.message,
-              });
-              return { it, live };
-            })
-          );
+        const allSameMessage =
+          sanitizedItems.length > 1 &&
+          sanitizedItems.every((it) => it.message === sanitizedItems[0].message);
+        const useNativeOneToMany =
+          raw.sms.batch_mode !== 'one_to_one' &&
+          allSameMessage &&
+          supportsNativeOneToMany(raw.sms.provider, raw.sms.api_endpoint);
 
-          const ts = formatSmsTimestamp();
-          for (const { it, live } of outcomes) {
-            if (live.ok) {
-              sentCount++;
-              actualUnitsUsed += it.units;
-              const okLog = await recordSmsDispatchLog({
-                institution_id: tenantId,
-                recipient_mobile: it.rawTo,
-                recipient_name: it.recipientName,
-                template_type: it.templateType,
-                message: it.message,
-                sent_at: ts,
-                status: 'Sent',
-                delivery_status: live.statusText,
-                mode: 'live_master_api',
-                units_used: it.units,
-              });
-              logs.push(okLog);
-            } else {
-              failedCount++;
-              failedUnits += it.units;
-              const failLog = await recordSmsDispatchLog({
-                institution_id: tenantId,
-                recipient_mobile: it.rawTo,
-                recipient_name: it.recipientName,
-                template_type: it.templateType,
-                message: it.message,
-                sent_at: ts,
-                status: 'Failed',
-                delivery_status: live.statusText,
-                mode: 'live_master_api',
-                units_used: 0,
-              });
-              logs.push(failLog);
+        let failedUnits = 0;
+        const pendingLogs: Array<Omit<SMSQueueItem, 'id'>> = [];
+
+        if (useNativeOneToMany) {
+          // Pack recipients into full 50-item unique-phone passes so duplicate sibling numbers never split chunks early
+          const chunks: Array<typeof sanitizedItems> = [];
+          const chunkPhoneSets: Array<Set<string>> = [];
+          for (const it of sanitizedItems) {
+            let placed = false;
+            for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+              if (chunks[cIdx].length < 50 && !chunkPhoneSets[cIdx].has(it.normalizedTo)) {
+                chunks[cIdx].push(it);
+                chunkPhoneSets[cIdx].add(it.normalizedTo);
+                placed = true;
+                break;
+              }
+            }
+            if (!placed) {
+              chunks.push([it]);
+              chunkPhoneSets.push(new Set([it.normalizedTo]));
+            }
+          }
+
+          for (const chunk of chunks) {
+            const live = await dispatchLiveMasterSmsOneToMany({
+              provider: raw.sms.provider,
+              endpoint: raw.sms.api_endpoint,
+              apiKey: raw.sms.api_key,
+              senderId: raw.sms.sender_id,
+              recipients: chunk.map((c) => c.normalizedTo),
+              message: chunk[0].message,
+            });
+            const ts = formatSmsTimestamp();
+            for (const it of chunk) {
+              const itemOutcome = live.perRecipientResults
+                ? (live.perRecipientResults[it.normalizedTo] ?? {
+                    ok: false,
+                    statusText: 'Unconfirmed in Batch Response',
+                  })
+                : {
+                    ok: live.ok,
+                    statusText: live.statusText,
+                  };
+              if (itemOutcome.ok) {
+                sentCount++;
+                actualUnitsUsed += it.units;
+                pendingLogs.push({
+                  institution_id: tenantId,
+                  recipient_mobile: it.rawTo,
+                  recipient_name: it.recipientName,
+                  template_type: it.templateType,
+                  message: it.message,
+                  sent_at: ts,
+                  status: 'Sent',
+                  delivery_status: itemOutcome.statusText,
+                  mode: 'live_master_api',
+                  units_used: it.units,
+                });
+              } else {
+                failedCount++;
+                failedUnits += it.units;
+                pendingLogs.push({
+                  institution_id: tenantId,
+                  recipient_mobile: it.rawTo,
+                  recipient_name: it.recipientName,
+                  template_type: it.templateType,
+                  message: it.message,
+                  sent_at: ts,
+                  status: 'Failed',
+                  delivery_status: itemOutcome.statusText,
+                  mode: 'live_master_api',
+                  units_used: 0,
+                });
+              }
+            }
+          }
+        } else {
+          const CONCURRENCY = 5;
+          for (let i = 0; i < sanitizedItems.length; i += CONCURRENCY) {
+            const chunk = sanitizedItems.slice(i, i + CONCURRENCY);
+            const outcomes = await Promise.all(
+              chunk.map(async (it) => {
+                const live = await dispatchLiveMasterSms({
+                  provider: raw.sms.provider,
+                  endpoint: raw.sms.api_endpoint,
+                  apiKey: raw.sms.api_key,
+                  senderId: raw.sms.sender_id,
+                  to: it.normalizedTo,
+                  message: it.message,
+                });
+                return { it, live };
+              })
+            );
+
+            const ts = formatSmsTimestamp();
+            for (const { it, live } of outcomes) {
+              if (live.ok) {
+                sentCount++;
+                actualUnitsUsed += it.units;
+                pendingLogs.push({
+                  institution_id: tenantId,
+                  recipient_mobile: it.rawTo,
+                  recipient_name: it.recipientName,
+                  template_type: it.templateType,
+                  message: it.message,
+                  sent_at: ts,
+                  status: 'Sent',
+                  delivery_status: live.statusText,
+                  mode: 'live_master_api',
+                  units_used: it.units,
+                });
+              } else {
+                failedCount++;
+                failedUnits += it.units;
+                pendingLogs.push({
+                  institution_id: tenantId,
+                  recipient_mobile: it.rawTo,
+                  recipient_name: it.recipientName,
+                  template_type: it.templateType,
+                  message: it.message,
+                  sent_at: ts,
+                  status: 'Failed',
+                  delivery_status: live.statusText,
+                  mode: 'live_master_api',
+                  units_used: 0,
+                });
+              }
             }
           }
         }
 
+        // Narrow refundable balance strictly to failedUnits BEFORE refunding so a transient refund error can never over-refund sent messages
+        reservedUnits = failedUnits;
         if (failedUnits > 0) {
           finalQuota = await refundInstitutionMessagingQuotaAtomic(tenantId, 'sms', failedUnits);
+          reservedUnits = 0;
         }
-        reservedUnits = 0;
+
+        // Persist all batch delivery logs in a SINGLE atomic SQL + disk write (non-fatal after dispatch)
+        logs = await recordSmsDispatchLogsBatch(pendingLogs).catch((logErr) => {
+          console.error('[SMS Batch] Log persistence warning (messages already dispatched):', logErr);
+          return [];
+        });
 
         await appendServerAuditLog(req, {
           institution_id: tenantId,
@@ -848,12 +1127,13 @@ export function registerMessagingControlRoutes(app: Express) {
           module: 'SMS Batch Dispatch',
           target_id: `batch_${sentCount}`,
           severity: failedCount > 0 ? 'medium' : 'info',
-          details: `বাল্ক SMS সম্পন্ন: সফল ${sentCount}, ব্যর্থ ${failedCount}, ব্যবহৃত ক্রেডিট ${actualUnitsUsed}, অবশিষ্ট ${finalQuota.sms_remaining}`,
-        });
+          details: `বাল্ক SMS সম্পন্ন (${useNativeOneToMany ? 'One-to-Many' : 'One-to-One'}): সফল ${sentCount}, ব্যর্থ ${failedCount}, ব্যবহৃত ক্রেডিট ${actualUnitsUsed}, অবশিষ্ট ${finalQuota.sms_remaining}`,
+        }).catch(() => {});
 
         res.json({
           success: sentCount > 0,
           mode: 'live_master_api',
+          dispatch_strategy: useNativeOneToMany ? 'native_one_to_many' : 'one_to_one',
           sent_count: sentCount,
           failed_count: failedCount,
           skipped_count: rawItems.length - sanitizedItems.length,
@@ -929,7 +1209,7 @@ export function registerMessagingControlRoutes(app: Express) {
     '/api/notifications',
     rateLimiter(60000, 120, 'notifications_create'),
     verifyTenantGuard,
-    requireRoles(SMS_DISPATCH_ROLES),
+    requireRoles(NOTIFICATION_CREATE_ROLES),
     async (req: AuthRequest, res) => {
       try {
         const tenantId = resolveAuthorizedTenantId(req);

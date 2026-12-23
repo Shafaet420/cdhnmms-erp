@@ -27,6 +27,7 @@ export const AdmissionManagement: React.FC = () => {
     currentUserRole,
     currentUserRoles,
     applyQuotaUpdate,
+    tenantMessagingSummary,
   } = useERP();
   const { admissions, classes, departments, students, updateAdmissionWorkflow, deleteAdmission } = useAcademic();
   const { invoices, feeStructures } = useFinance();
@@ -249,20 +250,30 @@ export const AdmissionManagement: React.FC = () => {
         showToast(`${localDocs.length} টি ডকুমেন্ট সংরক্ষিত হয়েছে।`, 'success');
       }
 
-      // --- WHATSAPP NOTIFICATION ---
+      // --- WHATSAPP NOTIFICATION (Only when tenant WhatsApp is enabled; SMS is already sent server-side) ---
       const sendWhatsApp = async () => {
         try {
+          const waConfigured = Boolean(tenantMessagingSummary?.whatsapp_configured);
+          const waGloballyOn = Boolean(tenantMessagingSummary?.global_whatsapp_enabled);
+          const waTenantOn = Boolean(tenantMessagingSummary?.quota?.whatsapp_enabled);
+          if (!waConfigured || !waGloballyOn || !waTenantOn) return;
+
+          const appNo = updatedApp.application_no || selectedApp.application_no || '';
+          const admIdInfo = updatedApp.admitted_student_id
+            ? ` আইডি: ${updatedApp.admitted_student_id}${updatedApp.admitted_roll_no ? `, রোল: ${updatedApp.admitted_roll_no}` : ''}।`
+            : '';
+
           let msgText = '';
           if (status === 'Verified') {
-            msgText = `সম্মানিত অভিভাবক, আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদনটি যাচাই করা হয়েছে। পরবর্তী ধাপের জন্য অপেক্ষা করুন। - ${institution.name_bn}`;
+            msgText = `সম্মানিত অভিভাবক, আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদন (${appNo}) যাচাই করা হয়েছে। পরবর্তী ধাপের জন্য অপেক্ষা করুন। - ${institution.name_bn}`;
           } else if (status === 'Need Correction') {
-            msgText = `সম্মানিত অভিভাবক, আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদনে কিছু সংশোধনী প্রয়োজন। অনুগ্রহ করে কর্তৃপক্ষের সাথে যোগাযোগ করুন। - ${institution.name_bn}`;
+            msgText = `সম্মানিত অভিভাবক, আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদনে (${appNo}) কিছু সংশোধনী প্রয়োজন। অনুগ্রহ করে কর্তৃপক্ষের সাথে যোগাযোগ করুন। - ${institution.name_bn}`;
           } else if (status === 'Approved') {
-            msgText = `অভিনন্দন! আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদনটি চূড়ান্তভাবে অনুমোদিত হয়েছে। স্টুডেন্ট পোর্টাল লগইন সক্রিয় করা হয়েছে; প্রথম লগইনের পর অনুগ্রহ করে পাসওয়ার্ড পরিবর্তন করুন। - ${institution.name_bn}`;
+            msgText = `অভিনন্দন! আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি চূড়ান্তভাবে অনুমোদিত হয়েছে।${admIdInfo} অফিস থেকে প্রাপ্ত ৬-অঙ্কের পিন দিয়ে স্টুডেন্ট পোর্টালে লগইন করুন। - ${institution.name_bn}`;
           } else if (status === 'Rejected') {
-            msgText = `সম্মানিত অভিভাবক, দুঃখের সাথে জানাচ্ছি যে আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদনটি এই মুহূর্তে গ্রহণ করা সম্ভব হচ্ছে না। - ${institution.name_bn}`;
+            msgText = `সম্মানিত অভিভাবক, দুঃখের সাথে জানাচ্ছি যে আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদন (${appNo}) এই মুহূর্তে গ্রহণ করা সম্ভব হচ্ছে না। - ${institution.name_bn}`;
           } else {
-            msgText = `সম্মানিত অভিভাবক, আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদনের স্ট্যাটাস পরিবর্তন হয়ে '${status}' হয়েছে। - ${institution.name_bn}`;
+            msgText = `সম্মানিত অভিভাবক, আপনার সন্তান ${selectedApp.applicant_name_bn}-এর ভর্তি আবেদনের (${appNo}) স্ট্যাটাস পরিবর্তন হয়ে '${status}' হয়েছে। - ${institution.name_bn}`;
           }
 
           if (selectedApp.guardian_mobile) {
@@ -271,31 +282,44 @@ export const AdmissionManagement: React.FC = () => {
               formattedMobile = '88' + formattedMobile;
             }
 
+            const targetInst = activeInstitutionId || selectedApp.institution_id || institution?.id;
             const res = await fetchWithAuthRetry(
               '/api/whatsapp/notify',
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ to: formattedMobile, message: msgText }),
+                body: JSON.stringify({
+                  to: formattedMobile,
+                  message: msgText,
+                  recipient_name: selectedApp.applicant_name_bn || 'অভিভাবক',
+                  trigger_type: status === 'Approved' ? 'Admission Approved' : `Admission (${status})`,
+                }),
               },
-              institution?.id
+              targetInst
             );
 
             const data = await res.json().catch(() => null);
             if (data?.quota) {
-              applyQuotaUpdate(data.quota, activeInstitutionId || institution?.id);
+              applyQuotaUpdate(data.quota, targetInst);
             }
             if (res.ok && data?.success) {
               const isSandbox = data.mode === 'central_sandbox' || Boolean(data.simulated);
               showToast(
                 isSandbox
-                  ? 'হোয়াটসঅ্যাপ নোটিফিকেশন প্রেরণ সম্পন্ন (কেন্দ্রীয় স্যান্ডবক্স মোড)'
+                  ? 'হোয়াটসঅ্যাপ নোটিফিকেশন প্রেরণ সম্পন্ন (স্যান্ডবক্স মোড — ০ ক্রেডিট)'
                   : 'হোয়াটসঅ্যাপ নোটিফিকেশন সফলভাবে পাঠানো হয়েছে!',
                 'success'
               );
+            } else if (
+              data?.code === 'TENANT_DISABLED' ||
+              data?.code === 'GLOBAL_DISABLED' ||
+              data?.code === 'MASTER_DISABLED' ||
+              data?.code === 'INSUFFICIENT_QUOTA'
+            ) {
+              showToast(data?.error || 'হোয়াটসঅ্যাপ সার্ভিস বন্ধ বা ক্রেডিট শূন্য।', 'info');
             } else {
               console.error('WhatsApp Error:', data?.error || res.status);
-              showToast(data?.error || 'হোয়াটসঅ্যাপ নোটিফিকেশন পাঠানো যায়নি', 'error');
+              showToast(data?.error || 'হোয়াটসঅ্যাপ নোটিফিকেশন পাঠানো যায়নি', 'warning');
             }
           }
         } catch (err) {

@@ -121,23 +121,35 @@ export const useAuthBaseState = (opts?: {
         setCurrentUserRoleState('guest' as any);
         safeStorage.removeItem('cdhnms_current_role');
       }
+      if (currentUserRoles.length !== 1 || (currentUserRoles[0] as string) !== 'guest') {
+        setCurrentUserRoles(['guest' as any]);
+        safeStorage.removeItem('cdhnms_user_roles');
+      }
       return;
     }
 
     if (!isSuperAdminUser) {
       const assignedRoles: UserRole[] =
         Array.isArray(currentUserDetails.roles) && currentUserDetails.roles.length > 0
-          ? currentUserDetails.roles
-          : currentUserDetails.role
+          ? currentUserDetails.roles.filter((r: any): r is UserRole => Boolean(r) && r !== 'super_admin')
+          : currentUserDetails.role && currentUserDetails.role !== 'super_admin'
           ? [currentUserDetails.role]
           : [];
+      const safePrimary = assignedRoles[0] || ('guest' as any);
       if (assignedRoles.length > 0 && !assignedRoles.includes(currentUserRole)) {
-        console.warn(`[Security Check] Resetting invalid role '${currentUserRole}' to authorized role '${assignedRoles[0]}'.`);
-        setCurrentUserRoleState(assignedRoles[0]);
-        safeStorage.setItem('cdhnms_current_role', assignedRoles[0]);
+        console.warn(`[Security Check] Resetting invalid role '${currentUserRole}' to authorized role '${safePrimary}'.`);
+        setCurrentUserRoleState(safePrimary);
+        safeStorage.setItem('cdhnms_current_role', safePrimary);
+      }
+      const rolesDrifted =
+        assignedRoles.length !== currentUserRoles.length ||
+        assignedRoles.some((r, idx) => currentUserRoles[idx] !== r);
+      if (assignedRoles.length > 0 && rolesDrifted) {
+        setCurrentUserRoles(assignedRoles);
+        safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
       }
     }
-  }, [currentUserDetails, currentUserRole, isSuperAdminUser]);
+  }, [currentUserDetails, currentUserRole, currentUserRoles, isSuperAdminUser]);
 
   const [securitySettings, setSecuritySettings] = useState<InstitutionSecuritySettings>(() => {
     const activeInstId = safeStorage.getItem('cdhnms_active_institution_id') || 'inst-001';
@@ -681,7 +693,20 @@ export const useAuthSecurityModule = ({
           ? [currentUserDetails.role]
           : [];
 
-      if (assignedRoles.includes(role)) {
+      const TOP_SWITCH_ELIGIBLE_ROLES: UserRole[] = [
+        'institution_admin',
+        'principal',
+        'vice_principal',
+      ];
+      const canSwitchRoles = assignedRoles.some((r) => TOP_SWITCH_ELIGIBLE_ROLES.includes(r));
+
+      if (!canSwitchRoles) {
+        console.warn(`[RBAC Security Alert] Blocked role switch by locked role user '${currentUserDetails.id}' to '${role}'.`);
+        showToast('❌ আপনার অ্যাকাউন্টে রোল সুইচ করার অনুমতি নেই।', 'error');
+        return;
+      }
+
+      if (assignedRoles.includes(role) && role !== 'student' && role !== 'guardian') {
         setCurrentUserRoleState(role);
         safeStorage.setItem('cdhnms_current_role', role);
         addAuditLog('UPDATE', 'ROLE_SWITCH', currentUserDetails.id, `রোল পরিবর্তন করা হয়েছে: ${role}`);
@@ -1023,6 +1048,9 @@ export const useAuthSecurityModule = ({
                 (userObj.student_id && s.student_id === userObj.student_id))
           ) || null;
         setSelectedStudentId(linkedChild?.id || userObj.internal_id || userObj.id);
+      } else {
+        setSelectedStudentId(null);
+        safeStorage.removeItem('cdhnms_selected_student_id');
       }
 
       const resolvedView =
@@ -1061,7 +1089,11 @@ export const useAuthSecurityModule = ({
         });
         const data = await res.json().catch(() => null);
         if (res.ok && data?.success && data.sessionToken?.startsWith('cdh_sess.v1.')) {
-          const userRole = (data.user.role || 'super_admin') as UserRole;
+          if (!data.user?.role) {
+            await auth.signOut().catch(() => {});
+            return registerFailure('অ্যাকাউন্টের রোল যাচাই করা যায়নি। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।');
+          }
+          const userRole = data.user.role as UserRole;
           const assignedRoles: UserRole[] =
             Array.isArray(data.user.roles) && data.user.roles.length > 0 ? data.user.roles : [userRole];
           const userInstId = data.user.institutionId
@@ -1081,12 +1113,12 @@ export const useAuthSecurityModule = ({
           const userObj = {
             id: data.user.uid,
             name: data.user.email,
-            type: data.user.role || 'admin',
+            type: userRole,
             role: userRole,
             institution_id: verifiedInstId,
             mobile: '',
             roles: assignedRoles,
-            permissions: data.user.permissions || ['all'],
+            permissions: Array.isArray(data.user.permissions) ? data.user.permissions : [],
           };
           commitSessionLocally(
             data.sessionToken,

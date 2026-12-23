@@ -55,7 +55,13 @@ export interface UsePeopleAcademicParams {
   checkTenantAccess: (targetInstId?: string, actionName?: string) => boolean;
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
-  sendSMSNotification: (mobile: string, recipientName: string, category: any, msg: string) => void;
+  sendSMSNotification: (
+    mobile: string,
+    recipientName: string,
+    category: any,
+    msg: string,
+    options?: { institution_id?: string; silent?: boolean }
+  ) => Promise<{ success: boolean; mode?: 'live_master_api' | 'central_sandbox'; error?: string }> | void;
   addPortalNotification: (notif: any) => void;
   resetUserPassword: (
     userId: string,

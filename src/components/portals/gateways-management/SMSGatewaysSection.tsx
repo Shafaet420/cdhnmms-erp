@@ -30,11 +30,13 @@ interface SMSGatewaysSectionProps {
     recipient_name?: string;
     template_type?: SMSQueueItem['template_type'];
     message: string;
+    institution_id?: string;
   }) => Promise<{
     success: boolean;
     error?: string;
     code?: string;
     units_used?: number;
+    mode?: 'live_master_api' | 'central_sandbox';
     quota?: InstitutionMessagingQuota;
   }>;
   onOpenSuperAdminConsole?: () => void;
@@ -69,10 +71,12 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
   }, [effectiveInstId, selectedInstitution.phone, selectedInstitution.name_bn, onRefreshQuota]);
 
   const quota = messagingSummary?.quota;
-  const globalSmsOn = messagingSummary?.global_sms_enabled ?? true;
-  const globalWaOn = messagingSummary?.global_whatsapp_enabled ?? true;
-  const smsEnabled = Boolean(globalSmsOn && (quota?.sms_enabled ?? false));
-  const waEnabled = Boolean(globalWaOn && (quota?.whatsapp_enabled ?? false));
+  const smsConfigured = Boolean(messagingSummary?.sms_configured);
+  const waConfigured = Boolean(messagingSummary?.whatsapp_configured);
+  const globalSmsOn = messagingSummary?.global_sms_enabled ?? false;
+  const globalWaOn = messagingSummary?.global_whatsapp_enabled ?? false;
+  const smsEnabled = Boolean(smsConfigured && globalSmsOn && (quota?.sms_enabled ?? false));
+  const waEnabled = Boolean(waConfigured && globalWaOn && (quota?.whatsapp_enabled ?? false));
   const smsRemaining = Number(quota?.sms_remaining ?? 0);
   const smsTotal = Number(quota?.sms_total_allocated ?? 0);
   const smsUsed = Number(quota?.sms_used ?? 0);
@@ -116,6 +120,10 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
       showToast('টেস্ট এসএমএস পাঠানোর অনুমতি শুধুমাত্র প্রশাসকের।', 'error');
       return;
     }
+    if (!smsConfigured) {
+      showToast('মাস্টার SMS গেটওয়ে এখনো কনফিগার করা হয়নি। সুপার এডমিন প্যানেল থেকে API সেট করুন।', 'warning');
+      return;
+    }
     if (!smsEnabled) {
       showToast('আপনার প্রতিষ্ঠানের জন্য SMS সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে।', 'warning');
       return;
@@ -141,10 +149,15 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
         recipient_name: 'টেস্ট গ্রাহক',
         template_type: 'General',
         message: cleanMsg,
+        institution_id: effectiveInstId,
       });
       if (res.success) {
+        const usedUnits = Number(res.units_used ?? 0);
+        const isSandbox = res.mode === 'central_sandbox' || usedUnits === 0;
         showToast(
-          `${cleanMobile} নম্বরে টেস্ট এসএমএস পাঠানো হয়েছে (${res.units_used || 1} ক্রেডিট ব্যবহৃত)।`,
+          isSandbox
+            ? `${cleanMobile} নম্বরে টেস্ট এসএমএস প্রেরিত হয়েছে (স্যান্ডবক্স মোড — ০ ক্রেডিট কাটা হয়েছে)।`
+            : `${cleanMobile} নম্বরে টেস্ট এসএমএস পাঠানো হয়েছে (${usedUnits} ক্রেডিট ব্যবহৃত)।`,
           'success'
         );
       }
@@ -205,7 +218,9 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
             {smsRemaining.toLocaleString('en-US')}
           </div>
           <div className="mt-1.5 text-[11px] font-semibold">
-            {!globalSmsOn ? (
+            {!smsConfigured ? (
+              <span className="text-slate-500 dark:text-slate-400">গেটওয়ে সেট করা হয়নি</span>
+            ) : !globalSmsOn ? (
               <span className="text-rose-600 dark:text-rose-400">কেন্দ্রীয় সার্ভিস বন্ধ</span>
             ) : !quota?.sms_enabled ? (
               <span className="text-rose-600 dark:text-rose-400">সুপার এডমিন কর্তৃক বন্ধ</span>
@@ -239,7 +254,9 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
             {waRemaining.toLocaleString('en-US')}
           </div>
           <div className="mt-1.5 text-[11px] font-semibold">
-            {!globalWaOn ? (
+            {!waConfigured ? (
+              <span className="text-slate-500 dark:text-slate-400">গেটওয়ে সেট করা হয়নি</span>
+            ) : !globalWaOn ? (
               <span className="text-rose-600 dark:text-rose-400">কেন্দ্রীয় সার্ভিস বন্ধ</span>
             ) : !quota?.whatsapp_enabled ? (
               <span className="text-slate-500 dark:text-slate-400">সুপার এডমিন কর্তৃক বন্ধ</span>
@@ -376,7 +393,9 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
           <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
-              {!smsEnabled
+              {!smsConfigured
+                ? 'কেন্দ্রীয় মাস্টার SMS গেটওয়ে এখনো সেট করা হয়নি। সুপার এডমিন কনসোল থেকে API যুক্ত করুন।'
+                : !smsEnabled
                 ? 'আপনার প্রতিষ্ঠানের SMS সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে।'
                 : 'SMS ব্যালেন্স শেষ হয়ে গেছে। নতুন SMS প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।'}
             </span>

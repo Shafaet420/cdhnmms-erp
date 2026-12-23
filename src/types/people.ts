@@ -6,7 +6,8 @@ export interface Student {
   permissions?: string[];
   id: string;
   institution_id: string;
-  student_id: string; // e.g. "STD-2026-001"
+  student_id: string; // e.g. "STD-001-2026-001"
+  legacy_student_id?: string; // Preserved prior ID for alias login/search after unification
   admission_no: string;
   roll_no: string;
   name_bn: string;
@@ -73,7 +74,8 @@ export interface Teacher {
   permissions?: string[];
   id: string;
   institution_id: string;
-  teacher_id: string; // e.g. "TCH-2026-01"
+  teacher_id: string; // e.g. "TCH-001-2026-001"
+  legacy_teacher_id?: string; // Preserved prior ID for alias login/search after unification
   name_bn: string;
   name_en: string;
   designation: string;
@@ -103,7 +105,8 @@ export interface Staff {
   permissions?: string[];
   id: string;
   institution_id: string;
-  employee_id: string;
+  employee_id: string; // e.g. "STF-001-2026-001"
+  legacy_employee_id?: string; // Preserved prior ID for alias login/search after unification
   name_bn: string;
   name_en: string;
   designation: string;

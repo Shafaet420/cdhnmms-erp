@@ -1,5 +1,6 @@
 import { Student, Teacher, Staff, AdmissionApplication } from '../../types';
 import { initialGuardians } from '../../mock/initialData';
+import { formatDynamicInstitutionCode3 } from '../../utils/studentIdGenerator';
 
 export const resolveInstCode = (id?: string | number | null): string => {
   if (!id) return 'inst-001';
@@ -61,20 +62,18 @@ export const normalizeStudent = (raw: any): Student => {
   const photoUrl =
     rawPhoto && !rawPhoto.toLowerCase().startsWith('data:image/svg') ? rawPhoto : defaultAvatar;
 
+  const resolvedInstPreview = resolveInstCode(raw.institution_id || meta.institution_id || raw.institutionId || 'inst-001');
+  const isInst001Seed = resolvedInstPreview === 'inst-001';
+  const isSeed001 = rawId === 'std-001' || (isInst001Seed && studentId.endsWith('-001'));
+  const isSeed002 = rawId === 'std-002' || (isInst001Seed && studentId.endsWith('-002'));
+  const isSeed003 = rawId === 'std-003' || (isInst001Seed && studentId.endsWith('-003'));
+  const isSeed004 = rawId === 'std-004' || (isInst001Seed && studentId.endsWith('-004'));
+
   let guardianId = raw.guardian_id || meta.guardian_id;
-  if (
-    !guardianId ||
-    (guardianId === 'grd-001' &&
-      (rawId === 'std-002' ||
-        rawId === 'std-003' ||
-        rawId === 'std-004' ||
-        studentId.includes('002') ||
-        studentId.includes('003') ||
-        studentId.includes('004')))
-  ) {
-    if (rawId === 'std-002' || studentId.includes('002')) guardianId = 'grd-002';
-    else if (rawId === 'std-003' || studentId.includes('003')) guardianId = 'grd-003';
-    else if (rawId === 'std-004' || studentId.includes('004')) guardianId = 'grd-004';
+  if (!guardianId || (guardianId === 'grd-001' && (isSeed002 || isSeed003 || isSeed004))) {
+    if (isSeed002) guardianId = 'grd-002';
+    else if (isSeed003) guardianId = 'grd-003';
+    else if (isSeed004) guardianId = 'grd-004';
     else guardianId = guardianId || 'grd-001';
   }
 
@@ -84,22 +83,21 @@ export const normalizeStudent = (raw: any): Student => {
   let motherName = raw.mother_name || meta.mother_name || meta.mother_name_bn || raw.mother_name_bn || '';
 
   const isErroneousDefaultFather =
-    rawId !== 'std-001' && !studentId.includes('001') && fatherName === 'মোঃ রফিকুল ইসলাম';
+    !isSeed001 && fatherName === 'মোঃ রফিকুল ইসলাম';
   const isErroneousDefaultMother =
-    rawId !== 'std-001' &&
-    !studentId.includes('001') &&
+    !isSeed001 &&
     (motherName === 'মোসাঃ ফাতেমা বেগম' || motherName === 'মোসাম্মৎ আয়েশা বেগম');
 
   if (!fatherName || isErroneousDefaultFather) {
     if (matchedGuardian?.father_name_bn) {
       fatherName = matchedGuardian.father_name_bn;
-    } else if (rawId === 'std-001' || studentId.includes('001')) {
+    } else if (isSeed001) {
       fatherName = 'মোঃ রফিকুল ইসলাম';
-    } else if (rawId === 'std-002' || studentId.includes('002')) {
+    } else if (isSeed002) {
       fatherName = 'মাওলানা মাহমুদ উল্লাহ';
-    } else if (rawId === 'std-003' || studentId.includes('003')) {
+    } else if (isSeed003) {
       fatherName = 'মোঃ দেলোয়ার হোসেন';
-    } else if (rawId === 'std-004' || studentId.includes('004')) {
+    } else if (isSeed004) {
       fatherName = 'মুহাম্মদ জামিলুর রহমান';
     }
   }
@@ -107,13 +105,13 @@ export const normalizeStudent = (raw: any): Student => {
   if (!motherName || isErroneousDefaultMother) {
     if (matchedGuardian?.mother_name_bn) {
       motherName = matchedGuardian.mother_name_bn;
-    } else if (rawId === 'std-001' || studentId.includes('001')) {
+    } else if (isSeed001) {
       motherName = 'মোসাম্মৎ আয়েশা বেগম';
-    } else if (rawId === 'std-002' || studentId.includes('002')) {
+    } else if (isSeed002) {
       motherName = 'ফাতেমা আক্তার';
-    } else if (rawId === 'std-003' || studentId.includes('003')) {
+    } else if (isSeed003) {
       motherName = 'নাজমা পারভীন';
-    } else if (rawId === 'std-004' || studentId.includes('004')) {
+    } else if (isSeed004) {
       motherName = 'মোসাম্মৎ রাবেয়া বসরী';
     }
   }
@@ -124,7 +122,7 @@ export const normalizeStudent = (raw: any): Student => {
     matchedGuardian?.mobile ||
     raw.mobile ||
     meta.mobile ||
-    '01819876543';
+    '';
   const resolvedStudentInstId = resolveInstCode(raw.institution_id || meta.institution_id || raw.institutionId || 'inst-001');
   const defaultInstAddress =
     resolvedStudentInstId === 'inst-002'
@@ -149,6 +147,9 @@ export const normalizeStudent = (raw: any): Student => {
     id: String(meta.id || raw.id || `std-${Date.now()}`),
     institution_id: resolvedStudentInstId,
     student_id: studentId,
+    ...(raw.legacy_student_id || meta.legacy_student_id
+      ? { legacy_student_id: String(raw.legacy_student_id || meta.legacy_student_id) }
+      : {}),
     name_bn: fullNameBn,
     name_en: fullNameEn,
     name_ar: raw.name_ar || meta.name_ar || '',
@@ -216,22 +217,14 @@ export const normalizeTeacher = (raw: any): Teacher => {
   const nameEn =
     meta.name_en || raw.name_en || raw.fullNameEn || meta.fullNameEn || nameBn || 'Faculty Member';
   const instId = resolveInstCode(meta.institution_id || raw.institution_id || raw.institutionId || 'inst-001');
-  const instPrefix =
-    instId === 'inst-002'
-      ? 'DUQ'
-      : instId === 'inst-003'
-      ? 'AHCA'
-      : instId === 'inst-004'
-      ? 'LIKG'
-      : instId === 'inst-005'
-      ? 'CMPTI'
-      : 'CDH';
+  const instCode3 = formatDynamicInstitutionCode3(instId);
+  const currentYr = new Date().getFullYear();
   const teacherId =
     raw.teacherId ||
     raw.teacher_id ||
     meta.teacher_id ||
     meta.teacherId ||
-    `${instPrefix}-TCH-${String(raw.id || '001').padStart(3, '0')}`;
+    `TCH-${instCode3}-${currentYr}-${String(raw.id || '001').replace(/\D/g, '').slice(-3).padStart(3, '0')}`;
   const isNonMadrasa = ['inst-003', 'inst-004', 'inst-005'].includes(instId);
   const defaultClassId = getDefaultClassIdForInst(instId);
   const designation =
@@ -275,6 +268,9 @@ export const normalizeTeacher = (raw: any): Teacher => {
     id: String(meta.id || raw.id || `tch-${Date.now()}`),
     institution_id: instId,
     teacher_id: teacherId,
+    ...(raw.legacy_teacher_id || meta.legacy_teacher_id
+      ? { legacy_teacher_id: String(raw.legacy_teacher_id || meta.legacy_teacher_id) }
+      : {}),
     role: raw.role || meta.role || 'teacher',
     roles: raw.roles || meta.roles || (raw.role ? [raw.role] : ['teacher']),
     ...(raw.is_principal !== undefined || meta.is_principal !== undefined
@@ -309,13 +305,16 @@ export const normalizeTeacher = (raw: any): Teacher => {
 
 export const normalizeStaff = (raw: any): Staff => {
   const meta = raw.metaPayload || raw.meta_payload || {};
+  const resolvedStaffInstId = resolveInstCode(meta.institution_id || raw.institution_id || raw.institutionId || 'inst-001');
+  const instCode3 = formatDynamicInstitutionCode3(resolvedStaffInstId);
+  const currentYr = new Date().getFullYear();
   const staffId =
     raw.employee_id ||
     meta.employee_id ||
     raw.staffId ||
     raw.staff_id ||
     meta.staff_id ||
-    `STF-${raw.id || '001'}`;
+    `STF-${instCode3}-${currentYr}-${String(raw.id || '001').replace(/\D/g, '').slice(-3).padStart(3, '0')}`;
   const resolvedPhoto =
     meta.photo_url !== undefined
       ? meta.photo_url
@@ -327,8 +326,11 @@ export const normalizeStaff = (raw: any): Staff => {
     ...raw,
     ...meta,
     id: String(meta.id || raw.id || `stf-${Date.now()}`),
-    institution_id: resolveInstCode(meta.institution_id || raw.institution_id || raw.institutionId || 'inst-001'),
+    institution_id: resolvedStaffInstId,
     employee_id: staffId,
+    ...(raw.legacy_employee_id || meta.legacy_employee_id
+      ? { legacy_employee_id: String(raw.legacy_employee_id || meta.legacy_employee_id) }
+      : {}),
     role: raw.role || meta.role || 'office_staff',
     roles: raw.roles || meta.roles || (raw.role ? [raw.role] : ['office_staff']),
     permissions: raw.permissions || meta.permissions || [],

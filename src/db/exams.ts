@@ -551,3 +551,13 @@ export async function createExamMarks(dataArray: any[], tenantId?: string | numb
     return results.length > 0 ? results : enrichedData;
   });
 }
+
+export function getMemoryMarksSnapshot(): any[] {
+  return [...memoryMarks];
+}
+
+export async function replaceMemoryMarksSnapshot(next: any[]): Promise<void> {
+  memoryMarks = Array.isArray(next) ? [...next] : [];
+  await persistCollectionAsync('exam_marks', memoryMarks);
+}
+

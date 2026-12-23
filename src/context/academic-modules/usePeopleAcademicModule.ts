@@ -51,7 +51,11 @@ export function usePeopleAcademicModule(params: UsePeopleAcademicParams) {
       };
 
       if (item.item_type === 'student' && item.item_data) {
-        unmarkDeletedIds(DELETED_STUDENT_IDS_KEY, [item.item_data.id, item.item_data.student_id]);
+        unmarkDeletedIds(DELETED_STUDENT_IDS_KEY, [
+          item.item_data.id,
+          item.item_data.student_id,
+          item.item_data.legacy_student_id,
+        ]);
         studentMod.setStudents((prev) => {
           if (prev.some((s) => s.id === item.item_data.id)) return prev;
           return [item.item_data, ...prev];
@@ -81,7 +85,11 @@ export function usePeopleAcademicModule(params: UsePeopleAcademicParams) {
           mobile: item.item_data.mobile,
         });
       } else if (item.item_type === 'teacher' && item.item_data) {
-        unmarkDeletedIds(DELETED_TEACHER_IDS_KEY, [item.item_data.id, item.item_data.teacher_id]);
+        unmarkDeletedIds(DELETED_TEACHER_IDS_KEY, [
+          item.item_data.id,
+          item.item_data.teacher_id,
+          item.item_data.legacy_teacher_id,
+        ]);
         teacherMod.setTeachers((prev) => {
           if (prev.some((t) => t.id === item.item_data.id)) return prev;
           return [item.item_data, ...prev];
@@ -91,7 +99,11 @@ export function usePeopleAcademicModule(params: UsePeopleAcademicParams) {
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...item.item_data, institution_id: targetInstId }),
+            body: JSON.stringify({
+              ...item.item_data,
+              institution_id: targetInstId,
+              _preserve_teacher_id: true,
+            }),
           },
           targetInstId
         ).catch((err) => console.warn('API sync fallback:', err));
@@ -102,7 +114,11 @@ export function usePeopleAcademicModule(params: UsePeopleAcademicParams) {
           mobile: item.item_data.mobile,
         });
       } else if (item.item_type === 'staff' && item.item_data) {
-        unmarkDeletedIds(DELETED_STAFF_IDS_KEY, [item.item_data.id, item.item_data.employee_id]);
+        unmarkDeletedIds(DELETED_STAFF_IDS_KEY, [
+          item.item_data.id,
+          item.item_data.employee_id,
+          item.item_data.legacy_employee_id,
+        ]);
         staffMod.setStaffList((prev: any[]) => {
           if (prev.some((s: any) => s.id === item.item_data.id)) return prev;
           return [item.item_data, ...prev];
@@ -112,7 +128,11 @@ export function usePeopleAcademicModule(params: UsePeopleAcademicParams) {
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...item.item_data, institution_id: targetInstId }),
+            body: JSON.stringify({
+              ...item.item_data,
+              institution_id: targetInstId,
+              _preserve_staff_id: true,
+            }),
           },
           targetInstId
         ).catch((err) => console.warn('API sync fallback:', err));

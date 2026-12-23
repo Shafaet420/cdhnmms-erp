@@ -65,7 +65,7 @@ export const StudentAddModal: React.FC<StudentAddModalProps> = ({
           <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
             <Sparkles className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
             <div className="text-[11px] leading-relaxed">
-              <strong>স্বয়ংক্রিয় ইউজার ও মেসেজ:</strong> শিক্ষার্থী ভর্তি সম্পন্ন হওয়ার সাথে সাথে স্টুডেন্ট আইডি দিয়ে অটো ইউজার একাউন্ট তৈরি হবে। মোবাইল নম্বরটি হবে ডিফল্ট পাসওয়ার্ড এবং তৎক্ষণাৎ মোবাইলে কনফার্মেশন এসএমএস চলে যাবে।
+              <strong>স্বয়ংক্রিয় ইউজার ও মেসেজ:</strong> শিক্ষার্থী ভর্তি সম্পন্ন হওয়ার সাথে সাথে স্টুডেন্ট আইডি ও অভিভাবকের মোবাইল নম্বর দিয়ে অটো লগইন ইউজার একাউন্ট তৈরি হবে। নিরাপদ ৬-অঙ্কের গোপন পিন স্বয়ংক্রিয়ভাবে তৈরি হবে এবং তৎক্ষণাৎ মোবাইলে কনফার্মেশন এসএমএস চলে যাবে।
             </div>
           </div>
 
@@ -143,7 +143,7 @@ export const StudentAddModal: React.FC<StudentAddModalProps> = ({
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">অভিভাবকের মোবাইল (ডিফল্ট পাসওয়ার্ড) *</label>
+              <label className="block font-semibold mb-1">অভিভাবকের মোবাইল (লগইন ইউজার আইডি ও SMS) *</label>
               <input
                 type="text"
                 required

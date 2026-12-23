@@ -426,4 +426,14 @@ export async function deleteAdmission(id: string, tenantId?: string | number) {
   });
 }
 
+export function getMemoryAdmissionsSnapshot(): any[] {
+  return [...memoryAdmissions];
+}
+
+export async function replaceMemoryAdmissionsSnapshot(next: any[]): Promise<void> {
+  memoryAdmissions = Array.isArray(next) ? [...next] : [];
+  await persistCollectionAsync('admissions', memoryAdmissions);
+}
+
+
 

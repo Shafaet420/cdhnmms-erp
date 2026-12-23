@@ -69,6 +69,7 @@ export const ALLOWED_STUDENT_WRITE_FIELDS = new Set([
   'tc_due_acknowledged',
   'tc_unpaid_amount_at_issue',
   'login_disabled',
+  'legacy_student_id',
   '_auto_roll',
   '_preserve_student_id',
 ]);
@@ -113,7 +114,14 @@ export function validateAndNormalizeStudentInput(
 
   for (const [key, value] of Object.entries(body)) {
     if (!ALLOWED_STUDENT_WRITE_FIELDS.has(key)) continue;
-    if (mode === 'update' && (key === 'id' || key === 'student_id' || key === '_auto_roll' || key === '_preserve_student_id')) {
+    if (
+      mode === 'update' &&
+      (key === 'id' ||
+        key === 'student_id' ||
+        key === 'legacy_student_id' ||
+        key === '_auto_roll' ||
+        key === '_preserve_student_id')
+    ) {
       continue;
     }
     cleaned[key] = value;
@@ -215,12 +223,20 @@ export function validateAndNormalizeStudentInput(
     cleaned.roll_no = String(cleaned.roll_no || '').trim().slice(0, 20);
   }
 
-  if (cleaned.email !== undefined && String(cleaned.email || '').trim()) {
-    const email = String(cleaned.email).trim().slice(0, 180);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return { ok: false, error: 'সঠিক ইমেইল ঠিকানা প্রদান করুন।' };
+  if (cleaned.legacy_student_id !== undefined) {
+    cleaned.legacy_student_id = String(cleaned.legacy_student_id || '').trim().slice(0, 64);
+  }
+
+  if (cleaned.email !== undefined) {
+    const email = String(cleaned.email || '').trim().slice(0, 180);
+    if (email) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return { ok: false, error: 'সঠিক ইমেইল ঠিকানা প্রদান করুন।' };
+      }
+      cleaned.email = email;
+    } else {
+      cleaned.email = '';
     }
-    cleaned.email = email;
   }
 
   return { ok: true, data: cleaned };
@@ -714,9 +730,15 @@ const ALLOWED_EMPLOYEE_WRITE_FIELDS = new Set([
   'id',
   'teacher_id',
   'teacherId',
+  'legacy_teacher_id',
   'staff_id',
   'staffId',
   'employee_id',
+  'legacy_employee_id',
+  'session_id',
+  'academic_year',
+  '_preserve_teacher_id',
+  '_preserve_staff_id',
   'name_bn',
   'name_en',
   'name_ar',
@@ -792,9 +814,13 @@ export function validateAndNormalizeEmployeeInput(
       (key === 'id' ||
         key === 'teacher_id' ||
         key === 'teacherId' ||
+        key === 'legacy_teacher_id' ||
         key === 'staff_id' ||
         key === 'staffId' ||
-        key === 'employee_id')
+        key === 'employee_id' ||
+        key === 'legacy_employee_id' ||
+        key === '_preserve_teacher_id' ||
+        key === '_preserve_staff_id')
     ) {
       continue;
     }
@@ -843,12 +869,35 @@ export function validateAndNormalizeEmployeeInput(
     return { ok: false, error: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর প্রদান করা আবশ্যক।' };
   }
 
-  if (cleaned.email !== undefined && String(cleaned.email || '').trim()) {
-    const email = String(cleaned.email).trim().slice(0, 180);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return { ok: false, error: 'সঠিক ইমেইল ঠিকানা প্রদান করুন।' };
+  if (cleaned.email !== undefined) {
+    const email = String(cleaned.email || '').trim().slice(0, 180);
+    if (email) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return { ok: false, error: 'সঠিক ইমেইল ঠিকানা প্রদান করুন।' };
+      }
+      cleaned.email = email;
+    } else {
+      cleaned.email = '';
     }
-    cleaned.email = email;
+  }
+
+  if (cleaned.session_id !== undefined) {
+    cleaned.session_id = String(cleaned.session_id || '').trim().slice(0, 32);
+  }
+  if (cleaned.academic_year !== undefined) {
+    cleaned.academic_year = String(cleaned.academic_year || '').trim().slice(0, 32);
+  }
+  if (cleaned.legacy_teacher_id !== undefined) {
+    cleaned.legacy_teacher_id = String(cleaned.legacy_teacher_id || '').trim().slice(0, 64);
+  }
+  if (cleaned.legacy_employee_id !== undefined) {
+    cleaned.legacy_employee_id = String(cleaned.legacy_employee_id || '').trim().slice(0, 64);
+  }
+  if (cleaned._preserve_teacher_id !== undefined) {
+    cleaned._preserve_teacher_id = Boolean(cleaned._preserve_teacher_id);
+  }
+  if (cleaned._preserve_staff_id !== undefined) {
+    cleaned._preserve_staff_id = Boolean(cleaned._preserve_staff_id);
   }
 
   const rawNid = cleaned.nid ?? cleaned.nid_no ?? cleaned.national_id;
@@ -935,6 +984,8 @@ export function validateAndNormalizeEmployeeInput(
     const defaultRole = entityType === 'teacher' ? 'teacher' : 'office_staff';
     const isBlockedTopRole = (r: string) =>
       !options.allowTopAdminRoles && (r === 'institution_admin' || r === 'principal');
+    const isValidEmployeeRole = (r: string) =>
+      ALLOWED_EMPLOYEE_ROLES.has(r) || (r === 'super_admin' && Boolean(options.allowSuperAdminRole));
     const sanitizeRole = (r: string) => {
       if (r === 'super_admin' && !options.allowSuperAdminRole) return defaultRole;
       if (isBlockedTopRole(r)) return defaultRole;
@@ -942,6 +993,12 @@ export function validateAndNormalizeEmployeeInput(
     };
     if (cleaned.role !== undefined) {
       const reqRole = String(cleaned.role || defaultRole).trim() || defaultRole;
+      if (reqRole === 'student' || reqRole === 'guardian' || (!isValidEmployeeRole(reqRole) && reqRole !== 'super_admin')) {
+        return {
+          ok: false,
+          error: 'শিক্ষক বা স্টাফের জন্য শিক্ষার্থী/অভিভাবক বা অবৈধ সিস্টেম রোল নির্ধারণ করা যাবে না।',
+        };
+      }
       if (isBlockedTopRole(reqRole)) {
         return {
           ok: false,
@@ -952,6 +1009,12 @@ export function validateAndNormalizeEmployeeInput(
     }
     if (Array.isArray(cleaned.roles)) {
       const rawRoles = cleaned.roles.map((r: unknown) => String(r || '').trim()).filter(Boolean);
+      if (rawRoles.some((r) => r === 'student' || r === 'guardian' || (!isValidEmployeeRole(r) && r !== 'super_admin'))) {
+        return {
+          ok: false,
+          error: 'শিক্ষক বা স্টাফের জন্য শিক্ষার্থী/অভিভাবক বা অবৈধ সিস্টেম রোল নির্ধারণ করা যাবে না।',
+        };
+      }
       if (rawRoles.some((r) => isBlockedTopRole(r))) {
         return {
           ok: false,
@@ -964,4 +1027,32 @@ export function validateAndNormalizeEmployeeInput(
 
   return { ok: true, data: cleaned };
 }
+
+export const ALLOWED_EMPLOYEE_ROLES = new Set([
+  'institution_admin',
+  'principal',
+  'vice_principal',
+  'madrasa_admin',
+  'nurani_admin',
+  'hifz_admin',
+  'school_admin',
+  'cadet_admin',
+  'coaching_admin',
+  'branch_admin',
+  'academic_incharge',
+  'office_staff',
+  'admission_officer',
+  'teacher',
+  'accountant',
+  'exam_controller',
+  'librarian',
+  'hostel_super',
+]);
+
+export const ALLOWED_SYSTEM_ROLES = new Set([
+  'super_admin',
+  ...ALLOWED_EMPLOYEE_ROLES,
+  'student',
+  'guardian',
+]);
 

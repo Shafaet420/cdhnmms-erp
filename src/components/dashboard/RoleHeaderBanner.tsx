@@ -39,7 +39,12 @@ export const RoleHeaderBanner: React.FC<RoleHeaderBannerProps> = ({ role }) => {
     guardian: { bn: 'অভিভাবক পোর্টাল', en: 'Guardian Portal', icon: '👨‍👩‍👦', badgeColor: 'bg-amber-500/20 text-amber-200 border-amber-400/30' },
   };
 
-  const currentRoleInfo = roleLabels[role] || roleLabels.institution_admin;
+  const currentRoleInfo = roleLabels[role] || {
+    bn: 'ব্যবহারকারী',
+    en: 'User',
+    icon: '👤',
+    badgeColor: 'bg-slate-500/20 text-slate-200 border-slate-400/30',
+  };
 
   const todayDateString = new Date().toLocaleDateString('bn-BD', {
     weekday: 'long',
@@ -55,13 +60,10 @@ export const RoleHeaderBanner: React.FC<RoleHeaderBannerProps> = ({ role }) => {
 
   const resolvedBannerUserName =
     !isPlatformSuperAdmin &&
-    (role === 'principal' ||
-      role === 'institution_admin' ||
-      currentUserDetails?.role === 'principal' ||
-      (Array.isArray(currentUserDetails?.roles) && currentUserDetails.roles.includes('principal'))) &&
+    (role === 'principal' || role === 'institution_admin') &&
     institution?.principal_name
       ? `${institution.principal_name} (${institution.principal_designation || currentRoleInfo.bn})`
-      : currentUserDetails?.name || institution?.principal_name || 'ব্যবহারকারী';
+      : currentUserDetails?.name || 'ব্যবহারকারী';
 
   return (
     <div className="bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-950 text-white p-5 sm:p-6 rounded-3xl shadow-xl border border-emerald-600/30 relative overflow-hidden">

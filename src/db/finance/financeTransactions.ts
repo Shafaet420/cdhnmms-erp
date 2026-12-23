@@ -197,3 +197,13 @@ export async function deleteTransaction(id: string, tenantId?: string | number) 
     }
   });
 }
+
+export function getMemoryTransactionsSnapshot(): any[] {
+  return [...memoryTransactions];
+}
+
+export async function replaceMemoryTransactionsSnapshot(next: any[]): Promise<void> {
+  memoryTransactions = Array.isArray(next) ? [...next] : [];
+  await persistCollectionAsync('transactions', memoryTransactions);
+}
+

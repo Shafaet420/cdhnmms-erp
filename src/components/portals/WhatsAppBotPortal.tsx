@@ -8,7 +8,7 @@ import {
   fetchWithAuthRetry,
   invalidateSettingsBundleCache,
 } from '../../utils/safeStorage';
-import { Send, Smartphone, Sparkles, Settings } from 'lucide-react';
+import { Send, Smartphone, Sparkles, Settings, History } from 'lucide-react';
 import {
   BotConfigState,
   BotTriggerItem,
@@ -21,6 +21,7 @@ import {
   WhatsAppBotSettingsTab,
   WhatsAppTriggersTab,
 } from './whatsapp-bot/WhatsAppTriggersAndSettingsTabs';
+import { WhatsAppDeliveryLogsTab } from './whatsapp-bot/WhatsAppDeliveryLogsTab';
 import { AccessDeniedShield } from '../common/AccessDeniedShield';
 import { isMadrasaCategory } from '../../utils/institutionCategory';
 
@@ -41,6 +42,8 @@ const WHATSAPP_BOT_ADMIN_ROLES = [
 const WHATSAPP_BOT_ALLOWED_ROLES = [
   ...WHATSAPP_BOT_ADMIN_ROLES,
   'office_staff',
+  'accountant',
+  'admission_officer',
 ];
 
 export const WhatsAppBotPortal: React.FC = () => {
@@ -57,12 +60,18 @@ export const WhatsAppBotPortal: React.FC = () => {
     navigateToSuperAdminTab,
     setCurrentView,
   } = useERP();
-  const effectiveBotRoles = Array.isArray(currentUserRoles) && currentUserRoles.length > 0
-    ? currentUserRoles
-    : currentUserRole
-    ? [currentUserRole]
-    : [];
-  const canManageBotSettings = effectiveBotRoles.some((r) => WHATSAPP_BOT_ADMIN_ROLES.includes(String(r)));
+  const activeRole = String(currentUserRole || '').trim().toLowerCase();
+  const isSuperAdmin = Boolean(
+    currentUserDetails &&
+      (activeRole === 'super_admin' ||
+        (currentUserDetails.type === 'admin' && currentUserDetails.id === 'admin'))
+  );
+  const canManageBotSettings = Boolean(
+    currentUserDetails && (isSuperAdmin || WHATSAPP_BOT_ADMIN_ROLES.includes(activeRole))
+  );
+  const canAccessWhatsAppBot = Boolean(
+    currentUserDetails && (isSuperAdmin || WHATSAPP_BOT_ALLOWED_ROLES.includes(activeRole))
+  );
   const {
     students = [],
     classes = [],
@@ -74,21 +83,9 @@ export const WhatsAppBotPortal: React.FC = () => {
   } = useAcademic();
   const { invoices = [] } = useFinance();
 
-  const effectiveRoles = [currentUserRole, ...(Array.isArray(currentUserRoles) ? currentUserRoles : [])].map((r) =>
-    String(r || '')
-  );
-  const isSuperAdmin = Boolean(
-    currentUserDetails &&
-      (effectiveRoles.includes('super_admin') ||
-        (currentUserDetails.type === 'admin' && currentUserDetails.id === 'admin'))
-  );
-  const canAccessWhatsAppBot = Boolean(
-    currentUserDetails && (isSuperAdmin || effectiveRoles.some((r) => WHATSAPP_BOT_ALLOWED_ROLES.includes(r)))
-  );
-
   const isMadrasa = isMadrasaCategory(institution?.category);
 
-  const [activeTab, setActiveTab] = useState<'simulator' | 'automated_triggers' | 'bot_settings'>('simulator');
+  const [activeTab, setActiveTab] = useState<'simulator' | 'automated_triggers' | 'delivery_logs' | 'bot_settings'>('simulator');
   const [selectedSimStudentId, setSelectedSimStudentId] = useState<string>(students[0]?.id || '');
 
   // Chat Simulator State
@@ -221,11 +218,19 @@ export const WhatsAppBotPortal: React.FC = () => {
       .then((json) => {
         if (!isMounted || !json?.success || !json?.data) return;
         const info = json.data;
-        const statusLabel = info.webhook_verified_token_configured
-          ? info.live_api_configured
-            ? 'Active & Verified (Live Cloud API)'
-            : 'Webhook Ready (Sandbox Outbound)'
-          : 'Not Configured (WHATSAPP_WEBHOOK_VERIFY_TOKEN সেট করুন)';
+        const verifyConfigured = Boolean(
+          info.webhook_verify_configured ?? info.webhook_verified_token_configured
+        );
+        const cloudConfigured = Boolean(info.cloud_api_configured ?? info.live_api_configured);
+        const statusLabel =
+          info.status_label ||
+          (verifyConfigured
+            ? cloudConfigured
+              ? 'Live & Connected'
+              : 'Webhook Ready (Sandbox Outbound)'
+            : cloudConfigured
+            ? 'Outbound Live (Webhook Verify Token Pending)'
+            : 'Sandbox Mode (Master API Unconfigured)');
         setBotConfigRaw((prev) => ({
           ...prev,
           webhookStatus: statusLabel,
@@ -323,6 +328,17 @@ export const WhatsAppBotPortal: React.FC = () => {
       `"${target.name}" ${!target.isActive ? 'সক্রিয়' : 'স্থগিত'} করা হয়েছে।`,
       'info'
     );
+  };
+
+  const handleUpdateTriggerTemplate = (
+    triggerId: string,
+    patch: { metaTemplateName?: string; metaTemplateLang?: string }
+  ) => {
+    if (!canManageBotSettings) return;
+    const prevSnapshot = { botConfig, triggers };
+    const nextTriggers = triggers.map((t) => (t.id === triggerId ? { ...t, ...patch } : t));
+    setTriggers(nextTriggers);
+    void persistBotPayload(botConfig, nextTriggers, true, prevSnapshot);
   };
 
   const handleSendMessage = (textToSend?: string) => {
@@ -445,14 +461,31 @@ export const WhatsAppBotPortal: React.FC = () => {
           .replace(/\[পেমেন্ট লিংক\]/g, `${portalBase}/#/pay/${s.roll_no || s.student_id}`)
           .replace(/\[লিংক\]/g, portalBase);
 
+        const metaTplName = String(trg.metaTemplateName || '').trim();
+        const metaTplLang = String(trg.metaTemplateLang || 'bn').trim();
+        const studentName = s.name_bn || s.name_en || 'শিক্ষার্থী';
+
         return {
           to: phone,
+          recipient_name: studentName,
+          trigger_type: trg.name,
           message:
             rendered.trim() ||
-            `আসসালামু আলাইকুম, ${institution.name_bn}-এর পক্ষ থেকে "${trg.name}" বিজ্ঞপ্তি (${s.name_bn})।`,
+            `আসসালামু আলাইকুম, ${institution.name_bn}-এর পক্ষ থেকে "${trg.name}" বিজ্ঞপ্তি (${studentName})।`,
+          ...(metaTplName
+            ? {
+                template_name: metaTplName,
+                template_lang: metaTplLang,
+                template_params: [
+                  studentName,
+                  String(s.roll_no || s.student_id || '—'),
+                  institution.name_bn || 'প্রতিষ্ঠান',
+                ],
+              }
+            : {}),
         };
       })
-      .filter((item): item is { to: string; message: string } => Boolean(item));
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
     if (batchItems.length === 0) {
       showToast(`ℹ️ "${trg.name}" পাঠানোর জন্য বর্তমানে কোনো বৈধ প্রাপক মোবাইল নম্বর পাওয়া যায়নি।`, 'info');
@@ -460,15 +493,22 @@ export const WhatsAppBotPortal: React.FC = () => {
     }
 
     const waQuota = tenantMessagingSummary?.quota;
-    const globalWaOn = tenantMessagingSummary?.global_whatsapp_enabled ?? true;
-    if (!globalWaOn || waQuota?.whatsapp_enabled === false) {
+    if (!tenantMessagingSummary?.whatsapp_configured) {
+      showToast(
+        'কেন্দ্রীয় WhatsApp গেটওয়ে এখনো সেট করা হয়নি। সুপার এডমিন প্যানেল থেকে API কনফিগার করুন।',
+        'warning'
+      );
+      return;
+    }
+    const globalWaOn = Boolean(tenantMessagingSummary?.global_whatsapp_enabled);
+    if (!globalWaOn || !waQuota?.whatsapp_enabled) {
       showToast(
         'আপনার প্রতিষ্ঠানের WhatsApp সার্ভিস বর্তমানে সুপার এডমিন কর্তৃক বন্ধ রয়েছে। চালু করতে সুপার এডমিনের সাথে যোগাযোগ করুন।',
         'warning'
       );
       return;
     }
-    if (waQuota && waQuota.whatsapp_remaining <= 0) {
+    if (waQuota.whatsapp_remaining <= 0) {
       showToast('আপনার WhatsApp ব্যালেন্স শূন্য। নতুন প্যাক নিতে সুপার এডমিনের সাথে যোগাযোগ করুন।', 'warning');
       return;
     }
@@ -558,8 +598,10 @@ export const WhatsAppBotPortal: React.FC = () => {
               <span>কেন্দ্রীয় হোয়াটসঅ্যাপ ক্লাউড সার্ভিস</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
-                {tenantMessagingSummary?.global_whatsapp_enabled === false ||
-                tenantMessagingSummary?.quota?.whatsapp_enabled === false
+                {!tenantMessagingSummary?.whatsapp_configured
+                  ? 'স্ট্যাটাস: গেটওয়ে সেট করা হয়নি'
+                  : tenantMessagingSummary?.global_whatsapp_enabled === false ||
+                    tenantMessagingSummary?.quota?.whatsapp_enabled === false
                   ? 'স্ট্যাটাস: বন্ধ (সুপার এডমিন নিয়ন্ত্রিত)'
                   : `বাকি WhatsApp ব্যালেন্স: ${Number(
                       tenantMessagingSummary?.quota?.whatsapp_remaining ?? 0
@@ -596,6 +638,17 @@ export const WhatsAppBotPortal: React.FC = () => {
             >
               <Send className="w-4 h-4" />
               স্বয়ংক্রিয় ট্রিগার ও ব্রডকাস্ট
+            </button>
+            <button
+              onClick={() => setActiveTab('delivery_logs')}
+              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                activeTab === 'delivery_logs'
+                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30 border border-emerald-400'
+                  : 'bg-white/10 hover:bg-white/20 text-emerald-200 border border-white/10'
+              }`}
+            >
+              <History className="w-4 h-4" />
+              ডেলিভারি লগ
             </button>
             {canManageBotSettings && (
               <button
@@ -638,10 +691,14 @@ export const WhatsAppBotPortal: React.FC = () => {
       {activeTab === 'automated_triggers' && (
         <WhatsAppTriggersTab
           triggers={triggers}
+          canManageBotSettings={canManageBotSettings}
           onSimulateTrigger={handleSimulateTrigger}
           onToggleTrigger={handleToggleTrigger}
+          onUpdateTriggerTemplate={handleUpdateTriggerTemplate}
         />
       )}
+
+      {activeTab === 'delivery_logs' && <WhatsAppDeliveryLogsTab institutionId={currentInstId} />}
 
       {activeTab === 'bot_settings' && canManageBotSettings && (
         <WhatsAppBotSettingsTab

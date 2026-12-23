@@ -2,9 +2,10 @@ import { useState, useEffect } from 'react';
 import { Student, Guardian } from '../../../types';
 import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialStudents, initialGuardians } from '../../../mock/initialData';
-import { normalizeStudent, getInstitutionPrefix } from '../normalizers';
+import { normalizeStudent } from '../normalizers';
 import { canDeleteTarget } from '../../../utils/deletePermissions';
 import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
+import { generateDynamicStudentId } from '../../../utils/studentIdGenerator';
 import {
   DELETED_STUDENT_IDS_KEY,
   UsePeopleAcademicParams,
@@ -45,10 +46,24 @@ export function useStudentsSubModule({
         (s) => !deletedStudentIds.has(s.id) && !deletedStudentIds.has(s.student_id)
       );
     }
+    const seedById = new Map<string, Student>(initialStudents.map((s) => [s.id, s]));
     const unique: Student[] = [];
     const seen = new Set<string>();
     for (const item of parsed) {
-      const normalized = normalizeStudent(item);
+      let normalized = normalizeStudent(item);
+      const canonicalSeed = seedById.get(normalized.id);
+      if (
+        canonicalSeed &&
+        canonicalSeed.legacy_student_id &&
+        normalized.student_id === canonicalSeed.legacy_student_id
+      ) {
+        normalized = {
+          ...normalized,
+          student_id: canonicalSeed.student_id,
+          legacy_student_id: canonicalSeed.legacy_student_id,
+          qr_token: canonicalSeed.qr_token,
+        };
+      }
       if (!seen.has(normalized.id)) {
         seen.add(normalized.id);
         unique.push(normalized);
@@ -105,21 +120,14 @@ export function useStudentsSubModule({
   ): Promise<any> => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
     const tenantStudents = students.filter((s) => (s.institution_id || 'inst-001') === targetInst);
-    const year = new Date().getFullYear();
-    const prefix = institution?.code?.split('-')[0] || getInstitutionPrefix(institution.name_en);
-    const maxSeq = tenantStudents.reduce((max, s) => {
-      const match = String(s.student_id || '').match(/(\d+)$/);
-      const num = match ? parseInt(match[1], 10) : 0;
-      return num > max ? num : max;
-    }, tenantStudents.length);
-    let nextNum = maxSeq + 1;
-    let candidateStudentId =
-      data.student_id || `${prefix}-${year}-${String(nextNum).padStart(4, '0')}`;
-    while (!data.student_id && students.some((s) => s.student_id === candidateStudentId)) {
-      nextNum += 1;
-      candidateStudentId = `${prefix}-${year}-${String(nextNum).padStart(4, '0')}`;
-    }
-    const student_id = candidateStudentId;
+    const hasExplicitStudentId = Boolean(String(data.student_id || '').trim());
+    const student_id = hasExplicitStudentId
+      ? String(data.student_id).trim()
+      : generateDynamicStudentId({
+          existingStudents: tenantStudents,
+          tenantId: targetInst,
+          sessionOrYear: data.session_id || institution?.current_session,
+        });
     const qr_token =
       data.qr_token ||
       `QR-VERIFY-${student_id}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
@@ -154,7 +162,7 @@ export function useStudentsSubModule({
       };
     }
 
-    const { _auto_roll, ...cleanStudentData } = data;
+    const { _auto_roll, _skip_sms: skipSms, ...cleanStudentData } = data;
     const rawCreatePhoto = String(cleanStudentData.photo_url || '').trim();
     const safeCreatePhoto = rawCreatePhoto.toLowerCase().startsWith('data:image/svg')
       ? ''
@@ -183,12 +191,12 @@ export function useStudentsSubModule({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              student_id: newStudent.student_id,
+              ...newStudent,
+              student_id: hasExplicitStudentId ? newStudent.student_id : undefined,
               name_bn: newStudent.name_bn,
               name_en: newStudent.name_en,
               mobile: newStudent.mobile,
               email: newStudent.email,
-              ...newStudent,
               _auto_roll: Boolean(_auto_roll),
             }),
           },
@@ -257,20 +265,42 @@ export function useStudentsSubModule({
       email: finalStudent.email,
     });
 
-    const targetMobile = finalStudent.mobile || finalStudent.guardian_mobile;
-    if (targetMobile) {
-      sendSMSNotification(
-        targetMobile,
-        finalStudent.name_bn,
-        'Admission',
-        `মুবারকবাদ! ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ ${finalStudent.name_bn}-এর ভর্তি সম্পন্ন হয়েছে। লগইন ইউজার আইডি: ${finalStudent.student_id} অথবা মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন।`
-      );
+    const targetMobile = finalStudent.guardian_mobile || finalStudent.mobile;
+    const targetInstForSms = finalStudent.institution_id || currentInstId;
+    const instShort = String(institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান')
+      .trim()
+      .slice(0, 36);
+    const stdShort = String(finalStudent.name_bn || 'শিক্ষার্থী').trim().slice(0, 28);
+
+    let smsStatusNote = skipSms
+      ? 'ব্যবহারকারীর অনুরোধে কনফার্মেশন SMS বন্ধ রাখা হয়েছে।'
+      : 'অফলাইন মোডে থাকায় SMS পাঠানো হয়নি।';
+    if (!skipSms && online && targetMobile) {
+      const smsOutcome = await Promise.resolve(
+        sendSMSNotification(
+          targetMobile,
+          finalStudent.name_bn,
+          'Admission',
+          `${instShort}: অভিনন্দন! ${stdShort} ভর্তি সম্পন্ন। রোল: ${finalStudent.roll_no}, আইডি: ${finalStudent.student_id}। পিন অফিস থেকে নিন।`,
+          { institution_id: targetInstForSms, silent: true }
+        )
+      ).catch(() => null);
+      if (smsOutcome && smsOutcome.success) {
+        smsStatusNote =
+          smsOutcome.mode === 'central_sandbox'
+            ? 'অভিভাবকের নম্বরে ভর্তি SMS প্রেরিত (স্যান্ডবক্স মোড)।'
+            : 'অভিভাবকের নম্বরে ভর্তি কনফার্মেশন SMS সফলভাবে পাঠানো হয়েছে।';
+      } else {
+        smsStatusNote = 'SMS সার্ভিস বন্ধ বা ব্যালেন্স শূন্য থাকায় কনফার্মেশন SMS পাঠানো যায়নি।';
+      }
+    } else if (!skipSms && !targetMobile) {
+      smsStatusNote = 'মোবাইল নম্বর না থাকায় SMS পাঠানো হয়নি।';
     }
 
     addPortalNotification({
       target_portal: 'admin',
-      title: 'শিক্ষার্থী অটো ইউজার সক্রিয় ও কনফার্মেশন প্রেরণ',
-      message: `নতুন শিক্ষার্থী ${finalStudent.name_bn} (আইডি: ${finalStudent.student_id})-এর অটো ইউজার ৬-অঙ্কের র‍্যান্ডম পিনসহ সক্রিয় হয়েছে।`,
+      title: 'শিক্ষার্থী অটো ইউজার সক্রিয়',
+      message: `নতুন শিক্ষার্থী ${finalStudent.name_bn} (আইডি: ${finalStudent.student_id}, রোল: ${finalStudent.roll_no})-এর অ্যাকাউন্ট সক্রিয় হয়েছে। ${smsStatusNote}`,
       type: 'system',
     });
 

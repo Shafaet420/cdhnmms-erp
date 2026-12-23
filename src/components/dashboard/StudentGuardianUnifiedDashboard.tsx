@@ -21,11 +21,17 @@ import {
   isInvoiceCancelledOrRefunded,
   isInvoicePendingVerification,
 } from '../portals/fee-finance/feeFinanceHelpers';
+import {
+  getAuthorizedStudentsForViewer,
+  isStaffOrAdminViewer,
+  resolveActiveStudent,
+} from '../portals/student-guardian/studentGuardianHelpers';
 
 export const StudentGuardianUnifiedDashboard: React.FC = () => {
   const {
     institution,
     currentUserRole,
+    currentUserRoles,
     currentUserDetails,
     selectedStudentId,
     setSelectedStudentId,
@@ -54,6 +60,13 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
 
   const { invoices = [], payStudentInvoiceOnline } = useFinance();
 
+  const canUseGuardianPerspective = useMemo(
+    () =>
+      currentUserRole === 'guardian' ||
+      isStaffOrAdminViewer(currentUserDetails, currentUserRole, currentUserRoles),
+    [currentUserDetails, currentUserRole, currentUserRoles]
+  );
+
   const [perspectiveMode, setPerspectiveMode] = useState<'guardian' | 'student'>(
     currentUserRole === 'guardian' ? 'guardian' : 'student'
   );
@@ -62,7 +75,14 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
     setPerspectiveMode(currentUserRole === 'guardian' ? 'guardian' : 'student');
   }, [currentUserRole]);
 
-  const [showAllSiblingsDemo, setShowAllSiblingsDemo] = useState(false);
+  const handleSetPerspectiveMode = (mode: 'guardian' | 'student') => {
+    if (mode === 'guardian' && !canUseGuardianPerspective) {
+      showToast('অভিভাবক ভিউ শুধুমাত্র অভিভাবক অ্যাকাউন্ট থেকে ব্যবহার করা যাবে।', 'error');
+      return;
+    }
+    setPerspectiveMode(mode);
+  };
+
   const [activeWorkspaceFilter, setActiveWorkspaceFilter] = useState<
     'all' | 'academic' | 'finance' | 'results' | 'notices'
   >('all');
@@ -81,65 +101,40 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
   const [guardianNoteInput, setGuardianNoteInput] = useState('');
   const [selectedNoticeModal, setSelectedNoticeModal] = useState<any>(null);
 
-  const isGuardianMode = perspectiveMode === 'guardian';
+  const isGuardianMode = canUseGuardianPerspective && perspectiveMode === 'guardian';
   const activeInstId = institution.id || 'inst-001';
 
-  const tenantStudents = useMemo(() => {
-    const filtered = students.filter((s) => (s.institution_id || 'inst-001') === activeInstId);
-    return filtered.length > 0 ? filtered : students;
-  }, [students, activeInstId]);
+  const authorizedStudents = useMemo(
+    () =>
+      getAuthorizedStudentsForViewer(
+        students,
+        currentUserDetails,
+        currentUserRole,
+        activeInstId,
+        currentUserRoles
+      ).map((s) => normalizeStudent(s)),
+    [students, currentUserDetails, currentUserRole, activeInstId, currentUserRoles]
+  );
 
   const resolvedBaseStudent = useMemo(() => {
-    if (selectedStudentId) {
-      const found =
-        tenantStudents.find((s) => s.id === selectedStudentId || s.student_id === selectedStudentId) ||
-        students.find((s) => s.id === selectedStudentId || s.student_id === selectedStudentId);
-      if (found) return normalizeStudent(found);
-    }
-    if (currentUserDetails) {
-      const u = currentUserDetails as any;
-      const matchFn = (s: any) =>
-        s.student_id === u.id ||
-        s.id === u.id ||
-        s.student_id === u.student_id ||
-        s.id === u.student_id ||
-        s.student_id === u.username ||
-        s.id === u.username ||
-        (u.guardian_id && s.guardian_id === u.guardian_id) ||
-        (u.mobile && (s.guardian_mobile === u.mobile || s.mobile === u.mobile));
-
-      const byDirectMatch = tenantStudents.find(matchFn) || students.find(matchFn);
-      if (byDirectMatch) return normalizeStudent(byDirectMatch);
-    }
-    return tenantStudents[0] ? normalizeStudent(tenantStudents[0]) : null;
-  }, [selectedStudentId, currentUserDetails, tenantStudents, students]);
+    const resolved = resolveActiveStudent(
+      students,
+      selectedStudentId,
+      currentUserDetails,
+      currentUserRole,
+      activeInstId,
+      currentUserRoles
+    );
+    return resolved ? normalizeStudent(resolved) : null;
+  }, [students, selectedStudentId, currentUserDetails, currentUserRole, activeInstId, currentUserRoles]);
 
   const siblingChildren = useMemo(() => {
     if (!resolvedBaseStudent) return [];
-    const u = currentUserDetails as any;
-    const baseInstId = resolvedBaseStudent.institution_id || activeInstId;
-    const baseGuardianId = resolvedBaseStudent.guardian_id;
-    const baseMobile = (resolvedBaseStudent.guardian_mobile || resolvedBaseStudent.mobile || u?.mobile || '').trim();
-
-    const matched = students.filter((raw) => {
-      const s = normalizeStudent(raw);
-      if ((s.institution_id || 'inst-001') !== baseInstId) return false;
-      if (s.id === resolvedBaseStudent.id) return true;
-      if (baseGuardianId && s.guardian_id === baseGuardianId) return true;
-      if (baseMobile && baseMobile !== '--' && (s.guardian_mobile === baseMobile || s.mobile === baseMobile)) {
-        return true;
-      }
-      if (Array.isArray(u?.student_ids) && (u.student_ids.includes(s.id) || u.student_ids.includes(s.student_id))) {
-        return true;
-      }
-      return false;
-    });
-
-    if (showAllSiblingsDemo && matched.length < 2) {
-      return tenantStudents.slice(0, 3).map((s) => normalizeStudent(s));
+    if (currentUserRole === 'student' && !isStaffOrAdminViewer(currentUserDetails, currentUserRole, currentUserRoles)) {
+      return [resolvedBaseStudent];
     }
-    return matched.map((s) => normalizeStudent(s));
-  }, [resolvedBaseStudent, currentUserDetails, students, tenantStudents, activeInstId, showAllSiblingsDemo]);
+    return authorizedStudents;
+  }, [resolvedBaseStudent, currentUserRole, currentUserDetails, currentUserRoles, authorizedStudents]);
 
   const activeStudent = resolvedBaseStudent;
   const guardianObj = useMemo(
@@ -346,6 +341,10 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
   };
 
   const handleGuardianSignSubmit = (diaryId: string) => {
+    if (!canUseGuardianPerspective) {
+      showToast('অভিভাবকের ডিজিটাল স্বাক্ষর শুধুমাত্র অভিভাবক অ্যাকাউন্ট থেকে দেওয়া যাবে।', 'error');
+      return;
+    }
     const note = guardianNoteInput.trim() || 'অভিভাবক কর্তৃক হোমওয়ার্ক যাচাইকৃত ও স্বাক্ষরিত।';
     signDiaryAsGuardian(diaryId, note, activeStudentKey);
     setSigningDiaryId(null);
@@ -361,7 +360,7 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
           কোনো শিক্ষার্থীর তথ্য পাওয়া যায়নি
         </h3>
         <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-          সিস্টেমে শিক্ষার্থী যুক্ত করার পর এখানে স্বয়ংক্রিয়ভাবে ড্যাশবোর্ড প্রদর্শিত হবে।
+          আপনার অ্যাকাউন্টের সাথে সংযুক্ত কোনো শিক্ষার্থীর প্রোফাইল পাওয়া যায়নি। প্রতিষ্ঠান অফিসে যোগাযোগ করুন।
         </p>
       </div>
     );
@@ -372,11 +371,9 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
       <PerspectiveSwitcherAndHero
         institution={institution}
         isGuardianMode={isGuardianMode}
-        setPerspectiveMode={setPerspectiveMode}
-        showAllSiblingsDemo={showAllSiblingsDemo}
-        setShowAllSiblingsDemo={setShowAllSiblingsDemo}
+        canUseGuardianPerspective={canUseGuardianPerspective}
+        setPerspectiveMode={handleSetPerspectiveMode}
         siblingChildren={siblingChildren}
-        studentsCount={students.length}
         activeStudent={activeStudent}
         classes={classes}
         invoices={invoices}

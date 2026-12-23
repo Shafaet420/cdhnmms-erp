@@ -80,6 +80,8 @@ export function collectTeacherIds(t: any): string[] {
         t?.teacherId,
         meta.teacher_id,
         meta.teacherId,
+        t?.legacy_teacher_id,
+        meta.legacy_teacher_id,
         t?.id,
         meta.id,
         t?.email,
@@ -102,6 +104,8 @@ export function collectStaffIds(s: any): string[] {
         meta.employee_id,
         meta.staff_id,
         meta.staffId,
+        s?.legacy_employee_id,
+        meta.legacy_employee_id,
         s?.id,
         meta.id,
         s?.email,
@@ -126,6 +130,8 @@ export function collectStudentIds(st: any): string[] {
         st?.studentId,
         meta.student_id,
         meta.studentId,
+        st?.legacy_student_id,
+        meta.legacy_student_id,
         st?.id,
         meta.id,
         st?.admission_no,
@@ -349,7 +355,8 @@ export async function resolveCandidateAccountsForLogin(
     const internalId = String(meta.id || t.id || tId).trim();
     const tMob = String(t.mobile || meta.mobile || '').trim();
     const tEmail = String(t.email || meta.email || '').trim();
-    const match = matchesIdentifierOrMobile(cleanInput, normMobileInput, [tId, internalId, String(t.id || ''), tEmail], [tMob]);
+    const legacyTId = String(t.legacy_teacher_id || meta.legacy_teacher_id || '').trim();
+    const match = matchesIdentifierOrMobile(cleanInput, normMobileInput, [tId, legacyTId, internalId, String(t.id || ''), tEmail], [tMob]);
     if (!match.matchedText && !match.matchedMobile) continue;
 
     const primaryRole = String(t.role || meta.role || 'teacher').trim() || 'teacher';
@@ -396,10 +403,11 @@ export async function resolveCandidateAccountsForLogin(
     const internalId = String(meta.id || s.id || sId).trim();
     const sMob = String(s.mobile || meta.mobile || '').trim();
     const sEmail = String(s.email || meta.email || '').trim();
+    const legacySId = String(s.legacy_employee_id || meta.legacy_employee_id || '').trim();
     const match = matchesIdentifierOrMobile(
       cleanInput,
       normMobileInput,
-      [sId, internalId, String(s.id || ''), s.staff_id, s.staffId, sEmail],
+      [sId, legacySId, internalId, String(s.id || ''), s.staff_id, s.staffId, sEmail],
       [sMob]
     );
     if (!match.matchedText && !match.matchedMobile) continue;
@@ -443,6 +451,7 @@ export async function resolveCandidateAccountsForLogin(
   for (const st of tenantStudents || []) {
     const meta = st?.metaPayload && typeof st.metaPayload === 'object' ? st.metaPayload : {};
     const stdId = String(st.student_id || st.studentId || meta.student_id || meta.studentId || meta.id || st.id || '').trim();
+    const legacyStdId = String(st.legacy_student_id || meta.legacy_student_id || '').trim();
     const internalId = String(meta.id || st.id || stdId).trim();
     const admNo = String(st.admission_no || meta.admission_no || '').trim();
     const gId = String(st.guardian_id || meta.guardian_id || '').trim();
@@ -454,7 +463,7 @@ export async function resolveCandidateAccountsForLogin(
     const directStudentMatch = matchesIdentifierOrMobile(
       cleanInput,
       normMobileInput,
-      [stdId, internalId, String(st.id || ''), admNo],
+      [stdId, legacyStdId, internalId, String(st.id || ''), admNo],
       stdMob && stdMob !== gMob ? [stdMob] : []
     );
     const guardianMatch = matchesIdentifierOrMobile(
@@ -470,8 +479,8 @@ export async function resolveCandidateAccountsForLogin(
     const isGuardianMode =
       !directStudentMatch.matchedText &&
       (guardianMatch.matchedText || (guardianMatch.matchedMobile && !directStudentMatch.matchedMobile));
-    const primaryRole = isGuardianMode ? 'guardian' : String(st.role || meta.role || 'student').trim() || 'student';
-    const rolesList = isGuardianMode ? ['guardian', 'student'] : ['student', 'guardian'];
+    const primaryRole = isGuardianMode ? 'guardian' : 'student';
+    const rolesList = isGuardianMode ? ['guardian'] : ['student'];
     const statusStr = String(st.status ?? meta.status ?? 'active').trim().toLowerCase();
     const stdName = String(st.name_bn || meta.name_bn || st.fullNameEn || meta.name_en || 'শিক্ষার্থী').trim();
     const fatherName = String(st.father_name || meta.father_name || '').trim();
@@ -666,7 +675,7 @@ export async function resolveTargetForAdminCredentialReveal(
       return {
         found: true,
         identifiers: ids,
-        roles: ['student', 'guardian'],
+        roles: ['student'],
         isProtectedRoot: false,
         name: String(st.name_bn || meta.name_bn || st.fullNameEn || 'শিক্ষার্থী'),
       };

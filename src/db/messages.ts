@@ -346,3 +346,13 @@ export async function markConversationMessagesRead(
   return { success: true, count: updatedCount };
 }
 
+export function getMemoryMessagesSnapshot(): any[] {
+  return [...memoryMessages];
+}
+
+export async function replaceMemoryMessagesSnapshot(next: any[]): Promise<void> {
+  memoryMessages = Array.isArray(next) ? [...next] : [];
+  await persistCollectionAsync('messages', memoryMessages);
+}
+
+

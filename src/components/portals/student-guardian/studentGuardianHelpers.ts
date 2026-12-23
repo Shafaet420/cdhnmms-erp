@@ -34,11 +34,6 @@ const STAFF_PREVIEW_ROLES = new Set([
   'branch_admin',
   'principal',
   'vice_principal',
-  'teacher',
-  'accountant',
-  'academic_incharge',
-  'exam_controller',
-  'office_staff',
 ]);
 
 export const normalizeBdMobile10 = (raw?: string | null): string => {
@@ -58,17 +53,13 @@ export const isStaffOrAdminViewer = (
   if (!currentUserDetails) return false;
   const u = currentUserDetails as any;
   const normalizedRole = String(currentUserRole || u.role || '').toLowerCase();
-  if (u.is_super_admin === true || u.type === 'admin') return true;
-  if (STAFF_PREVIEW_ROLES.has(normalizedRole)) return true;
+  if (u.is_super_admin === true || u.type === 'admin' || normalizedRole === 'super_admin') return true;
+  if (normalizedRole) {
+    return STAFF_PREVIEW_ROLES.has(normalizedRole);
+  }
   if (
     Array.isArray(currentUserRoles) &&
     currentUserRoles.some((r: string) => STAFF_PREVIEW_ROLES.has(String(r || '').toLowerCase()))
-  ) {
-    return true;
-  }
-  if (
-    Array.isArray(u.roles) &&
-    u.roles.some((r: string) => STAFF_PREVIEW_ROLES.has(String(r || '').toLowerCase()))
   ) {
     return true;
   }

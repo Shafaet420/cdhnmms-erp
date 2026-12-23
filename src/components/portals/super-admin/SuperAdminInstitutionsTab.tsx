@@ -46,7 +46,13 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
   setCurrentView,
   onOpenCreateModal,
 }) => {
-  const { platformDomainConfig, applyServerInstitutionUpdate, updateInstitution, showToast } = useERP();
+  const {
+    platformDomainConfig,
+    applyServerInstitutionUpdate,
+    updateInstitution,
+    navigateToSuperAdminTab,
+    showToast,
+  } = useERP();
   const baseDomain = platformDomainConfig?.base_domain || 'cdhnm.top';
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -65,7 +71,6 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
     subscription_plan: 'standard',
     subscription_status: 'active',
     ai_quota_limit: '500',
-    sms_balance: '0',
     is_verified: true,
   });
   const [savingPlan, setSavingPlan] = useState(false);
@@ -124,7 +129,6 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
       subscription_plan: String(inst.subscription_plan || 'standard'),
       subscription_status: String(inst.subscription_status || 'active'),
       ai_quota_limit: String(inst.ai_quota_limit ?? 500),
-      sms_balance: String(inst.sms_balance ?? 0),
       is_verified: Boolean(inst.is_verified ?? true),
     });
   };
@@ -137,7 +141,6 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
         subscription_plan: planDraft.subscription_plan,
         subscription_status: planDraft.subscription_status,
         ai_quota_limit: Math.max(0, Number(planDraft.ai_quota_limit) || 0),
-        sms_balance: Math.max(0, Number(planDraft.sms_balance) || 0),
         is_verified: planDraft.is_verified,
       } as any);
       if (ok) {
@@ -428,14 +431,16 @@ export const SuperAdminInstitutionsTab: React.FC<SuperAdminInstitutionsTabProps>
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">SMS ব্যালেন্স</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={planDraft.sms_balance}
-                        onChange={(e) => setPlanDraft({ ...planDraft, sms_balance: e.target.value })}
-                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-mono"
-                      />
+                      <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                        SMS / WhatsApp কোটা
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => navigateToSuperAdminTab?.('sms')}
+                        className="w-full px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
+                      >
+                        কেন্দ্রীয় SMS কোটা হাব খুলুন
+                      </button>
                     </div>
                   </div>
                   <div className="flex items-center justify-between pt-1">

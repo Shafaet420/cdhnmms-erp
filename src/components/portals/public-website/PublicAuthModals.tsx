@@ -271,7 +271,7 @@ export const PublicAuthModals: React.FC<PublicAuthModalsProps> = ({
                     type="text"
                     required
                     autoComplete="username"
-                    placeholder="যেমন: CDH-TCH-001 অথবা 017XXXXXXXX"
+                    placeholder="যেমন: TCH-001-2026-001 অথবা 017XXXXXXXX"
                     value={loginForm.userId}
                     onChange={(e) => setLoginForm({ ...loginForm, userId: e.target.value })}
                     className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all text-sm"

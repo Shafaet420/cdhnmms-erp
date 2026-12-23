@@ -46,7 +46,7 @@ export const CLIENT_VIEW_ALLOWED_ROLES: Record<string, UserRole[]> = {
   accounting: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'accountant'],
   fees: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'accountant', 'office_staff'],
   payroll: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'accountant', 'office_staff'],
-  teachers: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'office_staff', 'teacher'],
+  teachers: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'office_staff'],
   admissions: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'office_staff', 'admission_officer'],
   cms_builder: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'office_staff'],
   exams: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'exam_controller', 'teacher'],
@@ -54,7 +54,7 @@ export const CLIENT_VIEW_ALLOWED_ROLES: Record<string, UserRole[]> = {
   attendance: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'hostel_super'],
   teacher_portal: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher'],
   teacher_proxy: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff'],
-  student_portal: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'student', 'guardian', 'teacher', 'office_staff'],
+  student_portal: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'student', 'guardian'],
   student_performance: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'student', 'guardian'],
   students: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'teacher', 'office_staff', 'librarian', 'hostel_super'],
   bangla_qr: ['super_admin', ...CLIENT_SUB_ADMIN_ROLES, 'accountant', 'office_staff', 'student', 'guardian', 'teacher'],
@@ -87,6 +87,10 @@ export function isUserAuthorizedForView(
   if (isAuthenticSuperAdmin(currentUserDetails)) return true;
   const allowed = CLIENT_VIEW_ALLOWED_ROLES[viewName];
   if (!allowed) return false; // fail-CLOSED for unrecognized views
+  const activeRole = String(currentUserRole || '').trim();
+  if (activeRole) {
+    return allowed.includes(activeRole as UserRole);
+  }
   return hasAnyRole(currentUserRole, currentUserRoles, allowed);
 }
 

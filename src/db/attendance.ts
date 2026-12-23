@@ -364,3 +364,13 @@ export async function deleteAttendanceRecord(recordId: string, tenantId: string 
     return sqlDeleted || memDeleted;
   });
 }
+
+export function getMemoryAttendanceSnapshot(): any[] {
+  return [...memoryAttendance];
+}
+
+export async function replaceMemoryAttendanceSnapshot(next: any[]): Promise<void> {
+  memoryAttendance = Array.isArray(next) ? [...next] : [];
+  await persistCollectionAsync('attendance', memoryAttendance);
+}
+

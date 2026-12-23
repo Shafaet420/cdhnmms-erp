@@ -38,6 +38,7 @@ import {
 } from './src/server/domainService.ts';
 import './src/db/schemaBootstrap.ts';
 import { seedDatabaseIfEmpty } from './src/db/seed.ts';
+import { migrateLegacyStudentIdsIfNeeded } from './src/db/studentIdMigration.ts';
 
 async function startServer() {
   const app = express();
@@ -343,13 +344,19 @@ async function startServer() {
     console.log(`Server running on ${typeof listenTarget === 'string' ? listenTarget : `http://localhost:${listenTarget}`}`);
     const triggerBootstrapAndSeed = (allowRetry: boolean) => {
       seedDatabaseIfEmpty()
-        .then((ok) => {
+        .then(async (ok) => {
+          await migrateLegacyStudentIdsIfNeeded().catch((migErr: any) => {
+            console.warn('[migration] Student ID migration notice:', migErr?.message || migErr);
+          });
           if (!ok && allowRetry) {
             setTimeout(() => triggerBootstrapAndSeed(false), 8000);
           }
         })
-        .catch((err: any) => {
+        .catch(async (err: any) => {
           console.warn('[seed] SQL seed skipped or failed (fallback active):', err?.message || err);
+          await migrateLegacyStudentIdsIfNeeded().catch((migErr: any) => {
+            console.warn('[migration] Student ID fallback migration notice:', migErr?.message || migErr);
+          });
           if (allowRetry) {
             setTimeout(() => triggerBootstrapAndSeed(false), 8000);
           }

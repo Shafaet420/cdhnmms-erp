@@ -22,6 +22,7 @@ import {
   generateDefaultGatewaysForInstitution,
 } from '../../mock/initialData';
 import { AddAuditLogFn } from './types';
+import { formatDynamicInstitutionCode3, normalizeStudentIdYear } from '../../utils/studentIdGenerator';
 import {
   hasActiveServerWebPush,
   triggerForegroundDeviceNotification,
@@ -49,7 +50,9 @@ export function useCommunicationGatewayModule({
   showToast,
 }: CommunicationGatewayDeps) {
   const [smsQueue, setSmsQueue] = useState<SMSQueueItem[]>(() => {
-    return safeStorage.getJSON('cdhnms_sms', initialSMSQueue);
+    const cached = safeStorage.getJSON<SMSQueueItem[]>('cdhnms_sms', initialSMSQueue);
+    if (!Array.isArray(cached)) return [];
+    return cached.filter((item) => item?.id !== 'sms-001' && item?.id !== 'sms-002');
   });
 
   useEffect(() => {
@@ -188,7 +191,30 @@ export function useCommunicationGatewayModule({
   // Centralized Super Admin SMS & WhatsApp Quota + Purchase Ledger (Read-Only for Tenants)
   const [messagingSummaryByInst, setMessagingSummaryByInst] = useState<
     Record<string, TenantMessagingSummary>
-  >(() => safeStorage.getJSON<Record<string, TenantMessagingSummary>>('cdhnms_messaging_summary_by_inst', {}));
+  >(() => {
+    const cached = safeStorage.getJSON<Record<string, TenantMessagingSummary>>(
+      'cdhnms_messaging_summary_by_inst',
+      {}
+    );
+    if (!cached || typeof cached !== 'object') return {};
+    const cleaned: Record<string, TenantMessagingSummary> = {};
+    for (const [k, v] of Object.entries(cached)) {
+      const ledger = Array.isArray(v?.ledger) ? v.ledger : [];
+      const q = v?.quota;
+      const isStaleSeedLedger =
+        ledger.length > 0 && ledger.every((entry) => String(entry?.id || '').startsWith('led-seed-'));
+      const isStaleNonAdminSeedQuota =
+        !v?.sms_configured &&
+        !v?.whatsapp_configured &&
+        ((q?.sms_total_allocated === 5000 && q?.sms_used === 1420) ||
+          (q?.sms_total_allocated === 2500 && q?.sms_used === 640) ||
+          (q?.sms_total_allocated === 1000 && q?.sms_used === 150));
+      if (!isStaleSeedLedger && !isStaleNonAdminSeedQuota) {
+        cleaned[k] = v;
+      }
+    }
+    return cleaned;
+  });
   const [isMessagingQuotaLoading, setIsMessagingQuotaLoading] = useState(false);
 
   const tenantMessagingSummary = useMemo<TenantMessagingSummary | null>(() => {
@@ -206,8 +232,8 @@ export function useCommunicationGatewayModule({
           : {
               quota,
               ledger: [],
-              global_sms_enabled: true,
-              global_whatsapp_enabled: true,
+              global_sms_enabled: false,
+              global_whatsapp_enabled: false,
               sms_configured: false,
               whatsapp_configured: false,
               sms_provider_label: 'Central Master SMS',
@@ -422,8 +448,30 @@ export function useCommunicationGatewayModule({
       })
       .catch(() => {});
 
-    if (isStaffRole) {
+    const activeRoleLower = String(currentUserRole || '').trim().toLowerCase();
+    const bulkSmsLogRoles = new Set([
+      'super_admin',
+      'institution_admin',
+      'principal',
+      'vice_principal',
+      'madrasa_admin',
+      'nurani_admin',
+      'hifz_admin',
+      'school_admin',
+      'cadet_admin',
+      'coaching_admin',
+      'branch_admin',
+      'office_staff',
+      'accountant',
+      'admission_officer',
+    ]);
+    const canReadQuota = isSuperAdminUser || bulkSmsLogRoles.has(activeRoleLower) || activeRoleLower === 'teacher';
+    const canReadSmsLogs = isSuperAdminUser || bulkSmsLogRoles.has(activeRoleLower);
+
+    if (canReadQuota) {
       void refreshMessagingQuota(instId);
+    }
+    if (canReadSmsLogs) {
       fetchWithAuthRetry(
         '/api/messaging/sms/logs?limit=200',
         { method: 'GET', headers: getApiHeaders(instId) },
@@ -435,11 +483,7 @@ export function useCommunicationGatewayModule({
           const serverLogs = json.data as SMSQueueItem[];
           setSmsQueue((prev) => {
             const others = prev.filter((item) => (item.institution_id || 'inst-001') !== instId);
-            const serverIds = new Set(serverLogs.map((l) => l.id));
-            const localOnly = prev.filter(
-              (item) => (item.institution_id || 'inst-001') === instId && !serverIds.has(item.id)
-            );
-            return [...serverLogs, ...localOnly.slice(0, 20), ...others];
+            return [...serverLogs, ...others];
           });
         })
         .catch(() => {});
@@ -733,15 +777,16 @@ export function useCommunicationGatewayModule({
     }
     const today = new Date().toISOString().split('T')[0];
     const seedInstId = activeInstitutionId || institution.id || 'inst-001';
-    const instPrefix = (institution.code || 'INST').split('-')[0];
+    const instCode3 = formatDynamicInstitutionCode3(seedInstId);
+    const seedYear = normalizeStudentIdYear(institution.current_session);
     return [
       {
         id: 'notif-seed-01',
         institution_id: seedInstId,
         target_portal: 'student_guardian',
-        recipient_id: `${instPrefix}-STD-001`,
+        recipient_id: `STD-${instCode3}-${seedYear}-001`,
         recipient_name: 'শিক্ষার্থী (রোল: ০১)',
-        recipient_mobile: institution.phone || '01819876543',
+        recipient_mobile: institution.phone || '',
         title: 'হাজিরা নিশ্চিতকরণ (ডিভাইস পাঞ্চ)',
         message:
           `আপনার সন্তান (রোল: ০১) আজ সকাল ০৮:১০ এ ${institution.name_bn || 'ক্যাম্পাসে'} প্রবেশ করেছে এবং কার্ড পাঞ্চ সফল হয়েছে।`,
@@ -763,9 +808,9 @@ export function useCommunicationGatewayModule({
         id: 'notif-seed-02',
         institution_id: seedInstId,
         target_portal: 'teacher',
-        recipient_id: `${instPrefix}-TCH-001`,
+        recipient_id: `TCH-${instCode3}-${seedYear}-001`,
         recipient_name: institution.principal_name || 'সিনিয়র শিক্ষক',
-        recipient_mobile: institution.phone || '01711223344',
+        recipient_mobile: institution.phone || '',
         title: 'শিক্ষক উপস্থিতি নিশ্চিতকরণ (বায়োমেট্রিক ফিঙ্গারপ্রিন্ট)',
         message:
           `শ্রদ্ধেয় ${institution.principal_name || 'শিক্ষক'}, আপনার প্রাতঃকালীন ডিজিটাল হাজিরা গৃহীত হয়েছে। সময়: ০৭:৫৫ AM।`,
@@ -1030,6 +1075,7 @@ export function useCommunicationGatewayModule({
       template_type?: SMSQueueItem['template_type'];
       message: string;
       silent?: boolean;
+      institution_id?: string;
     }): Promise<{
       success: boolean;
       error?: string;
@@ -1038,6 +1084,7 @@ export function useCommunicationGatewayModule({
       mode?: 'live_master_api' | 'central_sandbox';
       quota?: InstitutionMessagingQuota;
     }> => {
+      const targetInstId = params.institution_id || myCurrentInstId;
       const now = new Date();
       const formatted = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
         now.getDate()
@@ -1051,7 +1098,7 @@ export function useCommunicationGatewayModule({
           '/api/messaging/sms/dispatch',
           {
             method: 'POST',
-            headers: getApiHeaders(myCurrentInstId, { 'Content-Type': 'application/json' }),
+            headers: getApiHeaders(targetInstId, { 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               to: params.to,
               recipient_name: recipientName,
@@ -1059,18 +1106,18 @@ export function useCommunicationGatewayModule({
               message: params.message,
             }),
           },
-          myCurrentInstId
+          targetInstId
         );
         const json = await res.json().catch(() => ({}));
         if (json?.quota) {
-          applyQuotaUpdate(json.quota, myCurrentInstId);
+          applyQuotaUpdate(json.quota, targetInstId);
         }
 
         if (!res.ok || !json?.success) {
           const errMsg = String(json?.error || 'SMS পাঠানো যায়নি। কোটা বা সার্ভিস স্ট্যাটাস যাচাই করুন।');
           const failedSms: SMSQueueItem = json?.log || {
             id: smsId,
-            institution_id: myCurrentInstId,
+            institution_id: targetInstId,
             recipient_mobile: params.to,
             recipient_name: recipientName,
             template_type: templateType,
@@ -1094,7 +1141,7 @@ export function useCommunicationGatewayModule({
 
         const sentSms: SMSQueueItem = json?.log || {
           id: smsId,
-          institution_id: myCurrentInstId,
+          institution_id: targetInstId,
           recipient_mobile: params.to,
           recipient_name: recipientName,
           template_type: templateType,
@@ -1138,6 +1185,7 @@ export function useCommunicationGatewayModule({
         message: string;
       }>;
       silent?: boolean;
+      institution_id?: string;
     }): Promise<{
       success: boolean;
       sent_count: number;
@@ -1148,6 +1196,7 @@ export function useCommunicationGatewayModule({
       code?: string;
       quota?: InstitutionMessagingQuota;
     }> => {
+      const targetInstId = params.institution_id || myCurrentInstId;
       const validItems = (params.items || []).filter(
         (it) => String(it?.to || '').trim().length >= 8 && String(it?.message || '').trim().length > 0
       );
@@ -1157,7 +1206,7 @@ export function useCommunicationGatewayModule({
         return { success: false, sent_count: 0, failed_count: 0, units_used: 0, error: errMsg };
       }
 
-      const CHUNK_SIZE = 500;
+      const CHUNK_SIZE = 50;
       let totalSent = 0;
       let totalFailed = 0;
       let totalUnits = 0;
@@ -1170,28 +1219,58 @@ export function useCommunicationGatewayModule({
       try {
         for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
           const chunk = validItems.slice(i, i + CHUNK_SIZE);
-          const res = await fetchWithAuthRetry(
-            '/api/messaging/sms/dispatch-batch',
-            {
-              method: 'POST',
-              headers: getApiHeaders(myCurrentInstId, { 'Content-Type': 'application/json' }),
-              body: JSON.stringify({ items: chunk }),
-            },
-            myCurrentInstId
-          );
-          const json = await res.json().catch(() => ({}));
+          let res!: Response;
+          let json: any = {};
+          const MAX_429_RETRIES = 2;
+
+          for (let attempt = 0; attempt <= MAX_429_RETRIES; attempt++) {
+            res = await fetchWithAuthRetry(
+              '/api/messaging/sms/dispatch-batch',
+              {
+                method: 'POST',
+                headers: getApiHeaders(targetInstId, { 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ items: chunk }),
+              },
+              targetInstId
+            );
+            json = await res.json().catch(() => ({}));
+            if (res.status === 429 && attempt < MAX_429_RETRIES) {
+              const retryAfterSec = Number(res.headers.get('Retry-After'));
+              const delayMs =
+                Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                  ? Math.min(15000, Math.round(retryAfterSec * 1000))
+                  : 2500 * (attempt + 1);
+              await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+              continue;
+            }
+            break;
+          }
+
           if (json?.quota) {
             lastQuota = json.quota;
-            applyQuotaUpdate(json.quota, myCurrentInstId);
+            applyQuotaUpdate(json.quota, targetInstId);
           }
           if (Array.isArray(json?.logs) && json.logs.length > 0) {
             collectedLogs.push(...json.logs);
           }
           if (!res.ok || !json?.success) {
-            lastError = String(json?.error || 'বাল্ক SMS পাঠানো যায়নি। কোটা বা সার্ভিস স্ট্যাটাস যাচাই করুন।');
-            lastCode = json?.code;
-            totalFailed += Number(json?.failed_count ?? chunk.length);
-            if (json?.code === 'INSUFFICIENT_QUOTA' || json?.code === 'MASTER_DISABLED' || json?.code === 'TENANT_DISABLED') {
+            lastError =
+              res.status === 429
+                ? 'সার্ভারের মিনিট-প্রতি রেট-লিমিট পূর্ণ হওয়ায় অবশিষ্ট প্রাপক স্থগিত করা হয়েছে। ১ মিনিট পর বাকিগুলো পাঠান।'
+                : String(json?.error || 'বাল্ক SMS পাঠানো যায়নি। কোটা বা সার্ভিস স্ট্যাটাস যাচাই করুন।');
+            lastCode = res.status === 429 ? 'RATE_LIMITED' : json?.code;
+            const remainingCount = validItems.length - i;
+            const shouldStopLoop =
+              res.status === 429 ||
+              res.status === 401 ||
+              res.status === 403 ||
+              json?.code === 'INSUFFICIENT_QUOTA' ||
+              json?.code === 'GLOBAL_DISABLED' ||
+              json?.code === 'MASTER_DISABLED' ||
+              json?.code === 'TENANT_DISABLED' ||
+              json?.code === 'TEACHER_SMS_SCOPE_RESTRICTED';
+            totalFailed += shouldStopLoop ? remainingCount : Number(json?.failed_count ?? chunk.length);
+            if (shouldStopLoop) {
               break;
             }
           } else {
@@ -1255,7 +1334,13 @@ export function useCommunicationGatewayModule({
   );
 
   const sendSMSNotification = useCallback(
-    (recipientMobile: string, nameOrMessage: string, templateOrMessage?: any, maybeMessage?: string) => {
+    (
+      recipientMobile: string,
+      nameOrMessage: string,
+      templateOrMessage?: any,
+      maybeMessage?: string,
+      options?: { institution_id?: string; silent?: boolean }
+    ) => {
       let finalName = nameOrMessage;
       let finalTemplate: SMSQueueItem['template_type'] = (templateOrMessage as any) || 'General';
       let finalMessage = maybeMessage || '';
@@ -1266,11 +1351,13 @@ export function useCommunicationGatewayModule({
         finalTemplate = (templateOrMessage as any) || 'General';
       }
 
-      void dispatchServerSMS({
+      return dispatchServerSMS({
         to: recipientMobile,
         recipient_name: finalName,
         template_type: finalTemplate,
         message: finalMessage,
+        institution_id: options?.institution_id,
+        silent: options?.silent,
       });
     },
     [dispatchServerSMS]

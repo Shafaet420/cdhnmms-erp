@@ -52,14 +52,36 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
   const [modalStatus, setModalStatus] = useState<string>('active');
   const { isSubmitting, runWithLock } = useSubmitLock();
 
+  const STUDENT_ONLY_ROLES: UserRole[] = ['student', 'guardian'];
+
+  const isRoleAllowedForEntity = (roleKey: UserRole, entityType?: string): boolean => {
+    const resolvedType = entityType || selectedUser?.type;
+    if (resolvedType === 'student') {
+      return STUDENT_ONLY_ROLES.includes(roleKey);
+    }
+    if (resolvedType === 'teacher' || resolvedType === 'staff') {
+      return !STUDENT_ONLY_ROLES.includes(roleKey);
+    }
+    return true;
+  };
+
   useEffect(() => {
     if (selectedUser) {
-      const primary =
-        selectedUser.role ||
-        (selectedUser.type === 'teacher' ? 'teacher' : selectedUser.type === 'staff' ? 'office_staff' : 'student');
-      const existingRoles = selectedUser.roles && selectedUser.roles.length > 0 ? [...selectedUser.roles] : [primary];
-      setModalPrimaryRole(primary);
-      setModalRoles(existingRoles);
+      const defaultPrimary: UserRole =
+        selectedUser.type === 'teacher' ? 'teacher' : selectedUser.type === 'staff' ? 'office_staff' : 'student';
+      const rawRoles: UserRole[] =
+        selectedUser.roles && selectedUser.roles.length > 0
+          ? [...selectedUser.roles]
+          : [selectedUser.role || defaultPrimary];
+      const compatibleRoles = rawRoles.filter((r) => isRoleAllowedForEntity(r, selectedUser.type));
+      const safeRoles = compatibleRoles.length > 0 ? compatibleRoles : [defaultPrimary];
+      const rawPrimary: UserRole = selectedUser.role || safeRoles[0];
+      const safePrimary = isRoleAllowedForEntity(rawPrimary, selectedUser.type) && safeRoles.includes(rawPrimary)
+        ? rawPrimary
+        : safeRoles[0];
+
+      setModalPrimaryRole(safePrimary);
+      setModalRoles(safeRoles);
       setModalPermissions(selectedUser.permissions && selectedUser.permissions.length > 0 ? [...selectedUser.permissions] : []);
       setModalStatus(selectedUser.status || 'active');
     }
@@ -68,6 +90,15 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
   if (!selectedUser) return null;
 
   const handleToggleRoleInModal = (roleKey: UserRole) => {
+    if (!isRoleAllowedForEntity(roleKey)) {
+      showToast(
+        selectedUser.type === 'student'
+          ? 'শিক্ষার্থী অ্যাকাউন্টে প্রশাসনিক বা শিক্ষক রোল যুক্ত করা যাবে না।'
+          : 'শিক্ষক বা স্টাফ অ্যাকাউন্টে শিক্ষার্থী বা অভিভাবক রোল যুক্ত করা যাবে না।',
+        'warning'
+      );
+      return;
+    }
     if (roleKey === 'super_admin' && !isSuperAdmin) {
       showToast('সুপার অ্যাডমিন রোল শুধুমাত্র সুপার অ্যাডমিন কর্তৃক প্রদান করা যায়।', 'warning');
       return;
@@ -132,9 +163,23 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
       showToast('নিরাপত্তার কারণে নিজের একাউন্ট নিজেই স্থগিত করা যাবে না।', 'error');
       return;
     }
+    const sanitizedRoles = modalRoles.filter(
+      (r) =>
+        isRoleAllowedForEntity(r) &&
+        (isSuperAdmin || r !== 'super_admin') &&
+        (canAssignTopAdmin || !TOP_ADMIN_ROLES.includes(r))
+    );
+    if (sanitizedRoles.length === 0) {
+      showToast('কমপক্ষে একটি অনুমোদিত রোল নির্বাচন করুন।', 'error');
+      return;
+    }
+    const sanitizedPrimary = sanitizedRoles.includes(modalPrimaryRole)
+      ? modalPrimaryRole
+      : sanitizedRoles[0];
+
     const payload = {
-      role: modalPrimaryRole,
-      roles: modalRoles,
+      role: sanitizedPrimary,
+      roles: sanitizedRoles,
       permissions: modalPermissions,
       status: modalStatus as any,
     };
@@ -224,6 +269,7 @@ export const EditUserRolesModal: React.FC<EditUserRolesModalProps> = ({
               {Object.values(ROLE_METAS)
                 .filter(
                   (meta) =>
+                    isRoleAllowedForEntity(meta.role) &&
                     (isSuperAdmin || meta.role !== 'super_admin') &&
                     (canAssignTopAdmin || !TOP_ADMIN_ROLES.includes(meta.role) || modalRoles.includes(meta.role))
                 )

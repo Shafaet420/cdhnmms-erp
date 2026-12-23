@@ -5,19 +5,29 @@ import { initialStudents } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
 import { withKeyLock } from '../server/concurrencyLock.ts';
 import { loadCollectionSync, persistCollectionAsync } from './persistentStore.ts';
+import { generateDynamicStudentId } from '../utils/studentIdGenerator.ts';
 
 let memoryStudents: any[] = loadCollectionSync('students', initialStudents);
 
 async function createStudentUnlocked(data: any, instNumericId: number, instStringId: string) {
 
   const rawId = data.id || `std-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-  let studentId = String(data.student_id || data.studentId || `STD-${Date.now().toString().slice(-6)}`).trim();
+  const explicitStudentId = String(data.student_id || data.studentId || '').trim();
   const fullNameBn = data.name_bn || data.fullNameBn || '';
   const fullNameEn = data.name_en || data.name_En || data.fullNameEn || fullNameBn || 'Student';
 
   const sameInstMemory = memoryStudents.filter(
     s => (s.institution_id || 'inst-001') === instStringId || s.institutionId === instNumericId
   );
+
+  let studentId =
+    explicitStudentId ||
+    generateDynamicStudentId({
+      existingStudents: sameInstMemory,
+      tenantId: instStringId,
+      numericInstId: instNumericId,
+      sessionOrYear: data.session_id || data.academic_year,
+    });
 
   // Only treat as idempotent upsert if primary ID matches
   const existingSameIdIdx = memoryStudents.findIndex(
@@ -38,7 +48,7 @@ async function createStudentUnlocked(data: any, instNumericId: number, instStrin
       const match = studentId.match(/^(.*?)(\d+)$/);
       const base = match ? match[1] : `${studentId}-`;
       let seq = match ? parseInt(match[2], 10) : 1;
-      const padLen = match ? match[2].length : 4;
+      const padLen = match ? match[2].length : 3;
       while (usedIds.has(`${base}${String(seq).padStart(padLen, '0')}`)) {
         seq += 1;
       }
@@ -132,18 +142,29 @@ async function createStudentUnlocked(data: any, instNumericId: number, instStrin
           .returning();
       }
 
-      // Check SQL studentId collision with other rows
+      // Check SQL studentId uniqueness & ensure authoritative dynamic sequence against live SQL rows
       if (!data._preserve_student_id) {
         const sqlTenantRows = await db
           .select({ studentId: students.studentId })
           .from(students)
           .where(eq(students.institutionId, instNumericId));
         const sqlUsed = new Set(sqlTenantRows.map(r => String(r.studentId || '').trim()));
-        if (sqlUsed.has(studentId)) {
+        if (!explicitStudentId) {
+          studentId = generateDynamicStudentId({
+            existingStudents: [...sameInstMemory, ...sqlTenantRows],
+            tenantId: instStringId,
+            numericInstId: instNumericId,
+            sessionOrYear: data.session_id || data.academic_year,
+          });
+          newStudent.student_id = studentId;
+          newStudent.metaPayload.student_id = studentId;
+          newStudent.qr_token = `QR-VERIFY-${studentId}`;
+          newStudent.metaPayload.qr_token = newStudent.qr_token;
+        } else if (sqlUsed.has(studentId)) {
           const match = studentId.match(/^(.*?)(\d+)$/);
           const base = match ? match[1] : `${studentId}-`;
           let seq = match ? parseInt(match[2], 10) : 1;
-          const padLen = match ? match[2].length : 4;
+          const padLen = match ? match[2].length : 3;
           while (sqlUsed.has(`${base}${String(seq).padStart(padLen, '0')}`)) {
             seq += 1;
           }
@@ -230,7 +251,8 @@ export async function getStudentById(id: string, tenantId: string | number) {
       return (
         String(s.id) === String(id) ||
         String(meta.id || '') === String(id) ||
-        String(s.studentId || s.student_id || meta.student_id || '') === String(id)
+        String(s.studentId || s.student_id || meta.student_id || '') === String(id) ||
+        String(s.legacy_student_id || meta.legacy_student_id || '') === String(id)
       );
     }) || null
   );
@@ -420,5 +442,15 @@ export async function updateStudent(id: string, data: any, tenantId?: string | n
     }
   });
 }
+
+export function getMemoryStudentsSnapshot(): any[] {
+  return [...memoryStudents];
+}
+
+export async function replaceMemoryStudentsSnapshot(nextStudents: any[]): Promise<void> {
+  memoryStudents = Array.isArray(nextStudents) ? nextStudents : memoryStudents;
+  await persistCollectionAsync('students', memoryStudents);
+}
+
 
 
