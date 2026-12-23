@@ -287,15 +287,13 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onOpenQRScanner })
     }
   };
 
-  const handlePwdChange = (e: React.FormEvent) => {
+  const handlePwdChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    const success = changePassword(pwdForm.oldPass, pwdForm.newPass);
+    const success = await changePassword(pwdForm.oldPass, pwdForm.newPass);
     if (success) {
       showToast('পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে', 'success');
       setShowPwdModal(false);
       setPwdForm({ oldPass: '', newPass: '' });
-    } else if (pwdForm.oldPass.trim() && pwdForm.newPass.trim().length >= 6) {
-      showToast('পুরাতন পাসওয়ার্ডটি সঠিক নয় অথবা পরিবর্তন করা সম্ভব হয়নি', 'error');
     }
   };
 

@@ -2,6 +2,16 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { isSafeClientUrl, isSafeHexColor } from '../../../utils/urlSanitizer';
 
+interface LoginAccountChoice {
+  key: string;
+  displayId: string;
+  name: string;
+  role: string;
+  roleLabelBn: string;
+  subtitle: string;
+  accountType: string;
+}
+
 interface PublicAuthModalsProps {
   institution: any;
   students: any[];
@@ -11,7 +21,20 @@ interface PublicAuthModalsProps {
   setShowLoginModal: (show: boolean) => void;
   showForgotPasswordModal: boolean;
   setShowForgotPasswordModal: (show: boolean) => void;
-  login: (userId: string, pass: string, students: any[], teachers: any[], staff: any[]) => Promise<{ success: boolean; message: string }>;
+  login: (
+    userId: string,
+    pass: string,
+    students: any[],
+    teachers: any[],
+    staff: any[],
+    selection?: { selectionToken: string; selectedAccountKey: string }
+  ) => Promise<{
+    success: boolean;
+    message: string;
+    requiresAccountSelection?: boolean;
+    selectionToken?: string;
+    accounts?: LoginAccountChoice[];
+  }>;
   addPortalNotification?: (payload: any) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -32,32 +55,79 @@ export const PublicAuthModals: React.FC<PublicAuthModalsProps> = ({
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isSubmittingReset, setIsSubmittingReset] = useState(false);
   const [loginForm, setLoginForm] = useState({ userId: '', password: '' });
+  const [accountPicker, setAccountPicker] = useState<{
+    selectionToken: string;
+    accounts: LoginAccountChoice[];
+  } | null>(null);
   const [forgotPasswordForm, setForgotPasswordForm] = useState({ userId: '', contact: '' });
 
   useEffect(() => {
     setLoginForm({ userId: '', password: '' });
+    setAccountPicker(null);
   }, [institution?.id]);
+
+  const closeLoginModal = () => {
+    setAccountPicker(null);
+    setShowLoginModal(false);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoggingIn) return;
     const cleanId = loginForm.userId.trim();
     if (!cleanId || !loginForm.password) {
-      showToast('অনুগ্রহ করে আপনার ইউজার আইডি ও পাসওয়ার্ড দিন।', 'warning');
+      showToast('অনুগ্রহ করে আপনার ইউজার আইডি/মোবাইল নম্বর ও পাসওয়ার্ড দিন।', 'warning');
       return;
     }
     setIsLoggingIn(true);
     try {
       const [result] = await Promise.all([
         login(cleanId, loginForm.password, students, teachers, staffList),
-        new Promise((resolve) => setTimeout(resolve, 300)),
+        new Promise((resolve) => setTimeout(resolve, 250)),
       ]);
+      if (result.requiresAccountSelection && result.selectionToken && result.accounts && result.accounts.length > 0) {
+        setAccountPicker({
+          selectionToken: result.selectionToken,
+          accounts: result.accounts,
+        });
+        return;
+      }
       if (result.success) {
         showToast(result.message, 'success');
         setLoginForm({ userId: '', password: '' });
+        setAccountPicker(null);
         setShowLoginModal(false);
       } else {
         showToast(result.message, 'error');
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleAccountSelect = async (accountKey: string) => {
+    if (isLoggingIn || !accountPicker) return;
+    setIsLoggingIn(true);
+    try {
+      const result = await login(
+        loginForm.userId.trim(),
+        loginForm.password,
+        students,
+        teachers,
+        staffList,
+        {
+          selectionToken: accountPicker.selectionToken,
+          selectedAccountKey: accountKey,
+        }
+      );
+      if (result.success) {
+        showToast(result.message, 'success');
+        setLoginForm({ userId: '', password: '' });
+        setAccountPicker(null);
+        setShowLoginModal(false);
+      } else {
+        showToast(result.message, 'error');
+        setAccountPicker(null);
       }
     } finally {
       setIsLoggingIn(false);
@@ -123,7 +193,7 @@ export const PublicAuthModals: React.FC<PublicAuthModalsProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4">
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-8 w-full max-w-sm max-h-[90dvh] overflow-y-auto shadow-2xl relative border border-slate-200 dark:border-slate-800">
             <button
-              onClick={() => setShowLoginModal(false)}
+              onClick={closeLoginModal}
               className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-600 dark:hover:text-white bg-slate-100 dark:bg-slate-800 rounded-full transition-colors"
             >
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -147,72 +217,116 @@ export const PublicAuthModals: React.FC<PublicAuthModalsProps> = ({
               </p>
               <div className="mt-2.5 p-2.5 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 text-left">
                 <p className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium leading-relaxed">
-                  অনুমোদিত শিক্ষার্থী, অভিভাবক, শিক্ষক ও প্রশাসনিক কর্মকর্তাদের জন্য সুরক্ষিত ডিজিটাল পোর্টাল। প্রতিষ্ঠান প্রদত্ত আইডি ও পাসওয়ার্ড দিয়ে লগইন করুন।
+                  {accountPicker
+                    ? 'এই মোবাইল নম্বরে একাধিক অ্যাকাউন্ট নিবন্ধিত রয়েছে। যে পোর্টালে প্রবেশ করতে চান সেটি নির্বাচন করুন।'
+                    : 'অনুমোদিত শিক্ষার্থী, অভিভাবক, শিক্ষক ও কর্মকর্তাদের সুরক্ষিত পোর্টাল। আপনার ইউজার আইডি অথবা মোবাইল নম্বর এবং ৬-অঙ্কের পিন/পাসওয়ার্ড দিয়ে লগইন করুন।'}
                 </p>
               </div>
             </div>
 
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  ইউজার আইডি / রোল নম্বর
-                </label>
-                <input
-                  type="text"
-                  required
-                  autoComplete="username"
-                  placeholder="আপনার ইউজার আইডি লিখুন"
-                  value={loginForm.userId}
-                  onChange={(e) => setLoginForm({ ...loginForm, userId: e.target.value })}
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all text-sm"
-                />
-              </div>
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">পাসওয়ার্ড</label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowLoginModal(false);
-                      setShowForgotPasswordModal(true);
-                    }}
-                    className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline"
-                  >
-                    পাসওয়ার্ড ভুলে গেছেন?
-                  </button>
+            {accountPicker ? (
+              <div className="space-y-3">
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  অ্যাকাউন্ট নির্বাচন করুন ({accountPicker.accounts.length}টি)
                 </div>
-                <input
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  placeholder="আপনার গোপন পাসওয়ার্ড দিন"
-                  value={loginForm.password}
-                  onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all text-sm"
-                />
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {accountPicker.accounts.map((acc) => (
+                    <button
+                      key={acc.key}
+                      type="button"
+                      disabled={isLoggingIn}
+                      onClick={() => handleAccountSelect(acc.key)}
+                      className="w-full text-left p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-emerald-500 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                          {acc.name}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300">
+                          {acc.roleLabelBn}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1 truncate">
+                        {acc.subtitle || acc.displayId}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={isLoggingIn}
+                  onClick={() => setAccountPicker(null)}
+                  className="w-full py-2.5 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
+                >
+                  ← পিছনে ফিরে যান
+                </button>
               </div>
-              <button
-                type="submit"
-                disabled={isLoggingIn}
-                className={`w-full py-3.5 text-white font-bold rounded-xl text-sm shadow-md transition-all duration-150 flex items-center justify-center gap-2.5 cursor-pointer select-none ${
-                  isLoggingIn
-                    ? 'bg-emerald-800 ring-4 ring-emerald-500/30 scale-[0.99] cursor-wait'
-                    : 'bg-emerald-700 hover:bg-emerald-800 active:scale-[0.97] active:bg-emerald-900'
-                } disabled:opacity-85`}
-              >
-                {isLoggingIn ? (
-                  <>
-                    <svg className="animate-spin h-4 w-4 text-white shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                      <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                    </svg>
-                    <span>লগইন যাচাই করা হচ্ছে...</span>
-                  </>
-                ) : (
-                  <span>পোর্টালে লগইন করুন</span>
-                )}
-              </button>
-            </form>
+            ) : (
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    ইউজার আইডি / মোবাইল নম্বর
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoComplete="username"
+                    placeholder="যেমন: CDH-TCH-001 অথবা 017XXXXXXXX"
+                    value={loginForm.userId}
+                    onChange={(e) => setLoginForm({ ...loginForm, userId: e.target.value })}
+                    className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all text-sm"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between items-center mb-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      পাসওয়ার্ড / ৬-অঙ্কের পিন
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountPicker(null);
+                        setShowLoginModal(false);
+                        setShowForgotPasswordModal(true);
+                      }}
+                      className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline"
+                    >
+                      পাসওয়ার্ড ভুলে গেছেন?
+                    </button>
+                  </div>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    placeholder="৬-অঙ্কের গোপন পিন বা পাসওয়ার্ড দিন"
+                    value={loginForm.password}
+                    onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+                    className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isLoggingIn}
+                  className={`w-full py-3.5 text-white font-bold rounded-xl text-sm shadow-md transition-all duration-150 flex items-center justify-center gap-2.5 cursor-pointer select-none ${
+                    isLoggingIn
+                      ? 'bg-emerald-800 ring-4 ring-emerald-500/30 scale-[0.99] cursor-wait'
+                      : 'bg-emerald-700 hover:bg-emerald-800 active:scale-[0.97] active:bg-emerald-900'
+                  } disabled:opacity-85`}
+                >
+                  {isLoggingIn ? (
+                    <>
+                      <svg className="animate-spin h-4 w-4 text-white shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                        <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                      </svg>
+                      <span>লগইন যাচাই করা হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <span>পোর্টালে লগইন করুন</span>
+                  )}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}

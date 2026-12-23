@@ -4,6 +4,7 @@ import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialStudents, initialGuardians } from '../../../mock/initialData';
 import { normalizeStudent, getInstitutionPrefix } from '../normalizers';
 import { canDeleteTarget } from '../../../utils/deletePermissions';
+import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
 import {
   DELETED_STUDENT_IDS_KEY,
   UsePeopleAcademicParams,
@@ -248,14 +249,13 @@ export function useStudentsSubModule({
       `নতুন শিক্ষার্থী ${finalStudent.name_bn} সফলভাবে নিবন্ধিত হয়েছে। আইডি: ${finalStudent.student_id}, রোল: ${finalStudent.roll_no} (পাসওয়ার্ড নিরাপদে হ্যাশকৃত)`
     );
 
-    const defaultPassword = (
-      data.password ||
-      finalStudent.mobile ||
-      finalStudent.guardian_mobile ||
-      '123456'
-    ).trim();
-    resetUserPassword(finalStudent.student_id, defaultPassword);
-    resetUserPassword(finalStudent.id, defaultPassword);
+    const defaultPassword = (data.password || generateRandom6DigitPin()).trim();
+    void resetUserPassword(finalStudent.id, defaultPassword, {
+      silent: true,
+      institutionId: finalStudent.institution_id || currentInstId,
+      displayId: finalStudent.student_id,
+      email: finalStudent.email,
+    });
 
     const targetMobile = finalStudent.mobile || finalStudent.guardian_mobile;
     if (targetMobile) {
@@ -263,21 +263,21 @@ export function useStudentsSubModule({
         targetMobile,
         finalStudent.name_bn,
         'Admission',
-        `মুবারকবাদ! ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ ${finalStudent.name_bn}-এর ভর্তি সম্পন্ন হয়েছে। লগইন ইউজার আইডি: ${finalStudent.student_id}। নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করে প্রথমবারেই পাসওয়ার্ড পরিবর্তন করুন।`
+        `মুবারকবাদ! ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ ${finalStudent.name_bn}-এর ভর্তি সম্পন্ন হয়েছে। লগইন ইউজার আইডি: ${finalStudent.student_id} অথবা মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন।`
       );
     }
 
     addPortalNotification({
       target_portal: 'admin',
       title: 'শিক্ষার্থী অটো ইউজার সক্রিয় ও কনফার্মেশন প্রেরণ',
-      message: `নতুন শিক্ষার্থী ${finalStudent.name_bn} (আইডি: ${finalStudent.student_id})-এর অটো ইউজার নিরাপদভাবে সক্রিয় হয়েছে এবং নিবন্ধিত মোবাইলে কনফার্মেশন পাঠানো হয়েছে।`,
+      message: `নতুন শিক্ষার্থী ${finalStudent.name_bn} (আইডি: ${finalStudent.student_id})-এর অটো ইউজার ৬-অঙ্কের র‍্যান্ডম পিনসহ সক্রিয় হয়েছে।`,
       type: 'system',
     });
 
     showToast(
       syncedToServer
-        ? `শিক্ষার্থী ${finalStudent.name_bn} সার্ভারে সফলভাবে যুক্ত হয়েছে। আইডি: ${finalStudent.student_id}`
-        : `অফলাইন মোডে শিক্ষার্থী ${finalStudent.name_bn} ডিভাইসে সংরক্ষিত হয়েছে (ইন্টারনেট পেলে সার্ভারে সিঙ্ক হবে)।`,
+        ? `শিক্ষার্থী ${finalStudent.name_bn} যুক্ত হয়েছে। আইডি: ${finalStudent.student_id} • ৬-অঙ্কের পিন: ${defaultPassword}`
+        : `অফলাইন মোডে শিক্ষার্থী ${finalStudent.name_bn} ডিভাইসে সংরক্ষিত হয়েছে (পিন: ${defaultPassword})।`,
       syncedToServer ? 'success' : 'info'
     );
     return finalStudent;

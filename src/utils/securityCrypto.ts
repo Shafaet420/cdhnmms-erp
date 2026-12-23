@@ -16,6 +16,7 @@ export {
   hashPassword,
   verifyPasswordHash,
   validatePasswordStrength,
+  generateRandom6DigitPin,
   computeSessionAuthProof,
   type DeviceFingerprint,
   getDeviceFingerprint,

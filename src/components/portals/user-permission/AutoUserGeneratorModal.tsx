@@ -1,17 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Printer, Sparkles, X } from 'lucide-react';
+import { Eye, MessageSquare, Printer, Sparkles, X } from 'lucide-react';
 import { printElement } from '../../../utils/printUtils';
 import { useERP } from '../../../context/ERPContext';
+import { fetchWithAuthRetry } from '../../../utils/safeStorage';
+import { generateRandom6DigitPin } from './rbacMetadata';
 
 interface AutoUserGeneratorModalProps {
   isOpen: boolean;
   onClose: () => void;
   institution: any;
+  activeInstitutionId?: string;
   isMadrasa: boolean;
   teachers: any[];
   staffList: any[];
   students: any[];
-  batchResetPasswords: (records: Record<string, string>) => void;
+  batchResetPasswords: (records: Record<string, string>, institutionId?: string) => Promise<boolean> | void;
   sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -20,6 +23,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
   isOpen,
   onClose,
   institution,
+  activeInstitutionId,
   isMadrasa,
   teachers,
   staffList,
@@ -32,9 +36,11 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
   const [autoGenTeachers, setAutoGenTeachers] = useState<boolean>(true);
   const [autoGenStaff, setAutoGenStaff] = useState<boolean>(true);
   const [autoGenStudents, setAutoGenStudents] = useState<boolean>(true);
-  const [autoPassMode, setAutoPassMode] = useState<'mobile' | 'default' | 'last6_mobile' | 'custom' | 'fixed'>('mobile');
+  const [autoPassMode, setAutoPassMode] = useState<'random6' | 'custom'>('random6');
   const [autoCustomPass, setAutoCustomPass] = useState<string>(`${(institution.code || 'INST').slice(0, 3)}#${new Date().getFullYear()}`);
-  const [sendSMSOnAutoGen, setSendSMSOnAutoGen] = useState<boolean>(true);
+  const [sendSMSOnAutoGen, setSendSMSOnAutoGen] = useState<boolean>(false);
+  const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [sheetHeading, setSheetHeading] = useState<string>('ইউজার লগইন আইডি ও ৬-অঙ্কের পিন তালিকা');
   const [generatedCredentials, setGeneratedCredentials] = useState<Array<{
     name: string;
     id: string;
@@ -44,14 +50,17 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
   }> | null>(null);
   const credentialsPrintRef = useRef<HTMLDivElement>(null);
 
+  const targetInstId = activeInstitutionId || institution?.id || 'inst-001';
+
   useEffect(() => {
     if (isOpen) {
       setAutoGenTeachers(true);
       setAutoGenStaff(true);
       setAutoGenStudents(true);
-      setAutoPassMode('mobile');
+      setAutoPassMode('random6');
       setAutoCustomPass(`${(institution.code || 'INST').slice(0, 3)}#${new Date().getFullYear()}`);
-      setSendSMSOnAutoGen(true);
+      setSendSMSOnAutoGen(false);
+      setIsProcessing(false);
       setGeneratedCredentials(null);
     }
   }, [isOpen, institution.code]);
@@ -65,30 +74,69 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
   const eligibleStaff = staffList.filter(isEligibleAccount);
   const eligibleStudents = students.filter(isEligibleAccount);
 
-  const handleExecuteAutoUserGeneration = () => {
+  const handleLoadExistingPinsSheet = async () => {
+    if (isProcessing) return;
+    const includeTypes: string[] = [];
+    if (autoGenTeachers) includeTypes.push('teacher');
+    if (autoGenStaff) includeTypes.push('staff');
+    if (autoGenStudents) includeTypes.push('student');
+    if (includeTypes.length === 0) {
+      showToast('অনুগ্রহ করে অন্তত একটি ক্যাটাগরি নির্বাচন করুন।', 'warning');
+      return;
+    }
+
+    setIsProcessing(true);
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/auth/credentials/batch',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            institution_id: targetInstId,
+            includeTypes,
+          }),
+        },
+        targetInstId
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !Array.isArray(data.items)) {
+        showToast(data?.error || 'বর্তমান পিন শিট লোড করা যায়নি।', 'error');
+        return;
+      }
+      setSheetHeading('সকল ইউজারের বর্তমান ৬-অঙ্কের পিন / পাসওয়ার্ড শিট');
+      setGeneratedCredentials(
+        data.items.map((item: any) => ({
+          name: item.name,
+          id: item.displayId,
+          role: item.roleLabelBn || item.role,
+          mobile: item.mobile || '-',
+          pass: item.credential || '------',
+        }))
+      );
+      showToast(`মোট ${data.items.length} জন ইউজারের বর্তমান পিন/পাসওয়ার্ড লোড হয়েছে।`, 'success');
+    } catch {
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।', 'error');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleExecuteAutoUserGeneration = async () => {
+    if (isProcessing) return;
     const list: Array<{ name: string; id: string; role: string; mobile: string; pass: string }> = [];
     const passRecords: Record<string, string> = {};
 
-    const resolvePass = (mobile: string) => {
-      const cleanMobile = (mobile || '').trim();
-      if (autoPassMode === 'mobile' || autoPassMode === 'default') {
-        return cleanMobile && cleanMobile !== '-' ? cleanMobile : '123456';
-      }
-      if (autoPassMode === 'last6_mobile' && cleanMobile && cleanMobile.length >= 6) {
-        return cleanMobile.slice(-6);
-      }
-      if (autoPassMode === 'custom' && autoCustomPass.trim()) {
+    const resolvePass = () => {
+      if (autoPassMode === 'custom' && autoCustomPass.trim().length >= 6) {
         return autoCustomPass.trim();
       }
-      if (autoPassMode === 'fixed') {
-        return '123456';
-      }
-      return cleanMobile && cleanMobile !== '-' ? cleanMobile : '123456';
+      return generateRandom6DigitPin();
     };
 
     if (autoGenTeachers) {
       eligibleTeachers.forEach((t) => {
-        const pass = resolvePass(t.mobile);
+        const pass = resolvePass();
         list.push({
           name: t.name_bn || t.name_en,
           id: t.teacher_id,
@@ -96,14 +144,13 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
           mobile: t.mobile || '-',
           pass,
         });
-        passRecords[t.teacher_id] = pass;
-        passRecords[t.id] = pass;
+        passRecords[t.id || t.teacher_id] = pass;
       });
     }
 
     if (autoGenStaff) {
       eligibleStaff.forEach((s) => {
-        const pass = resolvePass(s.mobile);
+        const pass = resolvePass();
         const sId = s.employee_id || s.id;
         list.push({
           name: s.name_bn || s.name_en,
@@ -112,15 +159,14 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
           mobile: s.mobile || '-',
           pass,
         });
-        passRecords[sId] = pass;
-        passRecords[s.id] = pass;
+        passRecords[s.id || sId] = pass;
       });
     }
 
     if (autoGenStudents) {
       eligibleStudents.forEach((std) => {
         const stdMobile = std.mobile || std.guardian_mobile || '';
-        const pass = resolvePass(stdMobile);
+        const pass = resolvePass();
         list.push({
           name: std.name_bn || std.name_en,
           id: std.student_id,
@@ -128,8 +174,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
           mobile: stdMobile || '-',
           pass,
         });
-        passRecords[std.student_id] = pass;
-        passRecords[std.id] = pass;
+        passRecords[std.id || std.student_id] = pass;
       });
     }
 
@@ -138,32 +183,38 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
       return;
     }
 
-    batchResetPasswords(passRecords);
-    setGeneratedCredentials(list);
+    setIsProcessing(true);
+    try {
+      await batchResetPasswords(passRecords, targetInstId);
+      setSheetHeading('নতুন তৈরি করা ইউজার আইডি ও ৬-অঙ্কের পিন শিট');
+      setGeneratedCredentials(list);
 
-    if (sendSMSOnAutoGen) {
-      const batchItems = list
-        .filter((u) => u.mobile && u.mobile !== '-')
-        .map((u) => ({
-          to: u.mobile,
-          recipient_name: u.name,
-          template_type: 'Credentials',
-          message: `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${u.name}, ${institution.name_bn}-এ আপনার পোর্টাল একাউন্ট তৈরি হয়েছে। লগইন আইডি: ${u.id}। অফিস থেকে প্রদত্ত প্রাথমিক পাসওয়ার্ড দিয়ে লগইন করে দ্রুত পরিবর্তন করুন।`,
-        }));
-      if (batchItems.length > 0) {
-        void dispatchServerSMSBatch({ items: batchItems }).then((res) => {
-          if (res.success) {
-            showToast(
-              `মোট ${list.length} জন ইউজার প্রস্তুত এবং ${res.sent_count} জনের মোবাইলে নিরাপদ আইডি SMS পাঠানো হয়েছে!`,
-              'success'
-            );
-          }
-        });
+      if (sendSMSOnAutoGen) {
+        const batchItems = list
+          .filter((u) => u.mobile && u.mobile !== '-')
+          .map((u) => ({
+            to: u.mobile,
+            recipient_name: u.name,
+            template_type: 'Credentials',
+            message: `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${u.name}, ${institution.name_bn}-এ আপনার পোর্টাল একাউন্ট সক্রিয় হয়েছে। লগইন আইডি: ${u.id} অথবা মোবাইল নম্বর। অফিস থেকে প্রদত্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন।`,
+          }));
+        if (batchItems.length > 0) {
+          void dispatchServerSMSBatch({ items: batchItems }).then((res) => {
+            if (res.success) {
+              showToast(
+                `মোট ${list.length} জন ইউজার প্রস্তুত এবং ${res.sent_count} জনের মোবাইলে নিরাপদ আইডি SMS পাঠানো হয়েছে!`,
+                'success'
+              );
+            }
+          });
+        } else {
+          showToast(`মোট ${list.length} জন ইউজারের নতুন ৬-অঙ্কের পিন প্রস্তুত হয়েছে!`, 'success');
+        }
       } else {
-        showToast(`মোট ${list.length} জন ইউজারের একাউন্ট সফলভাবে প্রস্তুত হয়েছে!`, 'success');
+        showToast(`মোট ${list.length} জন ইউজারের নতুন ৬-অঙ্কের র‍্যান্ডম পিন সংরক্ষিত হয়েছে!`, 'success');
       }
-    } else {
-      showToast(`মোট ${list.length} জন ইউজারের একাউন্ট ও পাসওয়ার্ড সফলভাবে প্রস্তুত ও সিঙ্ক করা হয়েছে!`, 'success');
+    } finally {
+      setIsProcessing(false);
     }
   };
 
@@ -181,8 +232,8 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
           <div className="flex items-center gap-2.5">
             <Sparkles className="w-6 h-6 text-amber-200" />
             <div>
-              <h3 className="font-bold text-base">স্বয়ংক্রিয় ইউজার ও লগইন একাউন্ট জেনারেটর</h3>
-              <p className="text-amber-100 text-xs">শিক্ষক, কর্মকর্তা ও শিক্ষার্থীদের জন্য ১-ক্লিকে ইউজার প্রস্তুতকরণ</p>
+              <h3 className="font-bold text-base">স্বয়ংক্রিয় ৬-অঙ্কের পিন ও লগইন শিট জেনারেটর</h3>
+              <p className="text-amber-100 text-xs">বর্তমান পিন শিট দেখুন অথবা ১-ক্লিকে নতুন ৬-অঙ্কের পিন তৈরি করুন</p>
             </div>
           </div>
           <button onClick={onClose} className="p-1 rounded-full text-white/80 hover:bg-white/10">
@@ -194,17 +245,28 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
         <div className="p-6 overflow-y-auto space-y-5 text-xs text-slate-800 dark:text-slate-200 flex-1">
           {!generatedCredentials ? (
             <>
-              <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200">
-                <p className="font-bold">স্বয়ংক্রিয় একাউন্ট তৈরির সুবিধা:</p>
-                <p className="text-[11px] mt-0.5">
-                  সিস্টেম সকল শিক্ষক, কর্মচারী এবং শিক্ষার্থী প্রোফাইল স্ক্যান করে তাদের নিজস্ব ইউনিক আইডি এবং নির্বাচিত পাসওয়ার্ড দিয়ে লগইন একাউন্ট প্রস্তুত ও সিঙ্ক করবে।
-                </p>
+              <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-900 dark:text-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold">পাসওয়ার্ড পরিবর্তন না করেই বর্তমান পিন শিট দেখুন:</p>
+                  <p className="text-[11px] mt-0.5 text-indigo-700 dark:text-indigo-300">
+                    যাদের এখনো পাসওয়ার্ড ছিল না তাদের জন্য সিস্টেম স্বয়ংক্রিয়ভাবে ৬-অঙ্কের পিন তৈরি করে নিরাপদে সংরক্ষণ করেছে।
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => void handleLoadExistingPinsSheet()}
+                  className="shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{isProcessing ? 'লোড হচ্ছে...' : 'বর্তমান পিন শিট দেখুন'}</span>
+                </button>
               </div>
 
               {/* Target Selectors */}
               <div className="space-y-2.5">
                 <label className="block font-bold text-slate-700 dark:text-slate-300">
-                  ১. যাদের জন্য একাউন্ট তৈরি ও রিসেট হবে নির্বাচন করুন:
+                  ১. ক্যাটাগরি নির্বাচন করুন:
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <label
@@ -260,12 +322,12 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
               {/* Password Scheme */}
               <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <label className="block font-bold text-slate-700 dark:text-slate-300">
-                  ২. পাসওয়ার্ড নির্ধারণের নিয়ম (Password Policy):
+                  ২. নতুন বাল্ক রিসেট পলিসি (প্রয়োজনে সবার পিন নতুন করে তৈরি করতে):
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <label
                     className={`p-3 rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
-                      autoPassMode === 'mobile' || autoPassMode === 'default'
+                      autoPassMode === 'random6'
                         ? 'border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/50 font-bold text-emerald-900 dark:text-emerald-200'
                         : 'border-slate-200 dark:border-slate-700'
                     }`}
@@ -273,31 +335,16 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                     <input
                       type="radio"
                       name="autoPassMode"
-                      checked={autoPassMode === 'mobile' || autoPassMode === 'default'}
-                      onChange={() => setAutoPassMode('mobile')}
+                      checked={autoPassMode === 'random6'}
+                      onChange={() => setAutoPassMode('random6')}
                       className="text-emerald-600"
                     />
                     <div>
-                      <span className="block">মোবাইল নম্বর (ডিফল্ট পাসওয়ার্ড)</span>
-                      <span className="text-[10px] text-emerald-600 font-normal">সুপারিশকৃত: ইউজার সহজেই স্মরণ রাখতে পারবেন</span>
+                      <span className="block">৬ সংখ্যার র‍্যান্ডম পিন (সুপারিশকৃত)</span>
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-normal">
+                        প্রতিটি ইউজারের জন্য আলাদা নিরাপদ ৬-অঙ্কের পিন (যেমন 482917)
+                      </span>
                     </div>
-                  </label>
-
-                  <label
-                    className={`p-3 rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
-                      autoPassMode === 'last6_mobile'
-                        ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/50 font-bold text-indigo-900 dark:text-indigo-200'
-                        : 'border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="autoPassMode"
-                      checked={autoPassMode === 'last6_mobile'}
-                      onChange={() => setAutoPassMode('last6_mobile')}
-                      className="text-indigo-600"
-                    />
-                    <span>মোবাইলের শেষ ৬ সংখ্যা</span>
                   </label>
 
                   <label
@@ -314,24 +361,12 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                       onChange={() => setAutoPassMode('custom')}
                       className="text-indigo-600"
                     />
-                    <span>কাস্টম প্রি-ফিক্স পাসওয়ার্ড</span>
-                  </label>
-
-                  <label
-                    className={`p-3 rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
-                      autoPassMode === 'fixed'
-                        ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/50 font-bold text-indigo-900 dark:text-indigo-200'
-                        : 'border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="autoPassMode"
-                      checked={autoPassMode === 'fixed'}
-                      onChange={() => setAutoPassMode('fixed')}
-                      className="text-indigo-600"
-                    />
-                    <span>স্ট্যান্ডার্ড ১২৩৪৫৬</span>
+                    <div>
+                      <span className="block">কাস্টম প্রি-ফিক্স পাসওয়ার্ড</span>
+                      <span className="text-[10px] text-slate-500 font-normal">
+                        ন্যূনতম ৬ অক্ষরের নির্দিষ্ট পাসওয়ার্ড সেট করুন
+                      </span>
+                    </div>
                   </label>
                 </div>
 
@@ -357,29 +392,29 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                       className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4"
                     />
                     <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>প্রস্তুত হওয়া মাত্রই প্রত্যেকের মোবাইল নম্বরে লগইন আইডি ও একাউন্ট সক্রিয়করণ মেসেজ পাঠিয়ে দিন</span>
+                    <span>নতুন পিন রিসেট শেষে প্রত্যেকের মোবাইলে লগইন আইডি সক্রিয়করণ এসএমএস পাঠান</span>
                   </label>
                 </div>
               </div>
             </>
           ) : (
-            /* Generated Credentials Sheet Preview */
+            /* Credentials Sheet Preview */
             <div className="space-y-4">
-              <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 rounded-2xl flex items-center justify-between">
+              <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 rounded-2xl flex items-center justify-between gap-2">
                 <div>
                   <h4 className="font-bold text-sm text-emerald-900 dark:text-emerald-200">
-                    সফলভাবে {generatedCredentials.length} জন ইউজারের একাউন্ট প্রস্তুত হয়েছে!
+                    {sheetHeading} ({generatedCredentials.length} জন)
                   </h4>
                   <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                    নিচে সকল ব্যবহারকারীর আইডি ও পাসওয়ার্ড তালিকাভুক্ত করা হয়েছে।
+                    লগইন করতে ইউজার আইডি অথবা নিবন্ধিত মোবাইল নম্বর এবং নিচের ৬-অঙ্কের পিন ব্যবহার করুন।
                   </p>
                 </div>
                 <button
                   onClick={handlePrintCredentials}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-xs"
+                  className="shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>প্রিন্ট / ডাউনলোড শিট</span>
+                  <span>প্রিন্ট / পিডিএফ</span>
                 </button>
               </div>
 
@@ -388,10 +423,10 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                   <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold sticky top-0">
                     <tr>
                       <th className="p-2.5">নাম</th>
-                      <th className="p-2.5">ইউজার আইডি (Login ID)</th>
+                      <th className="p-2.5">ইউজার আইডি</th>
                       <th className="p-2.5">পদবি / রোল</th>
-                      <th className="p-2.5">মোবাইল</th>
-                      <th className="p-2.5 font-mono">পাসওয়ার্ড</th>
+                      <th className="p-2.5">মোবাইল (লগইন)</th>
+                      <th className="p-2.5 font-mono">পিন / পাসওয়ার্ড</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
@@ -401,7 +436,9 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                         <td className="p-2.5 font-mono text-indigo-700 dark:text-indigo-400 font-bold">{c.id}</td>
                         <td className="p-2.5 text-slate-600 dark:text-slate-300">{c.role}</td>
                         <td className="p-2.5 font-mono text-slate-500">{c.mobile}</td>
-                        <td className="p-2.5 font-mono font-bold text-emerald-700 dark:text-emerald-400">{c.pass}</td>
+                        <td className="p-2.5 font-mono font-extrabold text-emerald-700 dark:text-emerald-400 tracking-wider">
+                          {c.pass}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -415,7 +452,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                     <h1 className="text-2xl font-black">{institution.name_bn}</h1>
                     <p className="text-xs text-slate-500">{institution.address_bn || institution.address || 'বাংলাদেশ'}</p>
                     <h2 className="text-base font-bold mt-2 bg-slate-100 inline-block px-4 py-1 rounded-lg">
-                      ইউজার লগইন একাউন্ট ও প্রাথমিক পাসওয়ার্ড তালিকা (Credentials Sheet)
+                      {sheetHeading}
                     </h2>
                   </div>
 
@@ -426,8 +463,8 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                         <th className="p-2 border border-slate-300">ব্যবহারকারীর নাম</th>
                         <th className="p-2 border border-slate-300">লগইন আইডি</th>
                         <th className="p-2 border border-slate-300">রোল / পদবি</th>
-                        <th className="p-2 border border-slate-300">মোবাইল</th>
-                        <th className="p-2 border border-slate-300">প্রাথমিক পাসওয়ার্ড</th>
+                        <th className="p-2 border border-slate-300">মোবাইল নম্বর</th>
+                        <th className="p-2 border border-slate-300">গোপন পিন / পাসওয়ার্ড</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -461,6 +498,7 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={isProcessing}
                   onClick={onClose}
                   className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                 >
@@ -468,20 +506,28 @@ export const AutoUserGeneratorModal: React.FC<AutoUserGeneratorModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleExecuteAutoUserGeneration}
-                  className="px-5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-md flex items-center gap-1.5"
+                  disabled={isProcessing}
+                  onClick={() => void handleExecuteAutoUserGeneration()}
+                  className="px-5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white shadow-md flex items-center gap-1.5 cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4" />
-                  <span>অটো ইউজার তৈরি সম্পাদন করুন</span>
+                  <span>{isProcessing ? 'প্রস্তুত হচ্ছে...' : 'নতুন ৬-অঙ্কের পিন জেনারেট করুন'}</span>
                 </button>
               </div>
             </>
           ) : (
-            <div className="w-full flex justify-end">
+            <div className="w-full flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setGeneratedCredentials(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                ← পিছনে যান
+              </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md"
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md cursor-pointer"
               >
                 সম্পন্ন হয়েছে
               </button>

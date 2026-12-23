@@ -2,6 +2,9 @@ import React from 'react';
 import {
   AlertCircle,
   Building2,
+  Copy,
+  Eye,
+  EyeOff,
   Key,
   Lock,
   Search,
@@ -35,6 +38,11 @@ interface UserDirectoryTableProps {
   userPasswords: Record<string, string>;
   canManageUser?: (user: any) => boolean;
   canDeleteUser?: (user: any) => boolean;
+  revealedPins?: Record<string, string>;
+  revealingUserKey?: string | null;
+  onRevealUserPin?: (user: any) => Promise<string | null> | void;
+  onHideUserPin?: (user: any) => void;
+  onCopyUserPin?: (pin: string, userName?: string) => void;
   onOpenPasswordReset: (user: any) => void;
   onOpenEditRoles: (user: any) => void;
   onToggleStatusQuick: (user: any) => void;
@@ -57,9 +65,14 @@ export const UserDirectoryTable: React.FC<UserDirectoryTableProps> = ({
   institutions = [],
   selectedInstitutionFilter,
   setSelectedInstitutionFilter,
-  userPasswords,
+  userPasswords: _userPasswords,
   canManageUser,
   canDeleteUser,
+  revealedPins = {},
+  revealingUserKey = null,
+  onRevealUserPin,
+  onHideUserPin,
+  onCopyUserPin,
   onOpenPasswordReset,
   onOpenEditRoles,
   onToggleStatusQuick,
@@ -201,11 +214,15 @@ export const UserDirectoryTable: React.FC<UserDirectoryTableProps> = ({
               filteredUsers.map((user) => {
                 const assignedRoles: UserRole[] = user.roles && user.roles.length > 0 ? user.roles : [user.role];
                 const isActive = user.status === 'Active' || user.status === 'active';
-                const hasCustomPass = !!userPasswords[user.displayId] || !!userPasswords[user.id];
+                const rowKey = user.uid || `${user.type}-${user.id}-${user.displayId}`;
+                const revealedPin = revealedPins[rowKey];
+                const isRevealing = revealingUserKey === rowKey;
+                const isTargetSuper = user.role === 'super_admin' || user.roles?.includes('super_admin');
+                const manageable = canManageUser ? canManageUser(user) : !isTargetSuper || isSuperAdmin;
 
                 return (
                   <tr
-                    key={user.uid || `${user.type}-${user.id}-${user.displayId}`}
+                    key={rowKey}
                     className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors"
                   >
                     {/* User Identity */}
@@ -272,25 +289,64 @@ export const UserDirectoryTable: React.FC<UserDirectoryTableProps> = ({
                       </div>
                     </td>
 
-                    {/* Password Status */}
+                    {/* Password / 6-Digit PIN Status & Admin Reveal */}
                     <td className="px-6 py-4">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {user.login_disabled ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800">
                             <ShieldOff className="w-3.5 h-3.5 text-rose-500" />
                             <span>লগইন বিচ্ছিন্ন</span>
                           </span>
-                        ) : (
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border ${
-                              hasCustomPass
-                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                            }`}
-                          >
-                            <Key className="w-3.5 h-3.5 text-amber-500" />
-                            <span>{hasCustomPass ? 'সক্রিয় (নিরাপদ)' : 'ডিফল্ট (১২৩৪৫৬)'}</span>
+                        ) : isTargetSuper ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border-purple-200 dark:border-purple-800">
+                            <Lock className="w-3.5 h-3.5 text-purple-500" />
+                            <span>সুরক্ষিত (সুপার অ্যাডমিন)</span>
                           </span>
+                        ) : revealedPin ? (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800">
+                            <span className="font-mono text-xs font-extrabold text-indigo-800 dark:text-indigo-200 tracking-wider select-all">
+                              {revealedPin}
+                            </span>
+                            {onCopyUserPin && (
+                              <button
+                                type="button"
+                                onClick={() => onCopyUserPin(revealedPin, user.name)}
+                                className="p-1 rounded-md text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors cursor-pointer"
+                                title="পিন/পাসওয়ার্ড কপি করুন"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {onHideUserPin && (
+                              <button
+                                type="button"
+                                onClick={() => onHideUserPin(user)}
+                                className="p-1 rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                title="লুকান"
+                              >
+                                <EyeOff className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800">
+                              <Key className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>৬-অঙ্কের পিন সক্রিয়</span>
+                            </span>
+                            {manageable && onRevealUserPin && (
+                              <button
+                                type="button"
+                                disabled={isRevealing}
+                                onClick={() => void onRevealUserPin(user)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/70 border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer disabled:opacity-60"
+                                title="বর্তমান পিন/পাসওয়ার্ড দেখুন"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>{isRevealing ? 'লোড...' : 'দেখুন'}</span>
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </td>

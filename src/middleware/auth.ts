@@ -40,6 +40,14 @@ import {
   AUTHORIZED_SUPER_ADMIN_UIDS,
   DELETE_AUTHORITY_ROLES,
 } from './authStores.ts';
+import {
+  hydrateCredentialVaultFromSql,
+  setVaultCredentialAsync,
+  setVaultCredentialSyncIfKeyReady,
+  deleteVaultCredentials,
+  isPhoneLikeIdentifier,
+  saveCredentialVaultAsync,
+} from './credentialVault.ts';
 
 export {
   type RegisteredCustomUserRecord,
@@ -50,6 +58,57 @@ export {
 
 // Server-only HMAC secret for signing session tokens (read from env or ephemeral CSPRNG; never written to disk)
 const SERVER_SESSION_SECRET = resolveServerSessionSecret();
+
+export interface AccountSelectionTokenPayload {
+  tenantId: string;
+  identifier: string;
+  allowedKeys: string[];
+  exp: number;
+}
+
+export function signAccountSelectionToken(
+  tenantId: string,
+  identifier: string,
+  allowedKeys: string[],
+  ttlMs = 120_000
+): string {
+  const payload: AccountSelectionTokenPayload = {
+    tenantId: resolveInstitutionStringId(tenantId),
+    identifier: String(identifier || '').trim(),
+    allowedKeys: Array.from(new Set(allowedKeys.filter(Boolean))),
+    exp: Date.now() + Math.max(30_000, Math.min(300_000, ttlMs)),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SERVER_SESSION_SECRET)
+    .update(`acct_pick.v1.${encoded}`)
+    .digest('hex');
+  return `cdh_pick.v1.${encoded}.${sig}`;
+}
+
+export function verifyAccountSelectionToken(token?: string | null): AccountSelectionTokenPayload | null {
+  if (!token || typeof token !== 'string' || !token.startsWith('cdh_pick.v1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 4) return null;
+  const [, ver, encoded, sig] = parts;
+  if (ver !== 'v1' || !encoded || !sig || !/^[a-f0-9]{64}$/i.test(sig)) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', SERVER_SESSION_SECRET)
+    .update(`acct_pick.v1.${encoded}`)
+    .digest('hex');
+  const a = Buffer.from(sig, 'hex');
+  const b = Buffer.from(expectedSig, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as AccountSelectionTokenPayload;
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now() || !Array.isArray(parsed.allowedKeys)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export function signPerformanceMediaQuery(tenantId: string, fileName: string, ttlSeconds = 900): string {
   return createSignedMediaQuery(SERVER_SESSION_SECRET, tenantId, fileName, ttlSeconds);
@@ -95,16 +154,19 @@ function runAuthStoresHydration(): Promise<void> {
   if (authStoresHydratedFromSql) return Promise.resolve();
   if (authStoresHydrationInFlight) return authStoresHydrationInFlight;
   const sqlReadyAtStart = isSqlAvailable();
-  authStoresHydrationInFlight = hydrateAuthStoresFromSql({
-    customPasswords: serverCustomPasswordMap,
-    customUsersRegistry: serverCustomUserRegistry,
-    revokedSessions: revokedSessionIds,
-    revokedBefore: userRevokedBeforeMap,
-    deletedAccounts: deletedAccountIdentifiers,
-    activeSessions: serverSessionMap,
-  })
-    .then((ok) => {
-      if (ok && sqlReadyAtStart) {
+  authStoresHydrationInFlight = Promise.all([
+    hydrateAuthStoresFromSql({
+      customPasswords: serverCustomPasswordMap,
+      customUsersRegistry: serverCustomUserRegistry,
+      revokedSessions: revokedSessionIds,
+      revokedBefore: userRevokedBeforeMap,
+      deletedAccounts: deletedAccountIdentifiers,
+      activeSessions: serverSessionMap,
+    }),
+    hydrateCredentialVaultFromSql().catch(() => false),
+  ])
+    .then(([ok, vaultOk]) => {
+      if (ok && vaultOk !== false && sqlReadyAtStart) {
         authStoresHydratedFromSql = true;
       }
     })
@@ -255,6 +317,75 @@ export function hasServerUserPasswordHash(uidOrUsername: string, institutionId?:
   return serverCustomPasswordMap.has(cleanKey) || serverCustomPasswordMap.has(lowerKey);
 }
 
+export function getServerCustomUsersForTenant(institutionId: string): RegisteredCustomUserRecord[] {
+  const cleanInst = resolveInstitutionStringId(institutionId);
+  const seen = new Set<string>();
+  const out: RegisteredCustomUserRecord[] = [];
+  for (const rec of serverCustomUserRegistry.values()) {
+    if (!rec || resolveInstitutionStringId(rec.institution_id) !== cleanInst) continue;
+    const dedupeKey = rec.id.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(rec);
+  }
+  return out;
+}
+
+export function hasNonPhonePasswordHash(
+  identifiers: Array<string | undefined | null>,
+  institutionId: string
+): boolean {
+  const cleanInst = resolveInstitutionStringId(institutionId);
+  for (const rawId of identifiers) {
+    const cleanId = String(rawId || '').trim();
+    if (!cleanId || isPhoneLikeIdentifier(cleanId)) continue;
+    if (
+      serverCustomPasswordMap.has(`${cleanInst}::${cleanId}`) ||
+      serverCustomPasswordMap.has(`${cleanInst}::${cleanId.toLowerCase()}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function provisionAccountPinBatchEntry(params: {
+  institutionId: string;
+  identifiers: Array<string | undefined | null>;
+  plainPin: string;
+}): Promise<boolean> {
+  const cleanInst = resolveInstitutionStringId(params.institutionId);
+  const cleanPin = String(params.plainPin || '').trim();
+  if (!cleanPin) return false;
+  const nonPhoneIds = Array.from(
+    new Set(
+      params.identifiers
+        .map((id) => String(id || '').trim())
+        .filter((id) => Boolean(id) && !isPhoneLikeIdentifier(id) && !isProtectedRootAccountId(id))
+    )
+  );
+  if (nonPhoneIds.length === 0) return false;
+  const scryptDigest = hashPasswordScrypt(cleanPin);
+  for (const alias of nonPhoneIds) {
+    serverCustomPasswordMap.set(`${cleanInst}::${alias}`, scryptDigest);
+    serverCustomPasswordMap.set(`${cleanInst}::${alias.toLowerCase()}`, scryptDigest);
+  }
+  await setVaultCredentialAsync({
+    institutionId: cleanInst,
+    identifiers: nonPhoneIds,
+    plainPassword: cleanPin,
+    skipPersist: true,
+  });
+  return true;
+}
+
+export async function flushAuthPasswordAndVaultStoresAsync(): Promise<void> {
+  await Promise.all([
+    savePersistedCustomPasswordsAsync(serverCustomPasswordMap),
+    saveCredentialVaultAsync(),
+  ]);
+}
+
 export function revokeAccountAccess(
   identifiers: Array<string | undefined | null>,
   institutionId?: string
@@ -269,7 +400,12 @@ export function revokeAccountAccess(
   const scopedInst = institutionId ? resolveInstitutionStringId(institutionId) : undefined;
   for (const id of uniqueIds) {
     revokeUserSessions(id, scopedInst);
-    clearServerUserPasswordHash(id, scopedInst);
+    if (!isPhoneLikeIdentifier(id)) {
+      clearServerUserPasswordHash(id, scopedInst);
+    }
+  }
+  if (scopedInst) {
+    deleteVaultCredentials(scopedInst, uniqueIds);
   }
 }
 
@@ -289,6 +425,8 @@ export function blockAccountLoginIdentifiers(
   let changed = false;
   for (const ident of uniqueIds) {
     const lower = ident.toLowerCase();
+    // Never block shared mobile numbers globally — entity login_disabled / unique ID blocks only the targeted account
+    if (isPhoneLikeIdentifier(ident)) continue;
     if (!AUTHORIZED_SUPER_ADMIN_UIDS.has(ident) && !AUTHORIZED_SUPER_ADMIN_UIDS.has(lower)) {
       const storageKey = scopedInst ? `${scopedInst}::${lower}` : lower;
       if (!deletedAccountIdentifiers.has(storageKey)) {
@@ -378,8 +516,17 @@ export function setServerUserPasswordHash(
     }
   }
 
+  const isPlainPasswordInput =
+    !isScryptHash(cleanPass) && !/^[a-f0-9]{64}$/i.test(rawWithoutPrefix);
+  const nonPhoneAliases: string[] = [];
+
   for (const alias of linkedAliases) {
     const lowerAlias = alias.toLowerCase();
+    // Never store password hashes under shared phone numbers (prevents Teacher/Guardian collisions)
+    if (!isRootTarget && isPhoneLikeIdentifier(alias)) {
+      continue;
+    }
+    nonPhoneAliases.push(alias);
     if (isRootTarget && isProtectedRootAccountId(alias)) {
       serverCustomPasswordMap.set(alias, digest);
       serverCustomPasswordMap.set(lowerAlias, digest);
@@ -396,13 +543,55 @@ export function setServerUserPasswordHash(
   }
 
   void savePersistedCustomPasswordsAsync(serverCustomPasswordMap);
+  if (!isRootTarget && matchInst && isPlainPasswordInput && nonPhoneAliases.length > 0) {
+    setVaultCredentialSyncIfKeyReady({
+      institutionId: matchInst,
+      identifiers: nonPhoneAliases,
+      plainPassword: cleanPass,
+    });
+  }
+}
+
+export async function setServerUserPasswordWithVaultAsync(params: {
+  uid: string;
+  passOrHash: string;
+  plainPassword?: string;
+  institutionId?: string;
+  extraAliases?: Array<string | undefined | null>;
+  isUserChanged?: boolean;
+}): Promise<void> {
+  const cleanUid = String(params.uid || '').trim();
+  const cleanPass = String(params.plainPassword || params.passOrHash || '').trim();
+  if (!cleanUid || !cleanPass) return;
+
+  setServerUserPasswordHash(cleanUid, cleanPass, params.institutionId, params.extraAliases || []);
+
+  const isRootTarget = isProtectedRootAccountId(cleanUid);
+  const scopedInst = params.institutionId ? resolveInstitutionStringId(params.institutionId) : null;
+  if (!isRootTarget && scopedInst && params.plainPassword && params.plainPassword.trim()) {
+    const sysEntry = SYSTEM_ACCOUNT_DIRECTORY[cleanUid] || SYSTEM_ACCOUNT_DIRECTORY[cleanUid.toLowerCase()];
+    const allIds = [
+      cleanUid,
+      ...(sysEntry ? [sysEntry.canonicalId, ...getSystemAccountAliases(cleanUid)] : []),
+      ...(params.extraAliases || []),
+    ];
+    await setVaultCredentialAsync({
+      institutionId: scopedInst,
+      identifiers: allIds,
+      plainPassword: params.plainPassword.trim(),
+      isUserChanged: params.isUserChanged,
+    });
+  }
+  await savePersistedCustomPasswordsAsync(serverCustomPasswordMap);
 }
 
 export function registerServerCustomUser(record: {
   id: string;
+  name?: string;
   username?: string;
   email?: string;
   mobile?: string;
+  status?: string;
   role: string;
   roles?: string[];
   institution_id: string;
@@ -414,12 +603,15 @@ export function registerServerCustomUser(record: {
   const cleanRoles = Array.isArray(record.roles) && record.roles.length > 0
     ? record.roles.map(r => String(r).trim()).filter(r => ALLOWED_SYSTEM_ROLES.has(r))
     : [cleanRole];
+  const prev = serverCustomUserRegistry.get(`${cleanInst}::${cleanId}`);
 
   const entry: RegisteredCustomUserRecord = {
     id: cleanId,
-    username: record.username ? String(record.username).trim() : undefined,
-    email: record.email ? String(record.email).trim() : undefined,
-    mobile: record.mobile ? String(record.mobile).trim() : undefined,
+    name: record.name ? String(record.name).trim() : prev?.name,
+    username: record.username ? String(record.username).trim() : prev?.username,
+    email: record.email !== undefined ? String(record.email).trim() : prev?.email,
+    mobile: record.mobile !== undefined ? String(record.mobile).trim() : prev?.mobile,
+    status: record.status ? String(record.status).trim().toLowerCase() : prev?.status || 'active',
     role: cleanRole,
     roles: cleanRoles.length > 0 ? cleanRoles : [cleanRole],
     institution_id: cleanInst,
@@ -829,6 +1021,12 @@ export function validateSessionEligibility(params: {
     authoritativeRole === 'super_admin' ||
     INSTITUTION_ADMIN_ROLES.includes(authoritativeRole);
 
+  const dbAssignedRolesSet = new Set<string>(
+    (Array.isArray(params.knownRecordRoles) ? params.knownRecordRoles : [])
+      .map((r) => String(r || '').trim())
+      .filter((r) => ALLOWED_SYSTEM_ROLES.has(r) && r !== 'super_admin')
+  );
+
   for (const r of rolesToValidate) {
     if (r === 'super_admin' && !AUTHORIZED_SUPER_ADMIN_UIDS.has(cleanUid)) {
       return {
@@ -856,7 +1054,7 @@ export function validateSessionEligibility(params: {
 
     if (
       authoritativeRole === 'teacher' &&
-      (r === 'super_admin' || INSTITUTION_ADMIN_ROLES.includes(r) || r === 'accountant')
+      (r === 'super_admin' || ((INSTITUTION_ADMIN_ROLES.includes(r) || r === 'accountant') && !dbAssignedRolesSet.has(r)))
     ) {
       return {
         valid: false,
@@ -874,7 +1072,7 @@ export function validateSessionEligibility(params: {
         authoritativeRole === 'exam_controller' ||
         authoritativeRole === 'librarian' ||
         authoritativeRole === 'hostel_super') &&
-      (r === 'super_admin' || INSTITUTION_ADMIN_ROLES.includes(r))
+      (r === 'super_admin' || (INSTITUTION_ADMIN_ROLES.includes(r) && !dbAssignedRolesSet.has(r)))
     ) {
       return {
         valid: false,
@@ -888,6 +1086,7 @@ export function validateSessionEligibility(params: {
     if (!isAuthoritativeAdmin && authoritativeRole !== 'student' && authoritativeRole !== 'guardian') {
       const allowedRolesForAccount = new Set<string>([
         authoritativeRole,
+        ...dbAssignedRolesSet,
         ...(customUserEntry?.roles || []),
         ...(customUserEntry?.role ? [customUserEntry.role] : []),
       ]);
@@ -902,7 +1101,7 @@ export function validateSessionEligibility(params: {
       }
     }
 
-    if (customUserEntry && !customUserEntry.roles.includes(r) && customUserEntry.role !== r) {
+    if (customUserEntry && !customUserEntry.roles.includes(r) && customUserEntry.role !== r && !dbAssignedRolesSet.has(r)) {
       return {
         valid: false,
         status: 403,
@@ -915,14 +1114,14 @@ export function validateSessionEligibility(params: {
 
   // Derive final authoritative roles strictly from validated server-permitted roles
   const authoritativeRoles = customUserEntry
-    ? Array.from(new Set(rolesToValidate.filter((r) => customUserEntry.roles.includes(r) || customUserEntry.role === r)))
+    ? Array.from(new Set(rolesToValidate.filter((r) => customUserEntry.roles.includes(r) || customUserEntry.role === r || dbAssignedRolesSet.has(r))))
     : authoritativeRole === 'super_admin'
     ? rolesToValidate
     : isAuthoritativeAdmin
     ? Array.from(new Set(rolesToValidate.filter((r) => r !== 'super_admin')))
     : authoritativeRole === 'student' || authoritativeRole === 'guardian'
-    ? [cleanRole]
-    : [authoritativeRole];
+    ? Array.from(new Set([cleanRole, ...rolesToValidate.filter((r) => r === 'student' || r === 'guardian')]))
+    : Array.from(new Set([authoritativeRole, ...rolesToValidate.filter((r) => dbAssignedRolesSet.has(r))]));
 
   // Compute whether the account holds ONLY general teacher/student/guardian roles across all authoritative stores
   const allAuthoritativeAccountRoles: string[] = [
@@ -973,7 +1172,13 @@ export function validateSessionEligibility(params: {
   }
 
   let customSyncedHash: string | undefined;
-  for (const alias of passwordLookupAliases) {
+  const sortedLookupAliases = Array.from(passwordLookupAliases).sort((a, b) => {
+    const aPhone = isPhoneLikeIdentifier(a) ? 1 : 0;
+    const bPhone = isPhoneLikeIdentifier(b) ? 1 : 0;
+    return aPhone - bPhone;
+  });
+  for (const alias of sortedLookupAliases) {
+    if (!isRootAdmin && isPhoneLikeIdentifier(alias)) continue;
     const lowerAlias = alias.toLowerCase();
     const hit =
       serverCustomPasswordMap.get(`${cleanInst}::${alias}`) ||
@@ -984,8 +1189,8 @@ export function validateSessionEligibility(params: {
       break;
     }
   }
-  if (!customSyncedHash) {
-    // Legacy backward-compatible bare-key check ONLY for the primary UID if not yet migrated
+  if (!customSyncedHash && !isPhoneLikeIdentifier(cleanUid)) {
+    // Legacy backward-compatible bare-key check ONLY for the primary non-phone UID if not yet migrated
     customSyncedHash = serverCustomPasswordMap.get(cleanUid) || serverCustomPasswordMap.get(cleanUid.toLowerCase());
   }
 
@@ -995,21 +1200,14 @@ export function validateSessionEligibility(params: {
     // Environment-configured ADMIN_PASSCODE always takes precedence for root admin accounts
     candidateSecrets.add(envAdminPasscode);
   } else if (customSyncedHash) {
-    // If the user explicitly changed/reset their password on the server, enforce that hash
+    // Enforce the account's server-provisioned random 6-digit PIN or user/admin-set password hash
     candidateSecrets.add(customSyncedHash);
-  } else if (isDemoSeedLoginEnabled()) {
+  } else if (isRootAdmin && isDemoSeedLoginEnabled()) {
     if (sysEntry?.defaultSecrets) {
       sysEntry.defaultSecrets.forEach((s) => candidateSecrets.add(s));
     }
-    if (customUserEntry) {
-      candidateSecrets.add(SEED_DEFAULT_PASSWORD_HASH);
-      if (customUserEntry.mobile) candidateSecrets.add(customUserEntry.mobile);
-    }
-    if (Array.isArray(params.knownSecrets)) {
-      params.knownSecrets.filter(Boolean).forEach((s) => candidateSecrets.add(String(s).trim()));
-    }
   } else if (Array.isArray(params.knownSecrets)) {
-    // In strict production mode, only accept explicitly set scrypt/custom passwords (no generic 123456 fallback)
+    // Accept only explicitly set scrypt hashes (never mobile numbers or generic 123456)
     params.knownSecrets
       .filter((s) => s && s !== SEED_DEFAULT_PASSWORD_HASH && isScryptHash(String(s)))
       .forEach((s) => candidateSecrets.add(String(s).trim()));
@@ -1027,22 +1225,12 @@ export function validateSessionEligibility(params: {
 
   let matched = false;
   let matchedSecret = '';
-  const isPhoneStyleInput = /^[\d+\-\s()]+$/.test(inputPass);
   for (const rawSecret of candidateSecrets) {
     const secret = String(rawSecret || '').trim();
     if (verifyServerPassword(inputPass, secret)) {
       matched = true;
       matchedSecret = secret;
       break;
-    }
-    if (isDemoSeedLoginEnabled() && isPhoneStyleInput && !isScryptHash(secret) && !/^[a-f0-9]{64}$/i.test(secret.replace(/^sha256\$/, ''))) {
-      const numIn = inputPass.replace(/\D/g, '');
-      const numSec = secret.replace(/\D/g, '');
-      if (numIn.length >= 6 && numIn === numSec) {
-        matched = true;
-        matchedSecret = secret;
-        break;
-      }
     }
   }
 

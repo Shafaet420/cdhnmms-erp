@@ -11,6 +11,7 @@ import {
   isHeadTeacherDesignation,
 } from '../../../utils/principalSyncHelpers';
 import { canDeleteTarget } from '../../../utils/deletePermissions';
+import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
 import {
   DELETED_TEACHER_IDS_KEY,
   UsePeopleAcademicParams,
@@ -353,28 +354,32 @@ export function useTeachersSubModule({
       `নতুন শিক্ষক ${newTeacher.name_bn} (${newTeacher.designation}) যুক্ত হয়েছেন। অটো ইউজার: ${teacher_id}`
     );
 
-    const defaultPassword = (data.password || newTeacher.mobile || '123456').trim();
-    resetUserPassword(teacher_id, defaultPassword);
-    resetUserPassword(newTeacher.id, defaultPassword);
+    const defaultPassword = (data.password || generateRandom6DigitPin()).trim();
+    void resetUserPassword(newTeacher.id, defaultPassword, {
+      silent: true,
+      institutionId: targetInst,
+      displayId: teacher_id,
+      email: newTeacher.email,
+    });
 
     if (newTeacher.mobile) {
       sendSMSNotification(
         newTeacher.mobile,
         newTeacher.name_bn,
         'Credentials',
-        `মুহতারাম ${newTeacher.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে শিক্ষক হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${teacher_id}। নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করে প্রথমবারেই পাসওয়ার্ড পরিবর্তন করুন।`
+        `মুহতারাম ${newTeacher.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে শিক্ষক হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${teacher_id} অথবা আপনার মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন।`
       );
     }
 
     addPortalNotification({
       target_portal: 'admin',
       title: 'শিক্ষক অটো ইউজার সক্রিয় ও কনফার্মেশন প্রেরণ',
-      message: `শিক্ষক ${newTeacher.name_bn} (আইডি: ${teacher_id})-এর অটো ইউজার সক্রিয় হয়েছে এবং নিবন্ধিত মোবাইলে কনফার্মেশন পাঠানো হয়েছে।`,
+      message: `শিক্ষক ${newTeacher.name_bn} (আইডি: ${teacher_id})-এর অটো ইউজার ৬-অঙ্কের র‍্যান্ডম পিনসহ সক্রিয় হয়েছে।`,
       type: 'system',
     });
 
     showToast(
-      `শিক্ষক ${newTeacher.name_bn} সফলভাবে যুক্ত হয়েছেন। অটো ইউজার (${teacher_id}) সক্রিয় হয়েছে।`,
+      `শিক্ষক ${newTeacher.name_bn} সফলভাবে যুক্ত হয়েছেন। আইডি: ${teacher_id} • ৬-অঙ্কের পিন: ${defaultPassword}`,
       'success'
     );
     return newTeacher;

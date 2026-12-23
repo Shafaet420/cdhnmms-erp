@@ -11,6 +11,7 @@ import {
 import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialAdmissions } from '../../../mock/initialData';
 import { normalizeBdMobile, normalizeDigitsOnly } from '../../../utils/numberValidation';
+import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
 import {
   sanitizeAdmissionsForStorage,
   buildApprovedStudentAndGuardian,
@@ -32,7 +33,11 @@ interface UseAdmissionsSubModuleParams {
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
   sendSMSNotification: (mobile: string, recipientName: string, category: any, msg: string) => void;
   addPortalNotification: (notif: any) => void;
-  resetUserPassword: (userId: string, newPass: string) => void;
+  resetUserPassword: (
+    userId: string,
+    newPass: string,
+    opts?: { silent?: boolean; institutionId?: string; displayId?: string; email?: string }
+  ) => Promise<boolean> | void;
   issueDocument: (doc: any) => void;
   collectFeePayment: (invoice: any) => any;
   setOfflineSyncQueue: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
@@ -438,14 +443,20 @@ export function useAdmissionsSubModule({
       });
       issueDocument(newIdCard as any);
 
-      // Sync client-side credential store only when offline (server already hashed it atomically when online)
-      const defaultPassword = (app.guardian_mobile || finalStd.mobile || '123456').trim();
+      // Sync client-side credential store only when offline (server already provisioned a 6-digit random PIN when online)
+      const defaultPassword = generateRandom6DigitPin();
       if (!atomicApprovedOnServer) {
-        resetUserPassword(finalStd.student_id, defaultPassword);
-        resetUserPassword(finalStd.id, defaultPassword);
+        void resetUserPassword(finalStd.id, defaultPassword, {
+          silent: true,
+          institutionId: resolvedAppInst,
+          displayId: finalStd.student_id,
+        });
         if (newlyCreatedGuardian) {
-          resetUserPassword(guardianUsername, defaultPassword);
-          resetUserPassword(newGuardianId, defaultPassword);
+          void resetUserPassword(newGuardianId, defaultPassword, {
+            silent: true,
+            institutionId: resolvedAppInst,
+            displayId: guardianUsername,
+          });
         }
       }
 
@@ -453,7 +464,7 @@ export function useAdmissionsSubModule({
         app.guardian_mobile,
         app.applicant_name_bn,
         'Admission',
-        `মুবারকবাদ! ${app.applicant_name_bn}-এর ভর্তি নিশ্চিত হয়েছে। লগইন ইউজার আইডি: ${finalStd.student_id}। অভিভাবকের নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করে প্রথমবারেই পাসওয়ার্ড পরিবর্তন করুন। ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}।`
+        `মুবারকবাদ! ${app.applicant_name_bn}-এর ভর্তি নিশ্চিত হয়েছে। লগইন ইউজার আইডি: ${finalStd.student_id} অথবা নিবন্ধিত মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন। ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}।`
       );
 
       addPortalNotification({

@@ -5,6 +5,7 @@ import {
   verifyServerSessionToken,
   registerServerCustomUser,
   setServerUserPasswordHash,
+  setServerUserPasswordWithVaultAsync,
   isProtectedRootAccountId,
   hasDeleteAuthoritySession,
   type AuthRequest,
@@ -773,6 +774,7 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
 
         registerServerCustomUser({
           id: adminId,
+          name: pendingInitialAdmin.name,
           username: pendingInitialAdmin.username,
           email: effectiveEmail,
           mobile: effectiveMobile,
@@ -780,11 +782,16 @@ export function registerHealthAndInstitutionsRoutes(app: Express) {
           roles: ['institution_admin'],
           institution_id: created.id,
         });
-        setServerUserPasswordHash(adminId, pendingInitialAdmin.password, created.id, [
-          pendingInitialAdmin.username,
-          effectiveEmail,
-          effectiveMobile,
-        ]);
+        await setServerUserPasswordWithVaultAsync({
+          uid: adminId,
+          passOrHash: pendingInitialAdmin.password,
+          plainPassword: pendingInitialAdmin.password,
+          institutionId: created.id,
+          extraAliases: [
+            pendingInitialAdmin.username,
+            effectiveEmail,
+          ],
+        });
 
         provisionedAdmin = {
           id: adminId,

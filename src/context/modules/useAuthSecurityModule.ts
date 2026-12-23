@@ -21,6 +21,7 @@ import {
   hashPassword,
   verifyPasswordHash,
   validatePasswordStrength,
+  generateRandom6DigitPin,
 } from '../../utils/securityCrypto';
 import {
   canDeleteTarget,
@@ -896,16 +897,23 @@ export const useAuthSecurityModule = ({
     showToast,
   ]);
 
-  const login = async (userId: string, inputPass: string, students: any[] = [], teachers: any[] = [], staffList: any[] = []) => {
+  const login = async (
+    userId: string,
+    inputPass: string,
+    students: any[] = [],
+    _teachers: any[] = [],
+    _staffList: any[] = [],
+    selection?: { selectionToken: string; selectedAccountKey: string }
+  ) => {
     userId = userId.trim();
-    if (!userId || !inputPass) {
-      return { success: false, message: 'ইউজার আইডি এবং পাসওয়ার্ড দিন' };
+    if (!selection && (!userId || !inputPass)) {
+      return { success: false, message: 'ইউজার আইডি/মোবাইল নম্বর এবং পাসওয়ার্ড দিন' };
     }
 
-    const lockKey = userId.toLowerCase();
+    const lockKey = (userId || selection?.selectedAccountKey || 'unknown').toLowerCase();
     const attemptRecord = failedLoginAttempts[lockKey] || { count: 0, lockUntil: 0 };
     const now = Date.now();
-    if (attemptRecord.lockUntil > now) {
+    if (!selection && attemptRecord.lockUntil > now) {
       const remainingSeconds = Math.ceil((attemptRecord.lockUntil - now) / 1000);
       addAuditLog(
         'LOGIN_FAILED',
@@ -973,84 +981,72 @@ export const useAuthSecurityModule = ({
 
     const currentInstId = institution?.id || activeInstitutionId || 'inst-001';
 
-    const establishSession = async (
+    const commitSessionLocally = (
+      sessionToken: string,
       uid: string,
       userName: string,
-      role: string,
-      rolesList: string[] = [role],
-      instId: string = currentInstId,
-      preIssuedToken?: string,
-      verifiedPassword: string = inputPass,
-      _allowOfflineFallback: boolean = false
-    ): Promise<{ ok: boolean; error?: string }> => {
-      let sessionToken = preIssuedToken || '';
-
-      if (!sessionToken || !sessionToken.startsWith('cdh_sess.v1.')) {
-        try {
-          const res = await fetch('/api/auth/session', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Requested-With': 'XMLHttpRequest',
-              'x-institution-id': instId,
-            },
-            body: JSON.stringify({
-              uid,
-              name: userName,
-              role,
-              roles: rolesList,
-              institution_id: instId,
-              password: verifiedPassword,
-            }),
-          });
-          const data = await res.json().catch(() => null);
-          if (res.ok && data?.success && data.sessionToken) {
-            sessionToken = data.sessionToken;
-          } else {
-            return {
-              ok: false,
-              error: data?.error || 'পাসওয়ার্ড সঠিক নয় বা অ্যাকাউন্ট অনুমোদিত নয়',
-            };
-          }
-        } catch {
-          return {
-            ok: false,
-            error: 'সার্ভারের সাথে সংযোগ পাওয়া যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
-          };
-        }
-      }
-
-      if (!sessionToken || !sessionToken.startsWith('cdh_sess.v1.')) {
-        return {
-          ok: false,
-          error: 'নিরাপদ সার্ভার সেশন তৈরি করা যায়নি।',
-        };
-      }
-
+      primaryRole: UserRole,
+      assignedRoles: UserRole[],
+      verifiedInstId: string,
+      userObj: any,
+      portalView?: string
+    ) => {
       registerSuccess();
       resetSessionRefreshCooldown();
       const sessionMarker = extractNonSecretSessionMarker(sessionToken);
       safeStorage.removeItem('cdhnms_session_auth_proof');
       safeStorage.setItem('cdhnms_current_session_token', sessionToken);
       safeStorage.setItem(`cdhnms_active_session_${uid}`, sessionMarker);
-      invalidateSettingsBundleCache(instId);
+      invalidateSettingsBundleCache(verifiedInstId);
       setCurrentSessionId(sessionMarker);
       lastActivityRef.current = Date.now();
       setIsIdleWarningOpen(false);
       setIsConcurrentSessionModalOpen(false);
+
+      setCurrentUserRoleState(primaryRole);
+      safeStorage.setItem('cdhnms_current_role', primaryRole);
+      setCurrentUserRoles(assignedRoles);
+      safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
+      if (primaryRole !== 'super_admin') {
+        syncLoginInstitution(verifiedInstId);
+      }
+      setCurrentUserDetailsState(userObj);
+      safeStorage.setItem('cdhnms_user_details', JSON.stringify(userObj));
+
+      if (primaryRole === 'student' || primaryRole === 'guardian') {
+        const linkedChild =
+          students.find(
+            (s) =>
+              (s.institution_id || 'inst-001') === verifiedInstId &&
+              (s.id === userObj.internal_id ||
+                s.id === userObj.id ||
+                (userObj.student_id && s.student_id === userObj.student_id))
+          ) || null;
+        setSelectedStudentId(linkedChild?.id || userObj.internal_id || userObj.id);
+      }
+
+      const resolvedView =
+        portalView ||
+        (primaryRole === 'super_admin'
+          ? 'dashboard'
+          : primaryRole === 'teacher'
+          ? 'teacher_portal'
+          : 'dashboard');
+      setCurrentView(resolvedView);
+      setInstitutionUrlHash(verifiedInstId);
+
       addAuditLog(
         'LOGIN',
         'AUTHENTICATION',
         uid,
-        `${userName} (${role}) সফলভাবে সিস্টেমে লগইন করেছেন। HMAC-SHA256 স্বাক্ষরযুক্ত সেশন সুরক্ষিত করা হয়েছে।`,
+        `${userName} (${primaryRole}) সফলভাবে সিস্টেমে লগইন করেছেন। HMAC-SHA256 স্বাক্ষরযুক্ত সেশন সুরক্ষিত করা হয়েছে।`,
         { severity: 'low', compliance_tag: 'USER_AUTHENTICATION_SUCCESS' }
       );
-      return { ok: true };
     };
 
-    try {
-      if (userId.includes('@')) {
+    // 1. Optional Firebase Auth path for email logins (falls back seamlessly to Server Auth if Firebase declines)
+    if (!selection && userId.includes('@')) {
+      try {
         const userCredential = await signInWithEmailAndPassword(auth, userId, inputPass);
         const token = await userCredential.user.getIdToken();
         const res = await fetch('/api/users/login', {
@@ -1063,336 +1059,147 @@ export const useAuthSecurityModule = ({
             'Content-Type': 'application/json',
           },
         });
-        const data = await res.json();
-        if (data.success) {
-          const userRole = data.user.role || 'super_admin';
-          const assignedRoles: UserRole[] = data.user.roles && data.user.roles.length > 0 ? data.user.roles : [userRole];
-
-          const userInstId = data.user.institutionId ? String(data.user.institutionId) : data.user.institution_id || currentInstId;
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success && data.sessionToken?.startsWith('cdh_sess.v1.')) {
+          const userRole = (data.user.role || 'super_admin') as UserRole;
+          const assignedRoles: UserRole[] =
+            Array.isArray(data.user.roles) && data.user.roles.length > 0 ? data.user.roles : [userRole];
+          const userInstId = data.user.institutionId
+            ? String(data.user.institutionId)
+            : data.user.institution_id || currentInstId;
           if (userRole !== 'super_admin' && userInstId !== currentInstId) {
-            await auth.signOut();
-            return registerFailure('ইউজার আইডি অথবা পাসওয়ার্ড সঠিক নয়');
+            await auth.signOut().catch(() => {});
+            return registerFailure('এই প্রতিষ্ঠানে আপনার অ্যাকাউন্টটি অনুমোদিত নয়।');
           }
-
           const verifiedInstId = userRole === 'super_admin' ? currentInstId : userInstId;
           await syncUserProfileToFirestore(userCredential.user.uid, {
             email: data.user.email,
             role: userRole,
             institution_id: verifiedInstId,
             name: data.user.email,
-          });
-
-          const primaryRole: UserRole = (userRole || 'office_staff') as UserRole;
+          }).catch(() => {});
           const userObj = {
             id: data.user.uid,
             name: data.user.email,
             type: data.user.role || 'admin',
-            role: primaryRole,
+            role: userRole,
             institution_id: verifiedInstId,
             mobile: '',
             roles: assignedRoles,
             permissions: data.user.permissions || ['all'],
           };
-          const sessRes = await establishSession(
+          commitSessionLocally(
+            data.sessionToken,
             data.user.uid,
             data.user.email,
-            primaryRole,
+            userRole,
             assignedRoles,
             verifiedInstId,
-            data.sessionToken,
-            inputPass
+            userObj,
+            'dashboard'
           );
-          if (!sessRes.ok) {
-            await auth.signOut().catch(() => {});
-            return registerFailure(sessRes.error || 'সেশন তৈরি করা যায়নি। পুনরায় চেষ্টা করুন।');
-          }
-          setCurrentUserRoleState(primaryRole);
-          safeStorage.setItem('cdhnms_current_role', primaryRole);
-          setCurrentUserRoles(assignedRoles);
-          safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
-          setCurrentUserDetailsState(userObj);
-          safeStorage.setItem('cdhnms_user_details', JSON.stringify(userObj));
-          setCurrentView('dashboard');
-          return { success: true, message: 'লগইন সফল হয়েছে (Firebase Auth + Firestore Scoped)' };
+          return { success: true, message: 'লগইন সফল হয়েছে (Firebase Auth)' };
         }
+      } catch {
+        // Fall through to authoritative Server-First authentication
       }
-    } catch (e: any) {
-      console.log('Firebase login failed, checking server account authentication...', e.message);
     }
 
-    // Admin check (strictly verified on server; never bypassed client-side)
-    if (userId === 'admin') {
-      const primaryRole: UserRole = 'super_admin';
-      const assignedRoles: UserRole[] = ['super_admin'];
-      const sessRes = await establishSession('admin', 'Super Admin', primaryRole, assignedRoles, currentInstId, undefined, inputPass, false);
-      if (sessRes.ok) {
-        const adminObj = {
-          id: 'admin',
-          name: 'Super Admin',
-          type: 'admin',
-          role: primaryRole,
-          institution_id: currentInstId,
-          mobile: 'admin',
-          roles: assignedRoles,
-          permissions: ['all'],
-        };
-        setCurrentUserRoleState(primaryRole);
-        safeStorage.setItem('cdhnms_current_role', primaryRole);
-        setCurrentUserRoles(assignedRoles);
-        safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
-        setCurrentUserDetailsState(adminObj);
-        safeStorage.setItem('cdhnms_user_details', JSON.stringify(adminObj));
-        setCurrentView('dashboard');
-        return { success: true, message: 'লগইন সফল হয়েছে (অ্যাডমিন)' };
-      }
-      return registerFailure(sessRes.error || 'পাসওয়ার্ড সঠিক নয়');
-    }
-
-    // Student or Guardian check (prioritizing active institution first to prevent cross-tenant guardian_id collision)
-    const matchesStudentOrGuardian = (s: any) =>
-      s.student_id === userId ||
-      s.id === userId ||
-      s.admission_no === userId ||
-      s.mobile === userId ||
-      s.guardian_mobile === userId ||
-      s.guardian_id === userId ||
-      (s.guardian_mobile && userId.toUpperCase() === `G-${s.guardian_mobile.slice(-6)}`);
-
-    const student =
-      students.find((s) => (s.institution_id || 'inst-001') === currentInstId && matchesStudentOrGuardian(s)) ||
-      students.find(matchesStudentOrGuardian);
-    if (student) {
-      if (student.login_disabled) {
-        return { success: false, message: 'আপনার পোর্টাল লগইন এক্সেস অ্যাডমিন কর্তৃক বাতিল করা হয়েছে।' };
-      }
-      if (student.status !== 'active' && student.status !== 'Active') {
-        return { success: false, message: 'আপনার ইউজার একাউন্টটি নিষ্ক্রিয় করা হয়েছে।' };
-      }
-      const studentInstId = student.institution_id || 'inst-001';
-      if (studentInstId !== currentInstId) {
-        return registerFailure('ইউজার আইডি অথবা পাসওয়ার্ড সঠিক নয়');
-      }
-      const isGuardianLoginMatch =
-        userId === student.guardian_id ||
-        userId === student.guardian_mobile ||
-        (student.guardian_mobile && userId.toUpperCase() === `G-${student.guardian_mobile.slice(-6)}`);
-
-      const primaryRole: UserRole = isGuardianLoginMatch ? 'guardian' : ((student.role || 'student') as UserRole);
-      const assignedRoles: UserRole[] =
-        student.roles && student.roles.length > 0
-          ? student.roles
-          : isGuardianLoginMatch
-          ? ['guardian', 'student']
-          : ['student', 'guardian'];
-      const studentObj = {
-        id: student.student_id,
-        student_id: student.student_id,
-        guardian_id: student.guardian_id,
-        name: isGuardianLoginMatch ? (student.father_name || `${student.name_bn}-এর অভিভাবক`) : student.name_bn,
-        type: isGuardianLoginMatch ? 'guardian' : 'student',
-        role: primaryRole,
-        institution_id: studentInstId,
-        mobile: student.guardian_mobile || student.mobile,
-        roles: assignedRoles,
-        permissions: student.permissions || [],
+    // 2. Authoritative Server-First Login (works even on fresh browser / guest state with empty local arrays)
+    try {
+      const payload: Record<string, any> = {
+        uid: userId,
+        institution_id: currentInstId,
       };
-      const localMatched = checkPassword(student.student_id, inputPass, student.guardian_mobile || student.mobile || '123456', student.id);
-      const sessRes = (localMatched || (typeof navigator !== 'undefined' && navigator.onLine !== false))
-        ? await establishSession(student.student_id, studentObj.name, primaryRole, assignedRoles, studentInstId, undefined, inputPass, localMatched)
-        : { ok: false };
-      if (sessRes.ok) {
-        setCurrentUserRoleState(primaryRole);
-        safeStorage.setItem('cdhnms_current_role', primaryRole);
-        setCurrentUserRoles(assignedRoles);
-        safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
-        setSelectedStudentId(student.id);
-        syncLoginInstitution(studentInstId);
-        setCurrentUserDetailsState(studentObj);
-        safeStorage.setItem('cdhnms_user_details', JSON.stringify(studentObj));
-        setCurrentView('dashboard');
-        setInstitutionUrlHash(currentInstId);
+      if (selection?.selectionToken && selection?.selectedAccountKey) {
+        payload.selectionToken = selection.selectionToken;
+        payload.selectedAccountKey = selection.selectedAccountKey;
+      } else {
+        payload.password = inputPass;
+      }
+
+      const res = await fetch('/api/auth/session', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          'x-institution-id': currentInstId,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (data?.requiresAccountSelection && data?.selectionToken && Array.isArray(data?.accounts)) {
         return {
-          success: true,
-          message: isGuardianLoginMatch
-            ? 'লগইন সফল হয়েছে (অভিভাবক ড্যাশবোর্ড)'
-            : 'লগইন সফল হয়েছে (শিক্ষার্থী ড্যাশবোর্ড)',
+          success: false,
+          requiresAccountSelection: true,
+          selectionToken: data.selectionToken,
+          accounts: data.accounts,
+          message: 'একাধিক অ্যাকাউন্ট পাওয়া গেছে। অনুগ্রহ করে একটি নির্বাচন করুন।',
         };
       }
-      return registerFailure('পাসওয়ার্ড সঠিক নয়');
-    }
 
-    // Teacher check (prioritizing active institution first)
-    const matchesTeacher = (t: any) =>
-      t.teacher_id === userId || t.id === userId || t.mobile === userId || t.email === userId;
-    const teacher =
-      teachers.find((t) => (t.institution_id || 'inst-001') === currentInstId && matchesTeacher(t)) ||
-      teachers.find(matchesTeacher);
-    if (teacher) {
-      if (teacher.login_disabled) {
-        return { success: false, message: 'আপনার পোর্টাল লগইন এক্সেস অ্যাডমিন কর্তৃক বাতিল করা হয়েছে।' };
+      if (res.ok && data?.success && data?.sessionToken?.startsWith('cdh_sess.v1.')) {
+        const srvUser = data.user || {};
+        const primaryRole: UserRole = (srvUser.role || data.session?.role || 'office_staff') as UserRole;
+        const assignedRoles: UserRole[] =
+          Array.isArray(srvUser.roles) && srvUser.roles.length > 0
+            ? srvUser.roles
+            : Array.isArray(data.session?.roles) && data.session.roles.length > 0
+            ? data.session.roles
+            : [primaryRole];
+        const verifiedInstId = srvUser.institution_id || data.session?.institution_id || currentInstId;
+        const resolvedUid = srvUser.id || data.session?.uid || userId;
+        const resolvedName = srvUser.name || data.session?.name || userId;
+        const userObj = {
+          id: resolvedUid,
+          internal_id: srvUser.internal_id,
+          displayId: srvUser.displayId || resolvedUid,
+          username: srvUser.username,
+          name: resolvedName,
+          type:
+            srvUser.type ||
+            (primaryRole === 'super_admin'
+              ? 'admin'
+              : primaryRole === 'teacher'
+              ? 'teacher'
+              : primaryRole === 'student' || primaryRole === 'guardian'
+              ? 'student'
+              : 'staff'),
+          role: primaryRole,
+          roles: assignedRoles,
+          permissions: Array.isArray(srvUser.permissions) ? srvUser.permissions : [],
+          institution_id: verifiedInstId,
+          mobile: srvUser.mobile || '',
+          email: srvUser.email || '',
+          ...(srvUser.student_id ? { student_id: srvUser.student_id } : {}),
+          ...(srvUser.guardian_id ? { guardian_id: srvUser.guardian_id } : {}),
+        };
+
+        commitSessionLocally(
+          data.sessionToken,
+          resolvedUid,
+          resolvedName,
+          primaryRole,
+          assignedRoles,
+          verifiedInstId,
+          userObj,
+          srvUser.portalView
+        );
+        return { success: true, message: `লগইন সফল হয়েছে (${resolvedName})` };
       }
-      if (teacher.status !== 'active' && teacher.status !== 'Active') {
-        return { success: false, message: 'আপনার ইউজার একাউন্টটি নিষ্ক্রিয় করা হয়েছে।' };
-      }
-      const teacherInstId = teacher.institution_id || 'inst-001';
-      if (teacherInstId !== currentInstId) {
-        return registerFailure('ইউজার আইডি অথবা পাসওয়ার্ড সঠিক নয়');
-      }
-      const primaryRole: UserRole = (teacher.role || 'teacher') as UserRole;
-      const assignedRoles: UserRole[] = teacher.roles && teacher.roles.length > 0 ? teacher.roles : [primaryRole];
-      const teacherObj = {
-        id: teacher.teacher_id,
-        name: teacher.name_bn,
-        type: 'teacher',
-        role: primaryRole,
-        institution_id: teacherInstId,
-        mobile: teacher.mobile,
-        roles: assignedRoles,
-        permissions: teacher.permissions || [],
+
+      return registerFailure(data?.error || 'ইউজার আইডি/মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়।');
+    } catch {
+      return {
+        success: false,
+        message: 'সার্ভারের সাথে সংযোগ পাওয়া যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
       };
-      const localMatched = checkPassword(teacher.teacher_id, inputPass, teacher.mobile || '123456', teacher.id);
-      const sessRes = (localMatched || (typeof navigator !== 'undefined' && navigator.onLine !== false))
-        ? await establishSession(teacher.teacher_id, teacher.name_bn, primaryRole, assignedRoles, teacherInstId, undefined, inputPass, localMatched)
-        : { ok: false };
-      if (sessRes.ok) {
-        setCurrentUserRoleState(primaryRole);
-        safeStorage.setItem('cdhnms_current_role', primaryRole);
-        setCurrentUserRoles(assignedRoles);
-        safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
-        syncLoginInstitution(teacherInstId);
-        setCurrentUserDetailsState(teacherObj);
-        safeStorage.setItem('cdhnms_user_details', JSON.stringify(teacherObj));
-        setCurrentView('teacher_portal');
-        setInstitutionUrlHash(currentInstId);
-        return { success: true, message: 'লগইন সফল হয়েছে (শিক্ষক)' };
-      }
-      return registerFailure('পাসওয়ার্ড সঠিক নয়');
     }
-
-    // Staff check (prioritize current tenant first to avoid cross-tenant mobile/ID collision)
-    const staffMatches = (s: (typeof staffList)[number]) =>
-      s.employee_id === userId || s.id === userId || (s as any).staff_id === userId || s.mobile === userId || s.email === userId;
-    const staff =
-      staffList.find((s) => (s.institution_id || 'inst-001') === currentInstId && staffMatches(s)) ||
-      staffList.find(staffMatches);
-    if (staff) {
-      if (staff.login_disabled) {
-        return { success: false, message: 'আপনার পোর্টাল লগইন এক্সেস অ্যাডমিন কর্তৃক বাতিল করা হয়েছে।' };
-      }
-      if (staff.status !== 'active' && staff.status !== 'Active') {
-        return { success: false, message: 'আপনার ইউজার একাউন্টটি নিষ্ক্রিয় করা হয়েছে।' };
-      }
-      const staffInstId = staff.institution_id || 'inst-001';
-      if (staffInstId !== currentInstId) {
-        return registerFailure('ইউজার আইডি অথবা পাসওয়ার্ড সঠিক নয়');
-      }
-      const staffLoginId = staff.employee_id || staff.id;
-      const primaryRole: UserRole = (staff.role || 'office_staff') as UserRole;
-      const assignedRoles: UserRole[] = staff.roles && staff.roles.length > 0 ? staff.roles : [primaryRole];
-      const staffObj = {
-        id: staffLoginId,
-        username: staff.id,
-        name: staff.name_bn,
-        type: 'staff',
-        role: primaryRole,
-        institution_id: staffInstId,
-        mobile: staff.mobile,
-        roles: assignedRoles,
-        permissions: staff.permissions || [],
-      };
-      const localMatched = checkPassword(staffLoginId, inputPass, staff.mobile || '123456', staff.id);
-      const sessRes = (localMatched || (typeof navigator !== 'undefined' && navigator.onLine !== false))
-        ? await establishSession(staffLoginId, staff.name_bn, primaryRole, assignedRoles, staffInstId, undefined, inputPass, localMatched)
-        : { ok: false };
-      if (sessRes.ok) {
-        setCurrentUserRoleState(primaryRole);
-        safeStorage.setItem('cdhnms_current_role', primaryRole);
-        setCurrentUserRoles(assignedRoles);
-        safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
-        syncLoginInstitution(staffInstId);
-        setCurrentUserDetailsState(staffObj);
-        safeStorage.setItem('cdhnms_user_details', JSON.stringify(staffObj));
-        setCurrentView('dashboard');
-        setInstitutionUrlHash(currentInstId);
-        return { success: true, message: 'লগইন সফল হয়েছে (স্টাফ)' };
-      }
-      return registerFailure('পাসওয়ার্ড সঠিক নয়');
-    }
-
-    // Custom / System User check (prioritize current tenant or super_admin first)
-    const customUserMatches = (u: (typeof customUsers)[number]) =>
-      u.username === userId || u.id === userId || u.mobile === userId || u.email === userId;
-    const customUser =
-      customUsers.find(
-        (u) =>
-          ((u.institution_id || 'inst-001') === currentInstId ||
-            u.role === 'super_admin' ||
-            u.roles?.includes('super_admin')) &&
-          customUserMatches(u)
-      ) || customUsers.find(customUserMatches);
-    if (customUser) {
-      if (customUser.status !== 'active') {
-        return { success: false, message: 'আপনার ইউজার একাউন্টটি নিষ্ক্রিয় করা হয়েছে।' };
-      }
-      const isSuper = customUser.role === 'super_admin' || customUser.roles?.includes('super_admin');
-      const userInstId = customUser.institution_id || 'inst-001';
-      if (!isSuper && userInstId !== currentInstId) {
-        return registerFailure('ইউজার আইডি অথবা পাসওয়ার্ড সঠিক নয়');
-      }
-      const primaryRole: UserRole = customUser.role;
-      const assignedRoles: UserRole[] = customUser.roles && customUser.roles.length > 0 ? customUser.roles : [customUser.role];
-      const customObj = {
-        id: customUser.id,
-        username: customUser.username,
-        name: customUser.name,
-        type: isSuper ? 'admin' : customUser.role === 'teacher' ? 'teacher' : 'staff',
-        role: primaryRole,
-        institution_id: userInstId,
-        mobile: customUser.mobile,
-        roles: assignedRoles,
-        permissions: customUser.permissions || [],
-      };
-      const localMatched = checkPassword(customUser.username, inputPass, customUser.mobile || '123456', customUser.id);
-      const sessRes = (localMatched || (typeof navigator !== 'undefined' && navigator.onLine !== false))
-        ? await establishSession(customUser.id, customUser.name, primaryRole, assignedRoles, userInstId, undefined, inputPass, localMatched)
-        : { ok: false };
-      if (sessRes.ok) {
-        setCurrentUserRoleState(primaryRole);
-        safeStorage.setItem('cdhnms_current_role', primaryRole);
-        setCurrentUserRoles(assignedRoles);
-        safeStorage.setItem('cdhnms_user_roles', JSON.stringify(assignedRoles));
-        syncLoginInstitution(userInstId);
-        setCurrentUserDetailsState(customObj);
-        safeStorage.setItem('cdhnms_user_details', JSON.stringify(customObj));
-        if (primaryRole === 'super_admin') {
-          setCurrentView('super_admin');
-        } else if (primaryRole === 'student' || primaryRole === 'guardian') {
-          const linkedChild = students.find(
-            (s) =>
-              (s.institution_id || 'inst-001') === userInstId &&
-              (s.student_id === customUser.username ||
-                s.id === customUser.id ||
-                (customUser.mobile && (s.guardian_mobile === customUser.mobile || s.mobile === customUser.mobile)))
-          );
-          if (linkedChild) {
-            setSelectedStudentId(linkedChild.id);
-          }
-          setCurrentView('dashboard');
-        } else if (primaryRole === 'teacher') {
-          setCurrentView('teacher_portal');
-        } else {
-          setCurrentView('dashboard');
-        }
-        setInstitutionUrlHash(currentInstId);
-        return { success: true, message: `লগইন সফল হয়েছে (${customUser.name})` };
-      }
-      return registerFailure('পাসওয়ার্ড সঠিক নয়');
-    }
-
-    return registerFailure('ইউজার আইডি খুঁজে পাওয়া যায়নি');
   };
 
-  const changePassword = (oldPass: string, newPass: string) => {
+  const changePassword = async (oldPass: string, newPass: string): Promise<boolean> => {
     if (!currentUserDetails || !newPass.trim()) return false;
     const cleanOldPass = (oldPass || '').trim();
     if (!cleanOldPass) {
@@ -1405,9 +1212,41 @@ export const useAuthSecurityModule = ({
       showToast(strength.message || 'পাসওয়ার্ড অত্যন্ত দুর্বল। ন্যূনতম ৬ অক্ষরের হতে হবে।', 'error');
       return false;
     }
+
     const userId = currentUserDetails.id;
-    const altUsername = currentUserDetails.username || currentUserDetails.student_id;
-    if (checkPassword(altUsername || userId, cleanOldPass, currentUserDetails.mobile || '123456', userId)) {
+    const targetInst = currentUserDetails.institution_id || activeInstitutionId || institution.id || 'inst-001';
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/auth/password-sync',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId,
+            username: currentUserDetails.username || (currentUserDetails as any).displayId || currentUserDetails.student_id,
+            email: (currentUserDetails as any).email,
+            institution_id: targetInst,
+            currentPassword: cleanOldPass,
+            password: cleanNewPass,
+            isSelfChange: true,
+          }),
+        },
+        targetInst
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        showToast(data?.error || 'বর্তমান পাসওয়ার্ডটি সঠিক নয় অথবা পরিবর্তন করা সম্ভব হয়নি।', 'error');
+        return false;
+      }
+
+      if (data?.sessionToken && typeof data.sessionToken === 'string' && data.sessionToken.startsWith('cdh_sess.v1.')) {
+        const freshMarker = extractNonSecretSessionMarker(data.sessionToken);
+        safeStorage.setItem('cdhnms_current_session_token', data.sessionToken);
+        safeStorage.setItem(`cdhnms_active_session_${userId}`, freshMarker);
+        setCurrentSessionId(freshMarker);
+        resetSessionRefreshCooldown();
+      }
+
       const hashed = hashPassword(cleanNewPass);
       const keysToSync = Array.from(
         new Set([userId, currentUserDetails.username, currentUserDetails.student_id].filter(Boolean))
@@ -1420,86 +1259,130 @@ export const useAuthSecurityModule = ({
         safeStorage.setItem('cdhnms_user_passwords', JSON.stringify(next));
         return next;
       });
-      const targetInst = currentUserDetails.institution_id || activeInstitutionId || institution.id || 'inst-001';
       safeStorage.removeItem('cdhnms_session_auth_proof');
-      fetchWithAuthRetry(
-        '/api/auth/password-sync',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId, passwordHash: hashed }),
-        },
-        targetInst
-      ).catch(() => {});
       addAuditLog(
         'UPDATE',
         'SECURITY',
         userId,
-        `ব্যবহারকারী ${userId} নিজের পাসওয়ার্ড সল্টেড SHA-256 ক্রিপ্টোগ্রাফিক হ্যাশে পরিবর্তন করেছেন।`,
+        `ব্যবহারকারী ${userId} নিজের পাসওয়ার্ড নিরাপদ সার্ভারে পরিবর্তন করেছেন।`,
         { severity: 'medium', compliance_tag: 'PASSWORD_CHANGE' }
       );
       return true;
+    } catch {
+      showToast('সার্ভারের সাথে সংযোগ পাওয়া যায়নি। পাসওয়ার্ড পরিবর্তন করা যায়নি।', 'error');
+      return false;
     }
-    return false;
   };
 
-  const resetUserPassword = (userId: string, newPass: string, opts?: { silent?: boolean }) => {
+  const resetUserPassword = async (
+    userId: string,
+    newPass: string,
+    opts?: { silent?: boolean; institutionId?: string; displayId?: string; email?: string }
+  ): Promise<boolean> => {
     const cleanPass = (newPass || '').trim();
-    if (!cleanPass) {
-      showToast('বৈধ পাসওয়ার্ড প্রদান করুন।', 'error');
-      return;
+    if (!cleanPass || cleanPass.length < 6) {
+      showToast('ন্যূনতম ৬ অক্ষরের বৈধ পাসওয়ার্ড বা পিন প্রদান করুন।', 'error');
+      return false;
     }
-    const hashed = hashPassword(cleanPass);
-    setUserPasswords((prev) => {
-      const updated = { ...prev, [userId]: hashed };
-      safeStorage.setItem('cdhnms_user_passwords', JSON.stringify(updated));
-      return updated;
-    });
-    const targetInst = activeInstitutionId || institution.id || 'inst-001';
-    fetchWithAuthRetry(
-      '/api/auth/password-sync',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, passwordHash: hashed }),
-      },
-      targetInst
-    ).catch(() => {});
-    addAuditLog('UPDATE', 'SECURITY', userId, `ব্যবহারকারী ${userId}-এর পাসওয়ার্ড ক্রিপ্টোগ্রাফিক সল্টেড হ্যাশসহ রিসেট করা হয়েছে।`, {
-      severity: 'high',
-      compliance_tag: 'PASSWORD_RESET',
-    });
-    if (!opts?.silent) {
-      showToast(`পাসওয়ার্ড সফলভাবে রিসেট করা হয়েছে।`, 'success');
-    }
-  };
-
-  const batchResetPasswords = (records: Record<string, string>) => {
-    const targetInst = activeInstitutionId || institution.id || 'inst-001';
-    const hashedRecords: Record<string, string> = {};
-    for (const [uid, rawPass] of Object.entries(records)) {
-      const clean = String(rawPass || '').trim();
-      const hashed = /^[a-f0-9]{64}$/i.test(clean.replace(/^sha256\$/, '')) ? clean : hashPassword(clean || '123456');
-      hashedRecords[uid] = hashed;
-      fetchWithAuthRetry(
+    const targetInst = opts?.institutionId || activeInstitutionId || institution.id || 'inst-001';
+    try {
+      const res = await fetchWithAuthRetry(
         '/api/auth/password-sync',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: uid, passwordHash: hashed }),
+          body: JSON.stringify({
+            userId,
+            username: opts?.displayId,
+            email: opts?.email,
+            institution_id: targetInst,
+            password: cleanPass,
+          }),
         },
         targetInst
-      ).catch(() => {});
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        if (!opts?.silent) {
+          showToast(data?.error || 'সার্ভারে পাসওয়ার্ড সংরক্ষণ করা যায়নি।', 'error');
+        }
+        return false;
+      }
+
+      const hashed = hashPassword(cleanPass);
+      setUserPasswords((prev) => {
+        const updated = {
+          ...prev,
+          [userId]: hashed,
+          ...(opts?.displayId ? { [opts.displayId]: hashed } : {}),
+        };
+        safeStorage.setItem('cdhnms_user_passwords', JSON.stringify(updated));
+        return updated;
+      });
+      addAuditLog('UPDATE', 'SECURITY', userId, `ব্যবহারকারী ${userId}-এর পাসওয়ার্ড নিরাপদে রিসেট ও সিঙ্ক করা হয়েছে।`, {
+        severity: 'high',
+        compliance_tag: 'PASSWORD_RESET',
+      });
+      if (!opts?.silent) {
+        showToast('পাসওয়ার্ড/পিন সফলভাবে পরিবর্তন ও সংরক্ষণ করা হয়েছে।', 'success');
+      }
+      return true;
+    } catch {
+      if (!opts?.silent) {
+        showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে। পাসওয়ার্ড রিসেট করা যায়নি।', 'error');
+      }
+      return false;
     }
+  };
+
+  const batchResetPasswords = async (
+    records: Record<string, string>,
+    institutionId?: string
+  ): Promise<boolean> => {
+    const targetInst = institutionId || activeInstitutionId || institution.id || 'inst-001';
+    const hashedRecords: Record<string, string> = {};
+    let allSucceeded = true;
+
+    const entries = Object.entries(records);
+    for (const [uid, rawPass] of entries) {
+      const clean = String(rawPass || '').trim() || generateRandom6DigitPin();
+      const hashed = hashPassword(clean);
+      hashedRecords[uid] = hashed;
+      try {
+        const res = await fetchWithAuthRetry(
+          '/api/auth/password-sync',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userId: uid,
+              institution_id: targetInst,
+              password: clean,
+            }),
+          },
+          targetInst
+        );
+        if (!res.ok) allSucceeded = false;
+      } catch {
+        allSucceeded = false;
+      }
+    }
+
     setUserPasswords((prev) => {
       const updated = { ...prev, ...hashedRecords };
       safeStorage.setItem('cdhnms_user_passwords', JSON.stringify(updated));
       return updated;
     });
-    addAuditLog('UPDATE', 'SECURITY', 'BATCH', `${Object.keys(records).length} জন ইউজারের পাসওয়ার্ড অটো-জেনারেট ও রিসেট করা হয়েছে।`);
+    addAuditLog(
+      'UPDATE',
+      'SECURITY',
+      'BATCH',
+      `${entries.length} জন ইউজারের ৬-অঙ্কের র‍্যান্ডম পিন/পাসওয়ার্ড জেনারেট ও রিসেট করা হয়েছে।`
+    );
+    return allSucceeded;
   };
 
-  const addCustomUser = (data: Omit<User, 'id' | 'created_at'>): User => {
+  const addCustomUser = (data: Omit<User, 'id' | 'created_at'> & { initialPassword?: string }): User => {
     const actorCtx = {
       currentUserDetails,
       currentUserRole,
@@ -1519,14 +1402,16 @@ export const useAuthSecurityModule = ({
       showToast('প্রতিষ্ঠান অ্যাডমিন বা মুহতামিম/অধ্যক্ষ রোল প্রদান করার অনুমতি আপনার নেই।', 'error');
       throw new Error('Unauthorized');
     }
-    const currentInstId = isSuper ? data.institution_id || activeInstitutionId || institution.id || 'inst-001' : institution.id;
+    const { initialPassword, ...userFields } = data;
+    const currentInstId = isSuper ? userFields.institution_id || activeInstitutionId || institution.id || 'inst-001' : institution.id;
     const newUser: User = {
-      ...data,
+      ...userFields,
       institution_id: currentInstId,
       id: `usr-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       created_at: new Date().toISOString(),
     };
-    const defaultPassHash = hashPassword(newUser.mobile || '123456');
+    const initialPin = (initialPassword || '').trim() || generateRandom6DigitPin();
+    const defaultPassHash = hashPassword(initialPin);
     setUserPasswords((prev) => {
       const next = {
         ...prev,
@@ -1544,12 +1429,14 @@ export const useAuthSecurityModule = ({
         body: JSON.stringify({
           userId: newUser.id,
           username: newUser.username,
+          name: newUser.name,
           email: newUser.email,
           mobile: newUser.mobile,
+          status: newUser.status || 'active',
           role: newUser.role,
           roles: newUser.roles && newUser.roles.length > 0 ? newUser.roles : [newUser.role],
           institution_id: currentInstId,
-          passwordHash: defaultPassHash,
+          password: initialPin,
         }),
       },
       currentInstId
@@ -1617,8 +1504,10 @@ export const useAuthSecurityModule = ({
           body: JSON.stringify({
             userId: mergedUser.id,
             username: mergedUser.username,
+            name: mergedUser.name,
             email: mergedUser.email,
             mobile: mergedUser.mobile,
+            status: mergedUser.status || 'active',
             role: mergedUser.role,
             roles: mergedUser.roles && mergedUser.roles.length > 0 ? mergedUser.roles : [mergedUser.role],
             institution_id: targetInstId,
@@ -1841,7 +1730,8 @@ export const useAuthSecurityModule = ({
         return next;
       });
 
-      const defaultPassHash = hashPassword(restoredUser.mobile || '123456');
+      const restoredPin = generateRandom6DigitPin();
+      const defaultPassHash = hashPassword(restoredPin);
       setUserPasswords((prev) => {
         const next = {
           ...prev,
@@ -1860,12 +1750,13 @@ export const useAuthSecurityModule = ({
           body: JSON.stringify({
             userId: restoredUser.id,
             username: restoredUser.username,
+            name: restoredUser.name,
             email: restoredUser.email,
             mobile: restoredUser.mobile,
             role: restoredUser.role,
             roles: restoredUser.roles && restoredUser.roles.length > 0 ? restoredUser.roles : [restoredUser.role],
             institution_id: targetInstId,
-            passwordHash: defaultPassHash,
+            password: restoredPin,
           }),
         },
         targetInstId

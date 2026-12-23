@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Send, UserPlus, X } from 'lucide-react';
 import { UserRole } from '../../../types';
-import { ROLE_METAS, generateRandomPassword } from './rbacMetadata';
+import { ROLE_METAS, generateRandom6DigitPin } from './rbacMetadata';
 import { getLocalIsoDate, TOP_ADMIN_ROLES } from '../../../utils/deletePermissions';
 import { ActionSubmitButton, useSubmitLock } from '../../common/SubmitActionControls';
 
@@ -22,8 +22,12 @@ interface CreateManualUserModalProps {
   addTeacher: (payload: any) => Promise<any> | any;
   addStaff: (payload: any) => Promise<any> | any;
   addStudent: (payload: any) => Promise<any> | any;
-  addCustomUser: (payload: any) => void;
-  resetUserPassword: (userId: string, pass: string, opts?: { silent?: boolean }) => void;
+  addCustomUser: (payload: any) => any;
+  resetUserPassword: (
+    userId: string,
+    pass: string,
+    opts?: { silent?: boolean; institutionId?: string; displayId?: string; email?: string }
+  ) => Promise<boolean> | void;
   sendSMSNotification: (mobile: string, name: string, category: any, msg: string) => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -60,8 +64,8 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
   const [createDesignation, setCreateDesignation] = useState<string>('');
   const [createPrimaryRole, setCreatePrimaryRole] = useState<UserRole>('teacher');
   const [createRoles, setCreateRoles] = useState<UserRole[]>(['teacher']);
-  const [createPassword, setCreatePassword] = useState<string>('123456');
-  const [showCreatePassword, setShowCreatePassword] = useState<boolean>(false);
+  const [createPassword, setCreatePassword] = useState<string>(() => generateRandom6DigitPin());
+  const [showCreatePassword, setShowCreatePassword] = useState<boolean>(true);
   const [createStatus, setCreateStatus] = useState<string>('active');
   const [createPermissions, setCreatePermissions] = useState<string[]>([]);
   const [sendSMSOnCreate, setSendSMSOnCreate] = useState<boolean>(true);
@@ -79,8 +83,8 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
       setCreateDesignation('সহকারী শিক্ষক');
       setCreatePrimaryRole('teacher');
       setCreateRoles(['teacher']);
-      setCreatePassword('123456');
-      setShowCreatePassword(false);
+      setCreatePassword(generateRandom6DigitPin());
+      setShowCreatePassword(true);
       setCreateStatus('active');
       setCreatePermissions(ROLE_METAS.teacher.defaultPermissions);
       setSendSMSOnCreate(true);
@@ -152,10 +156,11 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
       return;
     }
 
-    const pass = createPassword.trim() || (createMobile ? createMobile.trim() : '123456');
+    const pass = createPassword.trim() || generateRandom6DigitPin();
     const localToday = getLocalIsoDate();
     const resolvedRoles = createRoles.length > 0 ? createRoles : [createPrimaryRole];
     const resolvedPrimaryRole = resolvedRoles.includes(createPrimaryRole) ? createPrimaryRole : resolvedRoles[0];
+    const targetInstId = isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id;
 
     await runWithLock(async () => {
       let created: any = true;
@@ -171,6 +176,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           roles: resolvedRoles,
           permissions: createPermissions,
           status: createStatus as any,
+          password: pass,
           qualification: isMadrasa ? 'দাওরায়ে হাদিস / স্নাতক' : 'স্নাতক / স্নাতকোত্তর',
           joining_date: localToday,
           assigned_classes: [classes[0]?.id || 'cls-01'],
@@ -188,6 +194,7 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           roles: resolvedRoles,
           permissions: createPermissions,
           status: createStatus as any,
+          password: pass,
           department: 'সাধারণ প্রশাসন',
           salary_amount: 15000,
           joining_date: localToday,
@@ -203,13 +210,14 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           roles: resolvedRoles,
           permissions: createPermissions,
           status: createStatus as any,
+          password: pass,
           admission_no: `ADM-${Date.now().toString().slice(-4)}`,
           roll_no: String(students.length + 1).padStart(2, '0'),
           class_id: classes[0]?.id || 'cls-01',
           session_id: institution.current_session || String(new Date().getFullYear()),
         });
       } else {
-        addCustomUser({
+        created = addCustomUser({
           username,
           name: createNameBn,
           email: createEmail,
@@ -218,24 +226,32 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           roles: resolvedRoles,
           permissions: createPermissions,
           status: createStatus as any,
-          institution_id: isSuperAdmin ? activeInstitutionId || institution.id || 'inst-001' : institution.id,
+          institution_id: targetInstId,
+          initialPassword: pass,
         });
       }
 
       if (created === null || created === false) return;
 
-      resetUserPassword(username, pass, { silent: true });
+      if (createType !== 'system') {
+        await resetUserPassword(created?.id || username, pass, {
+          silent: true,
+          institutionId: targetInstId,
+          displayId: username,
+          email: createEmail,
+        });
+      }
 
       if (sendSMSOnCreate && createMobile) {
         sendSMSNotification(
           createMobile,
           createNameBn,
           'Credentials',
-          `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। লগইন আইডি: ${username}। অফিস থেকে প্রদত্ত প্রাথমিক পাসওয়ার্ড দিয়ে লগইন করে দ্রুত পরিবর্তন করুন।`
+          `${isMadrasa ? 'মুহতারাম' : 'শ্রদ্ধেয়'} ${createNameBn}, আপনার ${institution.name_bn} পোর্টাল একাউন্ট সক্রিয় করা হয়েছে। লগইন আইডি: ${username} অথবা মোবাইল নম্বর। অফিস থেকে প্রদত্ত ৬-অঙ্কের পিন দিয়ে লগইন করুন।`
         );
       }
 
-      showToast(`নতুন ব্যবহারকারী '${createNameBn}' (আইডি: ${username}) সফলভাবে তৈরি হয়েছে।`, 'success');
+      showToast(`নতুন ব্যবহারকারী '${createNameBn}' (আইডি: ${username} • পিন: ${pass}) সফলভাবে তৈরি হয়েছে।`, 'success');
       onClose();
     });
   };
@@ -370,16 +386,16 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
           {/* Password Setting */}
           <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2">
             <div className="flex items-center justify-between">
-              <label className="font-bold text-slate-700 dark:text-slate-300">লগইন পাসওয়ার্ড নির্ধারণ</label>
+              <label className="font-bold text-slate-700 dark:text-slate-300">লগইন ৬-অঙ্কের পিন / পাসওয়ার্ড</label>
               <button
                 type="button"
                 onClick={() => {
-                  setCreatePassword(generateRandomPassword(8));
+                  setCreatePassword(generateRandom6DigitPin());
                   setShowCreatePassword(true);
                 }}
-                className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer"
               >
-                র‍্যান্ডম পাসওয়ার্ড তৈরি
+                নতুন ৬-অঙ্কের র‍্যান্ডম পিন তৈরি
               </button>
             </div>
             <div className="relative">
@@ -387,8 +403,8 @@ export const CreateManualUserModal: React.FC<CreateManualUserModalProps> = ({
                 type={showCreatePassword ? 'text' : 'password'}
                 value={createPassword}
                 onChange={(e) => setCreatePassword(e.target.value)}
-                placeholder="পাসওয়ার্ড লিখুন..."
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                placeholder="৬-অঙ্কের পিন অথবা পাসওয়ার্ড লিখুন..."
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono font-bold tracking-wider outline-none focus:ring-2 focus:ring-indigo-500"
               />
               <button
                 type="button"

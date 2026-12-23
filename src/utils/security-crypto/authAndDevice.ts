@@ -38,6 +38,19 @@ export function validatePasswordStrength(password: string): { isValid: boolean; 
 }
 
 /**
+ * Generates a cryptographically uniform 6-digit numeric PIN (100000 - 999999)
+ */
+export function generateRandom6DigitPin(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    const num = 100000 + (arr[0] % 900000);
+    return String(num);
+  }
+  return String(100000 + Math.floor(Math.random() * 900000));
+}
+
+/**
  * Generates a deterministic HMAC-SHA256 authentication proof binding user ID, role, tenant, and password digest
  * so that POST /api/auth/session can verify the caller authenticated with valid credentials.
  */

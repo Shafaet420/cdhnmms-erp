@@ -22,6 +22,7 @@ export type ServerAuditActionType =
   | 'APPROVE'
   | 'REJECT'
   | 'OVERRIDE'
+  | 'VIEW'
   | 'SECURITY_VIOLATION';
 
 export type ServerAuditSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';

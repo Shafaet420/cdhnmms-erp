@@ -186,21 +186,40 @@ export interface ERPContextType {
     mobile?: string;
   } | null;
   setCurrentUserDetails: (details: any) => void;
-  changePassword: (oldPass: string, newPass: string) => boolean;
+  changePassword: (oldPass: string, newPass: string) => Promise<boolean>;
   login: (
     userId: string,
     inputPass: string,
     students?: any[],
     teachers?: any[],
-    staffList?: any[]
-  ) => Promise<{ success: boolean; message: string }>;
+    staffList?: any[],
+    selection?: { selectionToken: string; selectedAccountKey: string }
+  ) => Promise<{
+    success: boolean;
+    message: string;
+    requiresAccountSelection?: boolean;
+    selectionToken?: string;
+    accounts?: Array<{
+      key: string;
+      displayId: string;
+      name: string;
+      role: string;
+      roleLabelBn: string;
+      subtitle: string;
+      accountType: string;
+    }>;
+  }>;
   logout: () => void;
   checkPassword: (userId: string, inputPass: string, defaultPass: string, altId?: string) => boolean;
   userPasswords: Record<string, string>;
-  resetUserPassword: (userId: string, newPass: string) => void;
-  batchResetPasswords: (records: Record<string, string>) => void;
+  resetUserPassword: (
+    userId: string,
+    newPass: string,
+    opts?: { silent?: boolean; institutionId?: string; displayId?: string; email?: string }
+  ) => Promise<boolean>;
+  batchResetPasswords: (records: Record<string, string>, institutionId?: string) => Promise<boolean>;
   customUsers: User[];
-  addCustomUser: (user: Omit<User, 'id' | 'created_at'>) => User;
+  addCustomUser: (user: Omit<User, 'id' | 'created_at'> & { initialPassword?: string }) => User;
   updateCustomUser: (id: string, updated: Partial<User>) => void;
   deleteCustomUser: (id: string, reason?: string) => Promise<boolean> | boolean;
   revokeEntityLoginAccess: (params: {

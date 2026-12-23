@@ -365,7 +365,17 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
   },
 ];
 
-export const generateRandomPassword = (length = 8): string => {
+export { generateRandom6DigitPin } from '../../../utils/securityCrypto';
+
+export const generateRandomPassword = (length = 6): string => {
+  if (length === 6) {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      return String(100000 + (arr[0] % 900000));
+    }
+    return String(100000 + Math.floor(Math.random() * 900000));
+  }
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#%';
   let result = '';
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {

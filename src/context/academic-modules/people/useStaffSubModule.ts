@@ -4,6 +4,7 @@ import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialStaff } from '../../../mock/initialData';
 import { getInstitutionPrefix } from '../normalizers';
 import { canDeleteTarget } from '../../../utils/deletePermissions';
+import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
 import {
   DELETED_STAFF_IDS_KEY,
   UsePeopleAcademicParams,
@@ -131,23 +132,27 @@ export function useStaffSubModule({
       queueStaffCreate();
     }
 
-    const defaultPassword = (data.password || newStaff.mobile || '123456').trim();
-    resetUserPassword(newStaff.employee_id, defaultPassword);
-    resetUserPassword(newStaff.id, defaultPassword);
+    const defaultPassword = (data.password || generateRandom6DigitPin()).trim();
+    void resetUserPassword(newStaff.id, defaultPassword, {
+      silent: true,
+      institutionId: newStaff.institution_id,
+      displayId: newStaff.employee_id,
+      email: newStaff.email,
+    });
 
     if (newStaff.mobile) {
       sendSMSNotification(
         newStaff.mobile,
         newStaff.name_bn,
         'Credentials',
-        `মুহতারাম ${newStaff.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে কর্মকর্তা/কর্মচারী হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${newStaff.employee_id}। নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করে প্রথমবারেই পাসওয়ার্ড পরিবর্তন করুন।`
+        `মুহতারাম ${newStaff.name_bn}, ${institution?.name_bn || institution?.name_en || 'আমাদের শিক্ষাপ্রতিষ্ঠান'}-এ আপনাকে কর্মকর্তা/কর্মচারী হিসেবে যুক্ত করা হয়েছে। লগইন ইউজার আইডি: ${newStaff.employee_id} অথবা আপনার মোবাইল নম্বর। অফিস থেকে প্রাপ্ত ৬-অঙ্কের গোপন পিন দিয়ে লগইন করুন।`
       );
     }
 
     addPortalNotification({
       target_portal: 'admin',
       title: 'স্টাফ অটো ইউজার সক্রিয় ও কনফার্মেশন প্রেরণ',
-      message: `কর্মকর্তা/স্টাফ ${newStaff.name_bn} (আইডি: ${newStaff.employee_id})-এর অটো ইউজার সক্রিয় হয়েছে এবং নিবন্ধিত মোবাইলে কনফার্মেশন পাঠানো হয়েছে।`,
+      message: `কর্মকর্তা/স্টাফ ${newStaff.name_bn} (আইডি: ${newStaff.employee_id})-এর অটো ইউজার ৬-অঙ্কের র‍্যান্ডম পিনসহ সক্রিয় হয়েছে।`,
       type: 'system',
     });
 
@@ -155,10 +160,10 @@ export function useStaffSubModule({
       'CREATE',
       'STAFF_MANAGEMENT',
       newStaff.employee_id,
-      `নতুন স্টাফ ${newStaff.name_bn} যুক্ত করা হয়েছে। অটো ইউজার: ${newStaff.employee_id} (পাসওয়ার্ড নিরাপদে হ্যাশকৃত)`
+      `নতুন স্টাফ ${newStaff.name_bn} যুক্ত করা হয়েছে। অটো ইউজার: ${newStaff.employee_id} (৬-অঙ্কের র‍্যান্ডম পিন নিরাপদে সংরক্ষিত)`
     );
     showToast(
-      `স্টাফ ${newStaff.name_bn} যুক্ত হয়েছেন। অটো ইউজার (${newStaff.employee_id}) সক্রিয় হয়েছে।`,
+      `স্টাফ ${newStaff.name_bn} যুক্ত হয়েছেন। আইডি: ${newStaff.employee_id} • ৬-অঙ্কের পিন: ${defaultPassword}`,
       'success'
     );
     return newStaff;

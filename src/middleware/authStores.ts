@@ -11,9 +11,11 @@ const DELETED_ACCOUNTS_FILE_PATH = path.resolve(process.cwd(), 'data', 'deleted_
 
 export interface RegisteredCustomUserRecord {
   id: string;
+  name?: string;
   username?: string;
   email?: string;
   mobile?: string;
+  status?: string;
   role: string;
   roles: string[];
   institution_id: string;

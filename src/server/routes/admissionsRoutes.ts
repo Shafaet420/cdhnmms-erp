@@ -8,11 +8,13 @@ import {
   FINANCE_WRITE_ROLES,
   DELETE_AUTHORITY_ROLES,
   setServerUserPasswordHash,
+  setServerUserPasswordWithVaultAsync,
   hasServerUserPasswordHash,
   clearServerUserPasswordHash,
   type AuthRequest,
 } from '../../middleware/auth.ts';
 import { extractSessionCookie } from '../../middleware/authCrypto.ts';
+import { generateRandom6DigitPin } from '../../middleware/credentialVault.ts';
 import {
   createAdmission,
   getAdmissions,
@@ -849,30 +851,22 @@ export function registerAdmissionsRoutes(app: Express) {
           let newlyCreatedTxKey: string | null = null;
 
           try {
-            // 2. Provision tenant-scoped server-side default credentials WITHOUT overwriting existing sibling guardian password
-            if (guardianMobile) {
-              const hasExistingSiblingGuardian =
-                hasServerUserPasswordHash(guardianMobile, tenantId) ||
-                (existingStudents || []).some((s: any) => {
-                  const sMob = normalizeBdMobile(
-                    String(s.guardian_mobile || s.guardianMobile || s.metaPayload?.guardian_mobile || '')
-                  );
-                  return Boolean(sMob && sMob === guardianMobile);
-                });
+            // 2. Provision tenant-scoped random 6-digit PIN (never using mobile number as password)
+            const newStudentAliases: string[] = [
+              createdStudentKey,
+              appItem.application_no,
+              `grd-${finalStudentId}`,
+            ].filter(Boolean);
 
-              const newStudentAliases: string[] = [
-                createdStudentKey,
-                appItem.application_no,
-                `grd-${finalStudentId}`,
-              ].filter(Boolean);
-
-              if (!hasExistingSiblingGuardian) {
-                newStudentAliases.push(guardianMobile);
-              }
-
-              setServerUserPasswordHash(finalStudentId, guardianMobile, tenantId, newStudentAliases);
-              provisionedAuthKeys.push(finalStudentId, ...newStudentAliases);
-            }
+            const generatedPin = generateRandom6DigitPin();
+            await setServerUserPasswordWithVaultAsync({
+              uid: finalStudentId,
+              passOrHash: generatedPin,
+              plainPassword: generatedPin,
+              institutionId: tenantId,
+              extraAliases: newStudentAliases,
+            });
+            provisionedAuthKeys.push(finalStudentId, ...newStudentAliases);
 
             // 3. Create idempotent admission fee invoice & optional cashbook voucher
             const invoiceNo = `ADM-INV-${finalStudentId}`;

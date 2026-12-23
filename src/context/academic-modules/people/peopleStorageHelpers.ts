@@ -57,7 +57,11 @@ export interface UsePeopleAcademicParams {
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
   sendSMSNotification: (mobile: string, recipientName: string, category: any, msg: string) => void;
   addPortalNotification: (notif: any) => void;
-  resetUserPassword: (userId: string, newPass: string) => void;
+  resetUserPassword: (
+    userId: string,
+    newPass: string,
+    opts?: { silent?: boolean; institutionId?: string; displayId?: string; email?: string }
+  ) => Promise<boolean> | void;
   moveToRecycleBin: (item: any) => void;
   setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }

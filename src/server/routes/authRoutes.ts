@@ -7,6 +7,7 @@ import {
   issueServerSession,
   revokeServerSession,
   setServerUserPasswordHash,
+  setServerUserPasswordWithVaultAsync,
   registerServerCustomUser,
   removeServerCustomUser,
   blockAccountLoginIdentifiers,
@@ -14,6 +15,8 @@ import {
   resolveFirebaseUserAuthority,
   canManageTargetAccount,
   isProtectedRootAccountId,
+  signAccountSelectionToken,
+  verifyAccountSelectionToken,
   INSTITUTION_ADMIN_ROLES,
   DELETE_AUTHORITY_ROLES,
   SEED_DEFAULT_PASSWORD_HASH,
@@ -26,6 +29,7 @@ import {
   hashPasswordScrypt,
   isSafeCookieMutationRequest,
 } from '../../middleware/authCrypto.ts';
+import { getVaultCredentialAsync } from '../../middleware/credentialVault.ts';
 import { getOrCreateUser } from '../../db/users.ts';
 import { getStudents } from '../../db/students.ts';
 import { getTeachers, getStaff } from '../../db/teachers.ts';
@@ -37,12 +41,47 @@ import {
   recordFailedLogin,
   recordSuccessfulLogin,
 } from '../../middleware/security.ts';
-import {
-  resolveAuthorizedTenantId,
-  matchesGuardianMobileIdentity,
-} from '../serverHelpers.ts';
+import { resolveAuthorizedTenantId } from '../serverHelpers.ts';
 import { sendSafeErrorResponse } from '../concurrencyLock.ts';
 import { evaluateTenantAccessPolicy } from '../tenantPolicyGuard.ts';
+import { appendServerAuditLog } from '../studentAdmissionAudit.ts';
+import {
+  ensureTenantCredentialsProvisioned,
+  resolveCandidateAccountsForLogin,
+  resolveTargetForAdminCredentialReveal,
+  collectTeacherIds,
+  collectStaffIds,
+  collectStudentIds,
+  getRoleLabelBn,
+  type ResolvedLoginCandidate,
+} from '../authAccountResolver.ts';
+
+function formatAuthUserPayload(candidate: ResolvedLoginCandidate, finalRole: string, finalRoles: string[]) {
+  return {
+    id: candidate.uid,
+    internal_id: candidate.internalId,
+    displayId: candidate.displayId,
+    username: candidate.accountType === 'custom' ? candidate.displayId : undefined,
+    name: candidate.name,
+    type:
+      candidate.accountType === 'super_admin'
+        ? 'admin'
+        : candidate.accountType === 'custom'
+        ? candidate.role === 'teacher'
+          ? 'teacher'
+          : 'staff'
+        : candidate.accountType,
+    role: finalRole,
+    roles: finalRoles,
+    permissions: candidate.permissions,
+    institution_id: candidate.institution_id,
+    mobile: candidate.mobile,
+    email: candidate.email,
+    ...(candidate.student_id ? { student_id: candidate.student_id } : {}),
+    ...(candidate.guardian_id ? { guardian_id: candidate.guardian_id } : {}),
+    portalView: candidate.portalView,
+  };
+}
 
 export function registerAuthRoutes(app: Express) {
   // User Profile Route with Login Rate Limiter & Brute-force Shield
@@ -98,269 +137,289 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
-  // Server-Side HMAC-SHA256 Session Issuance & Verification Route
+  // Server-Side HMAC-SHA256 Session Issuance & Verification Route (Server-First + Multi-Account Picker)
   app.post('/api/auth/session', loginRateLimiter, async (req, res) => {
     const clientIp = extractClientIp(req);
     const rawUid = String(req.body?.uid || '').trim();
     try {
       await ensureAuthStoresHydrated();
       const tenantId = extractTenantId(req);
-      const { uid, name, role, roles, institution_id, password } = req.body || {};
+      const {
+        uid,
+        name,
+        role,
+        roles,
+        institution_id,
+        password,
+        selectionToken,
+        selectedAccountKey,
+      } = req.body || {};
       const resolvedInst = resolveInstitutionStringId(institution_id || tenantId || 'inst-001');
       const cleanUid = String(uid || '').trim();
       const existingSessionToken = String(
         req.headers['x-session-token'] || extractSessionCookie(req) || req.body?.sessionToken || ''
       );
+      const hasPasswordAttempt = typeof password === 'string' && password.trim().length > 0;
 
-      // Cross-check against authoritative tenant records (students, teachers, staff, and system accounts) to prevent role spoofing
-      let knownRecordRole: string | null = null;
-      const knownRecordRoles: string[] = [];
-      const knownSecrets: string[] = [];
-      const knownAliases: string[] = [];
+      // Helper to finalize session issuance after candidate & eligibility pass
+      const finalizeCandidateSession = async (
+        candidate: ResolvedLoginCandidate,
+        cleanRole: string,
+        cleanRoles: string[],
+        allowExtendedPortalTtl: boolean
+      ) => {
+        const isSuperEligible = Boolean(
+          cleanRole === 'super_admin' || (Array.isArray(cleanRoles) && cleanRoles.includes('super_admin'))
+        );
+        const policy = await evaluateTenantAccessPolicy(resolvedInst, clientIp, isSuperEligible);
+        if (!policy.allowed) {
+          return res.status(policy.status || 403).json({
+            success: false,
+            code: policy.code,
+            error: policy.error || 'Access blocked by institution security policy',
+          });
+        }
 
-      if (cleanUid) {
-        const lowerUid = cleanUid.toLowerCase();
+        const { token, session } = issueServerSession({
+          uid: candidate.uid,
+          name: candidate.name || String(name || candidate.uid),
+          role: cleanRole,
+          roles: cleanRoles,
+          institution_id: resolvedInst,
+          allowExtendedPortalTtl,
+        });
+
+        recordSuccessfulLogin(clientIp, candidate.uid);
+        const cookieMaxAgeSec = Math.max(60, Math.floor((session.expiresAt - session.issuedAt) / 1000));
+        setSessionCookie(res, token, req, cookieMaxAgeSec);
+        return res.json({
+          success: true,
+          sessionToken: token,
+          session,
+          user: formatAuthUserPayload(candidate, cleanRole, cleanRoles),
+        });
+      };
+
+      // Step A: Complete Multi-Account Picker Selection (password already verified in Step B)
+      const cleanSelectionToken = String(selectionToken || '').trim();
+      const cleanSelectedKey = String(selectedAccountKey || '').trim();
+      if (cleanSelectionToken && cleanSelectedKey) {
+        const selPayload = verifyAccountSelectionToken(cleanSelectionToken);
+        if (!selPayload) {
+          return res.status(401).json({
+            success: false,
+            error: 'অ্যাকাউন্ট নির্বাচনের সময় শেষ হয়ে গেছে। অনুগ্রহ করে পুনরায় লগইন করুন।',
+          });
+        }
         if (
-          lowerUid === 'usr-acct-01' ||
-          lowerUid === 'accountant' ||
-          lowerUid === 'usr-acct-02' ||
-          lowerUid === 'accountant_duqma' ||
-          lowerUid === 'usr-acct-03' ||
-          lowerUid === 'accountant_alhera' ||
-          lowerUid === 'usr-acct-04' ||
-          lowerUid === 'accountant_likg' ||
-          lowerUid === 'usr-acct-05' ||
-          lowerUid === 'accountant_cmpti'
+          selPayload.tenantId !== resolvedInst ||
+          !selPayload.allowedKeys.includes(cleanSelectedKey)
         ) {
-          knownRecordRole = 'accountant';
-          knownSecrets.push(SEED_DEFAULT_PASSWORD_HASH);
+          recordFailedLogin(clientIp, selPayload.identifier);
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: নির্বাচিত অ্যাকাউন্টটি বৈধ নয়।',
+          });
         }
-        try {
-          if (!knownRecordRole) {
-            const tenantStudents = await getStudents(resolvedInst);
-            const requestedGuardian =
-              role === 'guardian' ||
-              (Array.isArray(roles) && roles.includes('guardian')) ||
-              cleanUid.toLowerCase().startsWith('grd-') ||
-              cleanUid.toUpperCase().startsWith('G-');
-            const directStudentMatches = (tenantStudents || []).filter((s: any) => {
-              const sId = s.id || s.metaPayload?.id;
-              const stdCode = s.student_id || s.studentId || s.metaPayload?.student_id;
-              const admNo = s.admission_no || s.metaPayload?.admission_no;
-              return sId === cleanUid || stdCode === cleanUid || admNo === cleanUid;
-            });
-            const matchedStudents =
-              !requestedGuardian && directStudentMatches.length > 0
-                ? directStudentMatches
-                : (tenantStudents || []).filter((s: any) => {
-                    const sId = s.id || s.metaPayload?.id;
-                    const stdCode = s.student_id || s.studentId || s.metaPayload?.student_id;
-                    const admNo = s.admission_no || s.metaPayload?.admission_no;
-                    const gId = s.guardian_id || s.metaPayload?.guardian_id;
-                    const gMob = String(
-                      s.guardian_mobile || s.metaPayload?.guardian_mobile || s.mobile || s.metaPayload?.mobile || ''
-                    ).trim();
-
-                    if (sId === cleanUid || stdCode === cleanUid || admNo === cleanUid || gId === cleanUid) return true;
-                    if (matchesGuardianMobileIdentity(cleanUid, gMob)) return true;
-                    return false;
-                  });
-            if (matchedStudents.length > 0) {
-              const enabledStudents = matchedStudents.filter(
-                (ms: any) => !Boolean(ms.login_disabled || ms.metaPayload?.login_disabled)
-              );
-              if (enabledStudents.length === 0) {
-                recordFailedLogin(clientIp, cleanUid);
-                return res.status(403).json({
-                  success: false,
-                  error: 'Forbidden: এই অ্যাকাউন্টের পোর্টাল লগইন এক্সেস বাতিল করা হয়েছে।',
-                });
-              }
-              const firstMatched = enabledStudents[0];
-              knownRecordRole = requestedGuardian
-                ? 'guardian'
-                : firstMatched.role || firstMatched.metaPayload?.role || 'student';
-              knownSecrets.push(SEED_DEFAULT_PASSWORD_HASH);
-              for (const ms of enabledStudents) {
-                const sId = ms.id || ms.metaPayload?.id;
-                const stdCode = ms.student_id || ms.studentId || ms.metaPayload?.student_id;
-                const admNo = ms.admission_no || ms.metaPayload?.admission_no;
-                const mob =
-                  ms.mobile ||
-                  ms.metaPayload?.mobile ||
-                  ms.guardian_mobile ||
-                  ms.metaPayload?.guardian_mobile;
-                const gMob = ms.guardian_mobile || ms.metaPayload?.guardian_mobile;
-                const gId = ms.guardian_id || ms.metaPayload?.guardian_id;
-                [sId, stdCode, admNo, mob, gMob, gId].forEach((al) => {
-                  if (al) knownAliases.push(String(al));
-                });
-                if (mob) knownSecrets.push(String(mob));
-                if (gMob) knownSecrets.push(String(gMob));
-                if (gId) knownSecrets.push(String(gId));
-                const customPass = ms.password || ms.metaPayload?.password;
-                if (customPass) knownSecrets.push(String(customPass));
-              }
-            }
-          }
-          if (!knownRecordRole) {
-            const tenantTeachers = await getTeachers(resolvedInst);
-            const matchedTeacher = (tenantTeachers || []).find((t: any) => {
-              const tMob = String(t.mobile || t.metaPayload?.mobile || '').trim();
-              const tEmail = String(t.email || t.metaPayload?.email || '').trim().toLowerCase();
-              return (
-                String(t.id || '') === cleanUid ||
-                t.teacher_id === cleanUid ||
-                t.teacherId === cleanUid ||
-                t.metaPayload?.teacher_id === cleanUid ||
-                t.metaPayload?.id === cleanUid ||
-                (tMob && matchesGuardianMobileIdentity(cleanUid, tMob)) ||
-                (tEmail && tEmail === cleanUid.toLowerCase())
-              );
-            });
-            if (matchedTeacher) {
-              if (Boolean(matchedTeacher.login_disabled || matchedTeacher.metaPayload?.login_disabled)) {
-                recordFailedLogin(clientIp, cleanUid);
-                return res.status(403).json({
-                  success: false,
-                  error: 'Forbidden: এই শিক্ষকের পোর্টাল লগইন এক্সেস বাতিল করা হয়েছে।',
-                });
-              }
-              knownRecordRole = matchedTeacher.role || matchedTeacher.metaPayload?.role || 'teacher';
-              const teacherDbRoles = matchedTeacher.roles || matchedTeacher.metaPayload?.roles;
-              if (Array.isArray(teacherDbRoles)) {
-                teacherDbRoles.forEach((r: any) => r && knownRecordRoles.push(String(r)));
-              }
-              knownSecrets.push(SEED_DEFAULT_PASSWORD_HASH);
-              const mob = matchedTeacher.mobile || matchedTeacher.metaPayload?.mobile;
-              const email = matchedTeacher.email || matchedTeacher.metaPayload?.email;
-              [
-                matchedTeacher.id,
-                matchedTeacher.teacher_id,
-                matchedTeacher.teacherId,
-                matchedTeacher.metaPayload?.id,
-                matchedTeacher.metaPayload?.teacher_id,
-                mob,
-                email,
-              ].forEach((al) => {
-                if (al) knownAliases.push(String(al));
-              });
-              if (mob) knownSecrets.push(String(mob));
-              const customPass = matchedTeacher.password || matchedTeacher.metaPayload?.password;
-              if (customPass) knownSecrets.push(String(customPass));
-            }
-          }
-          if (!knownRecordRole) {
-            const tenantStaff = await getStaff(resolvedInst);
-            const matchedStaff = (tenantStaff || []).find((st: any) => {
-              const sMob = String(st.mobile || st.metaPayload?.mobile || '').trim();
-              const sEmail = String(st.email || st.metaPayload?.email || '').trim().toLowerCase();
-              return (
-                String(st.id || '') === cleanUid ||
-                st.employee_id === cleanUid ||
-                st.staff_id === cleanUid ||
-                st.staffId === cleanUid ||
-                st.metaPayload?.employee_id === cleanUid ||
-                st.metaPayload?.staff_id === cleanUid ||
-                st.metaPayload?.id === cleanUid ||
-                (sMob && matchesGuardianMobileIdentity(cleanUid, sMob)) ||
-                (sEmail && sEmail === cleanUid.toLowerCase())
-              );
-            });
-            if (matchedStaff) {
-              if (Boolean(matchedStaff.login_disabled || matchedStaff.metaPayload?.login_disabled)) {
-                recordFailedLogin(clientIp, cleanUid);
-                return res.status(403).json({
-                  success: false,
-                  error: 'Forbidden: এই কর্মকর্তা/কর্মচারীর পোর্টাল লগইন এক্সেস বাতিল করা হয়েছে।',
-                });
-              }
-              knownRecordRole = matchedStaff.role || matchedStaff.metaPayload?.role || 'office_staff';
-              const staffDbRoles = matchedStaff.roles || matchedStaff.metaPayload?.roles;
-              if (Array.isArray(staffDbRoles)) {
-                staffDbRoles.forEach((r: any) => r && knownRecordRoles.push(String(r)));
-              }
-              knownSecrets.push(SEED_DEFAULT_PASSWORD_HASH);
-              const mob = matchedStaff.mobile || matchedStaff.metaPayload?.mobile;
-              const email = matchedStaff.email || matchedStaff.metaPayload?.email;
-              [
-                matchedStaff.id,
-                matchedStaff.employee_id,
-                matchedStaff.staff_id,
-                matchedStaff.staffId,
-                matchedStaff.metaPayload?.id,
-                matchedStaff.metaPayload?.staff_id,
-                matchedStaff.metaPayload?.employee_id,
-                mob,
-                email,
-              ].forEach((al) => {
-                if (al) knownAliases.push(String(al));
-              });
-              if (mob) knownSecrets.push(String(mob));
-              const customPass = matchedStaff.password || matchedStaff.metaPayload?.password;
-              if (customPass) knownSecrets.push(String(customPass));
-            }
-          }
-        } catch {
-          // ignore lookup errors
+        const candidates = await resolveCandidateAccountsForLogin(resolvedInst, selPayload.identifier);
+        const chosen = candidates.find((c) => c.key === cleanSelectedKey);
+        if (!chosen) {
+          return res.status(404).json({
+            success: false,
+            error: 'নির্বাচিত অ্যাকাউন্টটি পাওয়া যায়নি।',
+          });
         }
+        if (chosen.loginDisabled) {
+          recordFailedLogin(clientIp, chosen.uid);
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: এই অ্যাকাউন্টের পোর্টাল লগইন এক্সেস বাতিল করা হয়েছে।',
+          });
+        }
+        if (chosen.inactive) {
+          recordFailedLogin(clientIp, chosen.uid);
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: এই অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় (Inactive) রয়েছে।',
+          });
+        }
+        const isExtended =
+          !isProtectedRootAccountId(chosen.uid) &&
+          !chosen.uid.toLowerCase().startsWith('usr-admin-') &&
+          chosen.roles.every((r) => r === 'student' || r === 'guardian' || r === 'teacher');
+        return await finalizeCandidateSession(chosen, chosen.role, chosen.roles, isExtended);
       }
 
-      const eligibility = validateSessionEligibility({
-        uid,
-        role,
-        roles,
-        institution_id: resolvedInst,
-        knownRecordRole,
-        knownRecordRoles,
-        knownSecrets,
-        knownAliases,
-        password,
-        existingSessionToken,
-      });
-      const hasPasswordAttempt = typeof password === 'string' && password.trim().length > 0;
-      if (!eligibility.valid) {
-        const status = eligibility.status || (eligibility.error?.startsWith('Forbidden:') ? 403 : 400);
-        // Only count credential guesses or 403 privilege/revocation rejections toward brute-force lockout;
-        // passwordless silent cookie-refresh probes returning 401 must not lock out legitimate users.
-        if (hasPasswordAttempt || status === 403) {
+      if (!cleanUid) {
+        return res.status(400).json({
+          success: false,
+          error: 'অনুগ্রহ করে ইউজার আইডি অথবা মোবাইল নম্বর দিন।',
+        });
+      }
+
+      // Ensure all existing tenant records have auto-provisioned 6-digit random PINs persisted
+      await ensureTenantCredentialsProvisioned(resolvedInst);
+
+      // Resolve all matching candidates in this tenant (ID / username / email / normalized mobile)
+      const candidates = await resolveCandidateAccountsForLogin(resolvedInst, cleanUid);
+
+      if (candidates.length === 0) {
+        // Allow silent cookie refresh for an already-valid session token (e.g. super_admin cross-tenant)
+        if (!hasPasswordAttempt && existingSessionToken) {
+          const fallbackEligibility = validateSessionEligibility({
+            uid: cleanUid,
+            role,
+            roles,
+            institution_id: resolvedInst,
+            password,
+            existingSessionToken,
+          });
+          if (fallbackEligibility.valid) {
+            const isSuperEligible = Boolean(
+              fallbackEligibility.cleanRole === 'super_admin' ||
+                (Array.isArray(fallbackEligibility.cleanRoles) &&
+                  fallbackEligibility.cleanRoles.includes('super_admin'))
+            );
+            const policy = await evaluateTenantAccessPolicy(resolvedInst, clientIp, isSuperEligible);
+            if (!policy.allowed) {
+              return res.status(policy.status || 403).json({
+                success: false,
+                code: policy.code,
+                error: policy.error || 'Access blocked by institution security policy',
+              });
+            }
+            const { token, session } = issueServerSession({
+              uid: cleanUid,
+              name: String(name || cleanUid),
+              role: fallbackEligibility.cleanRole,
+              roles: fallbackEligibility.cleanRoles,
+              institution_id: resolvedInst,
+              allowExtendedPortalTtl: fallbackEligibility.isAutoLogoutExemptSession,
+            });
+            recordSuccessfulLogin(clientIp, cleanUid);
+            const cookieMaxAgeSec = Math.max(60, Math.floor((session.expiresAt - session.issuedAt) / 1000));
+            setSessionCookie(res, token, req, cookieMaxAgeSec);
+            return res.json({ success: true, sessionToken: token, session });
+          }
+        }
+        if (hasPasswordAttempt) {
           recordFailedLogin(clientIp, cleanUid);
         }
-        return res.status(status).json({
+        return res.status(401).json({
           success: false,
-          error: eligibility.error || 'Invalid session request',
+          error: 'এই আইডি বা মোবাইল নম্বরের কোনো অ্যাকাউন্ট পাওয়া যায়নি।',
         });
       }
 
-      const isSuperEligible = Boolean(
-        eligibility.cleanRole === 'super_admin' ||
-          (Array.isArray(eligibility.cleanRoles) && eligibility.cleanRoles.includes('super_admin'))
+      const activeCandidates = candidates.filter((c) => !c.loginDisabled && !c.inactive);
+      if (activeCandidates.length === 0) {
+        const allDisabled = candidates.every((c) => c.loginDisabled);
+        if (hasPasswordAttempt) {
+          recordFailedLogin(clientIp, cleanUid);
+        }
+        return res.status(403).json({
+          success: false,
+          error: allDisabled
+            ? 'Forbidden: এই অ্যাকাউন্টের পোর্টাল লগইন এক্সেস বাতিল করা হয়েছে। অ্যাডমিনের সাথে যোগাযোগ করুন।'
+            : 'Forbidden: এই অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় (Inactive) রয়েছে।',
+        });
+      }
+
+      const matchedEntries: Array<{
+        candidate: ResolvedLoginCandidate;
+        cleanRole: string;
+        cleanRoles: string[];
+        isAutoLogoutExemptSession: boolean;
+      }> = [];
+      let bestErrorStatus = 401;
+      let bestErrorMessage = '';
+
+      for (const candidate of activeCandidates) {
+        const eligibility = validateSessionEligibility({
+          uid: candidate.uid,
+          role: candidate.role,
+          roles: candidate.roles,
+          institution_id: candidate.institution_id,
+          knownRecordRole: candidate.role,
+          knownRecordRoles: candidate.roles,
+          knownSecrets: candidate.knownSecrets,
+          knownAliases: candidate.knownAliases,
+          password,
+          existingSessionToken,
+        });
+        if (eligibility.valid) {
+          matchedEntries.push({
+            candidate,
+            cleanRole: eligibility.cleanRole,
+            cleanRoles: eligibility.cleanRoles,
+            isAutoLogoutExemptSession: Boolean(eligibility.isAutoLogoutExemptSession),
+          });
+        } else {
+          const st = eligibility.status || (eligibility.error?.startsWith('Forbidden:') ? 403 : 401);
+          if (st === 403 || !bestErrorMessage) {
+            bestErrorStatus = st;
+            bestErrorMessage = eligibility.error || '';
+          }
+        }
+      }
+
+      if (matchedEntries.length === 0) {
+        if (hasPasswordAttempt || bestErrorStatus === 403) {
+          recordFailedLogin(clientIp, cleanUid);
+        }
+        return res.status(bestErrorStatus).json({
+          success: false,
+          error:
+            bestErrorStatus === 403
+              ? bestErrorMessage || 'Forbidden: এই অ্যাকাউন্টের লগইন অনুমোদিত নয়।'
+              : 'ভুল পাসওয়ার্ড বা পিন! সঠিক পাসওয়ার্ড দিন অথবা অ্যাডমিনের কাছ থেকে ৬-অঙ্কের পিন জেনে নিন।',
+        });
+      }
+
+      if (matchedEntries.length === 1) {
+        const single = matchedEntries[0];
+        return await finalizeCandidateSession(
+          single.candidate,
+          single.cleanRole,
+          single.cleanRoles,
+          single.isAutoLogoutExemptSession
+        );
+      }
+
+      // If silent refresh (no password) matched multiple candidates, prefer matching uid/role
+      if (!hasPasswordAttempt) {
+        const reqRole = String(role || '').trim();
+        const preferred =
+          matchedEntries.find((m) => m.candidate.uid === cleanUid && (!reqRole || m.cleanRole === reqRole)) ||
+          matchedEntries.find((m) => reqRole && m.cleanRole === reqRole) ||
+          matchedEntries[0];
+        return await finalizeCandidateSession(
+          preferred.candidate,
+          preferred.cleanRole,
+          preferred.cleanRoles,
+          preferred.isAutoLogoutExemptSession
+        );
+      }
+
+      // Multiple accounts share this identifier + matching password -> return signed Account Picker payload
+      const pickerToken = signAccountSelectionToken(
+        resolvedInst,
+        cleanUid,
+        matchedEntries.map((m) => m.candidate.key)
       );
-      const policy = await evaluateTenantAccessPolicy(resolvedInst, clientIp, isSuperEligible);
-      if (!policy.allowed) {
-        return res.status(policy.status || 403).json({
-          success: false,
-          code: policy.code,
-          error: policy.error || 'Access blocked by institution security policy',
-        });
-      }
-
-      const { token, session } = issueServerSession({
-        uid: cleanUid,
-        name: String(name || uid),
-        role: eligibility.cleanRole,
-        roles: eligibility.cleanRoles,
-        institution_id: resolvedInst,
-        allowExtendedPortalTtl: eligibility.isAutoLogoutExemptSession,
-      });
-
-      recordSuccessfulLogin(clientIp, cleanUid);
-      const cookieMaxAgeSec = Math.max(60, Math.floor((session.expiresAt - session.issuedAt) / 1000));
-      setSessionCookie(res, token, req, cookieMaxAgeSec);
-      res.json({
-        success: true,
-        sessionToken: token,
-        session,
+      return res.json({
+        success: false,
+        requiresAccountSelection: true,
+        selectionToken: pickerToken,
+        accounts: matchedEntries.map((m) => ({
+          key: m.candidate.key,
+          displayId: m.candidate.displayId,
+          name: m.candidate.name,
+          role: m.cleanRole,
+          roleLabelBn: m.candidate.roleLabelBn,
+          subtitle: m.candidate.subtitle,
+          accountType: m.candidate.accountType,
+        })),
       });
     } catch (error: any) {
       recordFailedLogin(clientIp, rawUid);
@@ -371,6 +430,7 @@ export function registerAuthRoutes(app: Express) {
   // Server-Side Password Hash & Custom User Registry Sync Route (for authenticated users/admins)
   app.post('/api/auth/password-sync', verifyTenantGuard, async (req: AuthRequest, res) => {
     try {
+      await ensureAuthStoresHydrated();
       const callerRole = String(req.user?.role || '');
       const callerRoles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
         ? (req.user as any).roles.map((r: any) => String(r))
@@ -457,14 +517,13 @@ export function registerAuthRoutes(app: Express) {
           return res.status(403).json({ success: false, error: 'Forbidden: Only super_admin can update root admin credentials' });
         }
 
-        // Gather all linked login aliases (mobile/email/student_id/teacher_id/staff_id) in this tenant so password reset blocks default fallback on all aliases
+        // Gather unique non-phone login aliases in this tenant (never match on shared mobiles or shared guardian_id)
         const linkedAliases: string[] = [];
         if (isAdminCaller && targetUsername) linkedAliases.push(targetUsername);
         if (isAdminCaller && targetEmail) linkedAliases.push(targetEmail);
-        if (isAdminCaller && targetMobile) linkedAliases.push(targetMobile);
         try {
           const lookupIds = new Set<string>(
-            [targetUid, targetUsername, targetEmail, targetMobile].filter(Boolean).map((v) => v.toLowerCase())
+            [targetUid, targetUsername, targetEmail].filter(Boolean).map((v) => v.toLowerCase())
           );
           const [tenantStudents, tenantTeachers, tenantStaff] = await Promise.all([
             getStudents(targetInst),
@@ -472,41 +531,13 @@ export function registerAuthRoutes(app: Express) {
             getStaff(targetInst),
           ]);
           for (const st of tenantStudents || []) {
-            const ids = [
-              st.id,
-              st.metaPayload?.id,
-              st.student_id,
-              st.studentId,
-              st.metaPayload?.student_id,
-              st.admission_no,
-              st.metaPayload?.admission_no,
-              st.guardian_id,
-              st.metaPayload?.guardian_id,
-              st.mobile,
-              st.metaPayload?.mobile,
-              st.guardian_mobile,
-              st.metaPayload?.guardian_mobile,
-            ]
-              .map((v) => String(v || '').trim())
-              .filter(Boolean);
+            const ids = collectStudentIds(st);
             if (ids.some((id) => lookupIds.has(id.toLowerCase()))) {
               linkedAliases.push(...ids);
             }
           }
           for (const tc of tenantTeachers || []) {
-            const ids = [
-              tc.id,
-              tc.metaPayload?.id,
-              tc.teacher_id,
-              tc.teacherId,
-              tc.metaPayload?.teacher_id,
-              tc.mobile,
-              tc.metaPayload?.mobile,
-              tc.email,
-              tc.metaPayload?.email,
-            ]
-              .map((v) => String(v || '').trim())
-              .filter(Boolean);
+            const ids = collectTeacherIds(tc);
             if (ids.some((id) => lookupIds.has(id.toLowerCase()))) {
               const tcRoles = [
                 tc.role,
@@ -529,21 +560,7 @@ export function registerAuthRoutes(app: Express) {
             }
           }
           for (const sf of tenantStaff || []) {
-            const ids = [
-              sf.id,
-              sf.metaPayload?.id,
-              sf.staff_id,
-              sf.staffId,
-              sf.employee_id,
-              sf.metaPayload?.staff_id,
-              sf.metaPayload?.employee_id,
-              sf.mobile,
-              sf.metaPayload?.mobile,
-              sf.email,
-              sf.metaPayload?.email,
-            ]
-              .map((v) => String(v || '').trim())
-              .filter(Boolean);
+            const ids = collectStaffIds(sf);
             if (ids.some((id) => lookupIds.has(id.toLowerCase()))) {
               const sfRoles = [
                 sf.role,
@@ -569,8 +586,64 @@ export function registerAuthRoutes(app: Express) {
           // Proceed with provided aliases if DB lookup fails
         }
 
+        // Strictly require & verify currentPassword on server whenever a user changes their own password
+        const isSelfPasswordChange = Boolean(req.body?.isSelfChange) || !isAdminCaller;
+        const currentPlainPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
+        if (isSelfPasswordChange) {
+          if (!currentPlainPassword) {
+            return res.status(400).json({
+              success: false,
+              error: 'নিরাপত্তার জন্য বর্তমান পাসওয়ার্ড প্রদান করা আবশ্যক।',
+            });
+          }
+          await ensureTenantCredentialsProvisioned(targetInst);
+          const selfCheck = validateSessionEligibility({
+            uid: targetUid,
+            role: callerRole || 'student',
+            roles: callerRoles,
+            institution_id: targetInst,
+            knownRecordRole: callerRole || 'student',
+            knownRecordRoles: callerRoles,
+            knownAliases: linkedAliases,
+            password: currentPlainPassword,
+          });
+          if (!selfCheck.valid) {
+            return res.status(401).json({
+              success: false,
+              error: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়।',
+            });
+          }
+        }
+
         const passwordScopeInst = isProtectedRootAccountId(targetUid) ? undefined : targetInst;
-        setServerUserPasswordHash(targetUid, newHash, passwordScopeInst, linkedAliases);
+        await setServerUserPasswordWithVaultAsync({
+          uid: targetUid,
+          passOrHash: newHash,
+          plainPassword: rawPlainPassword || undefined,
+          institutionId: passwordScopeInst,
+          extraAliases: linkedAliases,
+          isUserChanged: isSelfPasswordChange,
+        });
+
+        // Re-issue a fresh session for the current device on self password change (all other devices remain revoked)
+        if (isSelfPasswordChange && targetUid.toLowerCase() === callerUid.toLowerCase()) {
+          const isExempt =
+            !isSuperCaller &&
+            !isProtectedRootAccountId(callerUid) &&
+            !callerUid.toLowerCase().startsWith('usr-admin-') &&
+            callerRoles.every((r) => r === 'student' || r === 'guardian' || r === 'teacher');
+          const { token: freshToken, session: freshSession } = issueServerSession({
+            uid: callerUid,
+            name: String((req.user as any)?.name || callerUid),
+            role: callerRole || 'student',
+            roles: callerRoles.length > 0 ? callerRoles : [callerRole || 'student'],
+            institution_id: targetInst,
+            allowExtendedPortalTtl: isExempt,
+          });
+          const cookieMaxAgeSec = Math.max(60, Math.floor((freshSession.expiresAt - freshSession.issuedAt) / 1000));
+          setSessionCookie(res, freshToken, req, cookieMaxAgeSec);
+          return res.json({ success: true, sessionToken: freshToken, session: freshSession });
+        }
       }
 
       // If an admin is registering or updating a custom user's role metadata, persist it in the server registry
@@ -602,9 +675,11 @@ export function registerAuthRoutes(app: Express) {
         }
         registerServerCustomUser({
           id: targetUid,
+          name: req.body.name ? String(req.body.name).trim() : undefined,
           username: targetUsername || undefined,
-          email: req.body.email ? String(req.body.email).trim() : undefined,
-          mobile: req.body.mobile ? String(req.body.mobile).trim() : undefined,
+          email: req.body.email !== undefined ? String(req.body.email).trim() : undefined,
+          mobile: req.body.mobile !== undefined ? String(req.body.mobile).trim() : undefined,
+          status: req.body.status ? String(req.body.status).trim() : undefined,
           role: requestedRole,
           roles: requestedRoles,
           institution_id: targetInst,
@@ -616,6 +691,268 @@ export function registerAuthRoutes(app: Express) {
       return sendSafeErrorResponse(res, err, 'পাসওয়ার্ড বা ইউজার তথ্য সিঙ্ক করা যায়নি।');
     }
   });
+
+  // Admin-Only Tenant-Scoped Encrypted Credential Reveal (Audit Logged)
+  app.post(
+    '/api/auth/credentials/reveal',
+    rateLimiter(60_000, 60, 'credential_reveal'),
+    verifyTenantGuard,
+    async (req: AuthRequest, res) => {
+      try {
+        await ensureAuthStoresHydrated();
+        const callerRole = String(req.user?.role || '');
+        const callerRoles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
+          ? (req.user as any).roles.map(String)
+          : (callerRole ? [callerRole] : []);
+        const isSuperCaller = Boolean(req.user?.is_super_admin || callerRole === 'super_admin' || callerRoles.includes('super_admin'));
+        const isAdminCaller = isSuperCaller || callerRoles.some((r) => INSTITUTION_ADMIN_ROLES.includes(r));
+        const hasDeleteAuthorityCaller = isSuperCaller || callerRoles.some((r) => DELETE_AUTHORITY_ROLES.includes(r));
+
+        if (!isAdminCaller) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: শুধুমাত্র অনুমোদিত অ্যাডমিন পাসওয়ার্ড দেখতে পারেন।',
+          });
+        }
+
+        const targetInst = resolveAuthorizedTenantId(req);
+        const targetId = String(req.body?.targetUserId || req.body?.targetId || '').trim();
+        const displayId = String(req.body?.displayId || '').trim();
+        if (!targetId && !displayId) {
+          return res.status(400).json({ success: false, error: 'বৈধ ইউজার আইডি প্রদান করুন।' });
+        }
+
+        await ensureTenantCredentialsProvisioned(targetInst, { force: true });
+        const resolved = await resolveTargetForAdminCredentialReveal(targetInst, targetId || displayId, displayId);
+        if (!resolved) {
+          return res.status(404).json({ success: false, error: 'এই প্রতিষ্ঠানে সংশ্লিষ্ট ইউজার খুঁজে পাওয়া যায়নি।' });
+        }
+        if (resolved.isProtectedRoot) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: সুপার অ্যাডমিনের গোপন পাসওয়ার্ড প্রদর্শন করা যাবে না।',
+          });
+        }
+        const targetIsTopAdmin = resolved.roles.some((r) => r === 'institution_admin' || r === 'principal' || r === 'super_admin');
+        if (!isSuperCaller && targetIsTopAdmin && !hasDeleteAuthorityCaller) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: প্রতিষ্ঠান অ্যাডমিন বা প্রধান শিক্ষকের পাসওয়ার্ড দেখার অনুমতি আপনার নেই।',
+          });
+        }
+        if (!isSuperCaller) {
+          for (const ident of [targetId, displayId].filter(Boolean)) {
+            const check = canManageTargetAccount(req.user, ident, targetInst);
+            if (!check.allowed) {
+              return res.status(403).json({ success: false, error: check.error });
+            }
+          }
+        }
+
+        const vaultData = await getVaultCredentialAsync(targetInst, resolved.identifiers);
+        await appendServerAuditLog(req, {
+          institution_id: targetInst,
+          action_type: 'VIEW',
+          module: 'USER_SECURITY',
+          target_id: displayId || targetId,
+          severity: 'medium',
+          compliance_tag: 'ADMIN_CREDENTIAL_REVEAL',
+          details: `অ্যাডমিন "${req.user?.uid}" ইউজার "${resolved.name}" (${displayId || targetId})-এর পিন/পাসওয়ার্ড যাচাই করেছেন।`,
+        });
+
+        return res.json({
+          success: true,
+          credential: vaultData?.password || null,
+          password: vaultData?.password || null,
+          updatedAt: vaultData?.updatedAt || null,
+          isUserChanged: Boolean(vaultData?.isUserChanged),
+        });
+      } catch (err: any) {
+        return sendSafeErrorResponse(res, err, 'পাসওয়ার্ড তথ্য লোড করা যায়নি।');
+      }
+    }
+  );
+
+  // Admin-Only Tenant-Scoped Batch Credentials Fetch (for Credentials Sheet Printing)
+  app.post(
+    '/api/auth/credentials/batch',
+    rateLimiter(60_000, 15, 'credential_batch'),
+    verifyTenantGuard,
+    async (req: AuthRequest, res) => {
+      try {
+        await ensureAuthStoresHydrated();
+        const callerRole = String(req.user?.role || '');
+        const callerRoles: string[] = Array.isArray((req.user as any)?.roles) && (req.user as any).roles.length > 0
+          ? (req.user as any).roles.map(String)
+          : (callerRole ? [callerRole] : []);
+        const isSuperCaller = Boolean(req.user?.is_super_admin || callerRole === 'super_admin' || callerRoles.includes('super_admin'));
+        const isAdminCaller = isSuperCaller || callerRoles.some((r) => INSTITUTION_ADMIN_ROLES.includes(r));
+        const hasDeleteAuthorityCaller = isSuperCaller || callerRoles.some((r) => DELETE_AUTHORITY_ROLES.includes(r));
+
+        if (!isAdminCaller) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: শুধুমাত্র অনুমোদিত অ্যাডমিন ক্রেডেনশিয়াল শিট দেখতে পারেন।',
+          });
+        }
+
+        const targetInst = resolveAuthorizedTenantId(req);
+        await ensureTenantCredentialsProvisioned(targetInst, { force: true });
+
+        const credentials: Record<string, string> = {};
+        const items: Array<{
+          id: string;
+          displayId: string;
+          name: string;
+          role: string;
+          roleLabelBn: string;
+          mobile: string;
+          credential: string;
+        }> = [];
+
+        const includeTypes = Array.isArray(req.body?.includeTypes) ? req.body.includeTypes.map(String) : [];
+        if (includeTypes.length > 0) {
+          const isActiveRecord = (rec: any) => {
+            const disabled = Boolean(rec?.login_disabled || rec?.metaPayload?.login_disabled);
+            const st = String(rec?.status || rec?.metaPayload?.status || 'active').toLowerCase();
+            return !disabled && (!st || st === 'active');
+          };
+
+          if (includeTypes.includes('teacher')) {
+            const tenantTeachers = await getTeachers(targetInst);
+            for (const t of tenantTeachers || []) {
+              if (!isActiveRecord(t)) continue;
+              const meta = t?.metaPayload || {};
+              const tId = String(t.id || meta.id || '').trim();
+              const dId = String(t.teacher_id || t.teacherId || meta.teacher_id || tId).trim();
+              const ids = collectTeacherIds(t);
+              if (ids.length === 0 || ids.some((id) => isProtectedRootAccountId(id))) continue;
+              const roles = Array.from(
+                new Set([t.role, meta.role, ...(Array.isArray(t.roles) ? t.roles : []), ...(Array.isArray(meta.roles) ? meta.roles : [])].filter(Boolean).map(String))
+              );
+              const targetIsTopAdmin = roles.some((r) => r === 'institution_admin' || r === 'principal' || r === 'super_admin');
+              if (roles.includes('super_admin')) continue;
+              if (!isSuperCaller && targetIsTopAdmin && !hasDeleteAuthorityCaller) continue;
+              const vaultData = await getVaultCredentialAsync(targetInst, ids);
+              if (vaultData?.password) {
+                credentials[dId] = vaultData.password;
+                credentials[tId] = vaultData.password;
+                const primaryRole = roles[0] || 'teacher';
+                items.push({
+                  id: tId,
+                  displayId: dId,
+                  name: String(t.name_bn || meta.name_bn || t.fullNameEn || 'শিক্ষক'),
+                  role: primaryRole,
+                  roleLabelBn: t.designation || meta.designation || getRoleLabelBn(primaryRole),
+                  mobile: String(t.mobile || meta.mobile || '-'),
+                  credential: vaultData.password,
+                });
+              }
+            }
+          }
+
+          if (includeTypes.includes('staff')) {
+            const tenantStaff = await getStaff(targetInst);
+            for (const st of tenantStaff || []) {
+              if (!isActiveRecord(st)) continue;
+              const meta = st?.metaPayload || {};
+              const sId = String(st.id || meta.id || '').trim();
+              const dId = String(st.employee_id || st.staff_id || meta.employee_id || sId).trim();
+              const ids = collectStaffIds(st);
+              if (ids.length === 0 || ids.some((id) => isProtectedRootAccountId(id))) continue;
+              const roles = Array.from(
+                new Set([st.role, meta.role, ...(Array.isArray(st.roles) ? st.roles : []), ...(Array.isArray(meta.roles) ? meta.roles : [])].filter(Boolean).map(String))
+              );
+              const targetIsTopAdmin = roles.some((r) => r === 'institution_admin' || r === 'principal' || r === 'super_admin');
+              if (roles.includes('super_admin')) continue;
+              if (!isSuperCaller && targetIsTopAdmin && !hasDeleteAuthorityCaller) continue;
+              const vaultData = await getVaultCredentialAsync(targetInst, ids);
+              if (vaultData?.password) {
+                credentials[dId] = vaultData.password;
+                credentials[sId] = vaultData.password;
+                const primaryRole = roles[0] || 'office_staff';
+                items.push({
+                  id: sId,
+                  displayId: dId,
+                  name: String(st.name_bn || meta.name_bn || st.fullNameEn || 'কর্মকর্তা'),
+                  role: primaryRole,
+                  roleLabelBn: st.designation || meta.designation || getRoleLabelBn(primaryRole),
+                  mobile: String(st.mobile || meta.mobile || '-'),
+                  credential: vaultData.password,
+                });
+              }
+            }
+          }
+
+          if (includeTypes.includes('student')) {
+            const tenantStudents = await getStudents(targetInst);
+            for (const s of tenantStudents || []) {
+              if (!isActiveRecord(s)) continue;
+              const meta = s?.metaPayload || {};
+              const sId = String(s.id || meta.id || '').trim();
+              const dId = String(s.student_id || s.studentId || meta.student_id || sId).trim();
+              const ids = collectStudentIds(s);
+              if (ids.length === 0 || ids.some((id) => isProtectedRootAccountId(id))) continue;
+              const vaultData = await getVaultCredentialAsync(targetInst, ids);
+              if (vaultData?.password) {
+                credentials[dId] = vaultData.password;
+                credentials[sId] = vaultData.password;
+                const roll = s.roll_no || meta.roll_no;
+                items.push({
+                  id: sId,
+                  displayId: dId,
+                  name: String(s.name_bn || meta.name_bn || s.fullNameEn || 'শিক্ষার্থী'),
+                  role: 'student',
+                  roleLabelBn: roll ? `শিক্ষার্থী (রোল: ${roll})` : 'শিক্ষার্থী',
+                  mobile: String(s.mobile || s.guardian_mobile || meta.guardian_mobile || '-'),
+                  credential: vaultData.password,
+                });
+              }
+            }
+          }
+        } else {
+          const targets = Array.isArray(req.body?.targets) ? req.body.targets.slice(0, 500) : [];
+          for (const item of targets) {
+            const tId = String(item?.id || '').trim();
+            const dId = String(item?.displayId || '').trim();
+            if (!tId && !dId) continue;
+            const resolved = await resolveTargetForAdminCredentialReveal(targetInst, tId || dId, dId);
+            if (!resolved || resolved.isProtectedRoot) continue;
+            const targetIsTopAdmin = resolved.roles.some((r) => r === 'institution_admin' || r === 'principal' || r === 'super_admin');
+            if (!isSuperCaller && targetIsTopAdmin && !hasDeleteAuthorityCaller) continue;
+            const vaultData = await getVaultCredentialAsync(targetInst, resolved.identifiers);
+            if (vaultData?.password) {
+              if (dId) credentials[dId] = vaultData.password;
+              if (tId) credentials[tId] = vaultData.password;
+              items.push({
+                id: tId || dId,
+                displayId: dId || tId,
+                name: resolved.name,
+                role: resolved.roles[0] || 'office_staff',
+                roleLabelBn: getRoleLabelBn(resolved.roles[0] || 'office_staff'),
+                mobile: '-',
+                credential: vaultData.password,
+              });
+            }
+          }
+        }
+
+        await appendServerAuditLog(req, {
+          institution_id: targetInst,
+          action_type: 'VIEW',
+          module: 'USER_SECURITY',
+          target_id: targetInst,
+          severity: 'high',
+          compliance_tag: 'ADMIN_CREDENTIAL_SHEET_VIEW',
+          details: `অ্যাডমিন "${req.user?.uid}" প্রতিষ্ঠানের ${items.length} জন ইউজারের ক্রেডেনশিয়াল শিট দেখেছেন।`,
+        });
+
+        return res.json({ success: true, items, credentials });
+      } catch (err: any) {
+        return sendSafeErrorResponse(res, err, 'ক্রেডেনশিয়াল তালিকা লোড করা যায়নি।');
+      }
+    }
+  );
 
   // Server-Side Session Logout & Revocation Route (clears HttpOnly cookie and revokes token)
   app.post('/api/auth/logout', async (req, res) => {

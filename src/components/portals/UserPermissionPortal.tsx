@@ -18,6 +18,7 @@ import {
   isSelfTarget,
 } from '../../utils/deletePermissions';
 import { isUserAuthorizedForView } from '../../utils/examRoleGuards';
+import { fetchWithAuthRetry } from '../../utils/safeStorage';
 
 export const UserPermissionPortal: React.FC = () => {
   const {
@@ -92,12 +93,18 @@ export const UserPermissionPortal: React.FC = () => {
 
   const currentInstId = activeInstitutionId || institution.id || 'inst-001';
   const [selectedInstitutionFilter, setSelectedInstitutionFilter] = useState<string>(currentInstId);
+  const [revealedPins, setRevealedPins] = useState<Record<string, string>>({});
+  const [revealingUserKey, setRevealingUserKey] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedInstitutionFilter((prev) => (isSuperAdmin && prev === 'all' ? 'all' : currentInstId));
   }, [currentInstId, isSuperAdmin]);
 
   const effectiveInstFilter = isSuperAdmin ? selectedInstitutionFilter : currentInstId;
+
+  useEffect(() => {
+    setRevealedPins({});
+  }, [effectiveInstFilter]);
 
   const scopedTeachers = useMemo(() => {
     if (!isSuperAdmin) return teachers;
@@ -267,6 +274,69 @@ export const UserPermissionPortal: React.FC = () => {
     showToast(`একাউন্ট ${newStatus === 'active' ? 'সক্রিয়' : 'স্থগিত'} করা হয়েছে`, 'info');
   };
 
+  const handleRevealUserPin = async (user: any): Promise<string | null> => {
+    const rowKey = user.uid || `${user.type}-${user.id}-${user.displayId}`;
+    const isTargetSuper = user.role === 'super_admin' || user.roles?.includes('super_admin');
+    if (isTargetSuper) {
+      showToast('সুপার অ্যাডমিন অ্যাকাউন্টের পাসওয়ার্ড প্রদর্শন সুরক্ষিত ও নিষিদ্ধ।', 'warning');
+      return null;
+    }
+    const check = canManageUserTarget(actorContext, toTargetDescriptor(user));
+    if (!check.allowed) {
+      showToast(check.reason || 'এই অ্যাকাউন্টের পিন/পাসওয়ার্ড দেখার অনুমতি আপনার নেই।', 'error');
+      return null;
+    }
+    const targetInst = user.institution_id || currentInstId;
+    setRevealingUserKey(rowKey);
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/auth/credentials/reveal',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetUserId: user.id,
+            displayId: user.displayId,
+            institution_id: targetInst,
+          }),
+        },
+        targetInst
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !data?.credential) {
+        showToast(data?.error || 'বর্তমান পিন/পাসওয়ার্ড উদ্ধার করা যায়নি।', 'error');
+        return null;
+      }
+      setRevealedPins((prev) => ({ ...prev, [rowKey]: String(data.credential) }));
+      return String(data.credential);
+    } catch {
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।', 'error');
+      return null;
+    } finally {
+      setRevealingUserKey(null);
+    }
+  };
+
+  const handleHideUserPin = (user: any) => {
+    const rowKey = user.uid || `${user.type}-${user.id}-${user.displayId}`;
+    setRevealedPins((prev) => {
+      const next = { ...prev };
+      delete next[rowKey];
+      return next;
+    });
+  };
+
+  const handleCopyUserPin = async (pin: string, userName?: string) => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(pin);
+        showToast(`${userName ? `${userName}-এর ` : ''}পিন/পাসওয়ার্ড কপি করা হয়েছে।`, 'success');
+      }
+    } catch {
+      showToast('কপি করা যায়নি, অনুগ্রহ করে ম্যানুয়ালি কপি করুন।', 'warning');
+    }
+  };
+
   const handleOpenPasswordResetModal = (user: any) => {
     const check = canManageUserTarget(actorContext, toTargetDescriptor(user));
     if (!check.allowed) {
@@ -362,6 +432,11 @@ export const UserPermissionPortal: React.FC = () => {
         userPasswords={userPasswords}
         canManageUser={canManageUser}
         canDeleteUser={canDeleteUser}
+        revealedPins={revealedPins}
+        revealingUserKey={revealingUserKey}
+        onRevealUserPin={handleRevealUserPin}
+        onHideUserPin={handleHideUserPin}
+        onCopyUserPin={handleCopyUserPin}
         onOpenPasswordReset={handleOpenPasswordResetModal}
         onOpenEditRoles={handleOpenEditModal}
         onToggleStatusQuick={handleToggleStatusQuick}
@@ -376,6 +451,11 @@ export const UserPermissionPortal: React.FC = () => {
         institution={institution}
         isMadrasa={isMadrasa}
         resetUserPassword={resetUserPassword}
+        onRevealCurrentPin={handleRevealUserPin}
+        onPasswordUpdated={(user, newPin) => {
+          const rowKey = user.uid || `${user.type}-${user.id}-${user.displayId}`;
+          setRevealedPins((prev) => (prev[rowKey] ? { ...prev, [rowKey]: newPin } : prev));
+        }}
         sendSMSNotification={sendSMSNotification}
         showToast={showToast}
       />
@@ -385,6 +465,7 @@ export const UserPermissionPortal: React.FC = () => {
         isOpen={showAutoUserModal}
         onClose={() => setShowAutoUserModal(false)}
         institution={institution}
+        activeInstitutionId={effectiveInstFilter === 'all' ? currentInstId : effectiveInstFilter}
         isMadrasa={isMadrasa}
         teachers={scopedTeachers}
         staffList={scopedStaff}
