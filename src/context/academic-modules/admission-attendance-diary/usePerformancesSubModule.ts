@@ -1,24 +1,49 @@
-import { useState, useEffect } from 'react';
-import { StudentPerformance } from '../../../types';
+import React, { useState, useEffect } from 'react';
+import { OfflineSyncQueueItem, StudentPerformance } from '../../../types';
 import { safeStorage, getApiHeaders, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialStudentPerformances } from '../../../mock/initialData';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 
 interface UsePerformancesSubModuleParams {
   currentInstId: string;
+  isOnline?: boolean;
   currentUserDetails?: any;
   checkTenantAccess: (targetInstId?: string, actionName?: string) => boolean;
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function usePerformancesSubModule({
   currentInstId,
+  isOnline,
   currentUserDetails,
   checkTenantAccess,
   showToast,
   addAuditLog,
+  setOfflineSyncQueue,
 }: UsePerformancesSubModuleParams) {
+  const isDeviceOnline = () =>
+    isOnline !== false && (typeof navigator === 'undefined' || navigator.onLine);
+
+  const enqueuePerformanceOffline = (
+    item: Omit<OfflineSyncQueueItem, 'id' | 'created_at' | 'synced' | 'retry_count'>
+  ) => {
+    if (!setOfflineSyncQueue) return;
+    setOfflineSyncQueue((prev) => [
+      ...prev,
+      {
+        ...item,
+        id: `q-perf-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        created_at: new Date().toISOString(),
+        synced: false,
+        retry_count: 0,
+      },
+    ]);
+  };
+
   const [studentPerformances, setStudentPerformances] = useState<StudentPerformance[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_student_performances');
     if (saved) {
       try {
@@ -32,6 +57,7 @@ export function usePerformancesSubModule({
                 ? 'https://www.youtube.com/watch?v=ScMzIvxBSi4'
                 : p.media_url,
           }));
+          if (!allowSeed) return sanitized;
           const savedInsts = new Set(
             sanitized.map((p: StudentPerformance) => p.institution_id || 'inst-001')
           );
@@ -42,7 +68,7 @@ export function usePerformancesSubModule({
         }
       } catch (e) {}
     }
-    return initialStudentPerformances;
+    return allowSeed ? initialStudentPerformances : [];
   });
 
   useEffect(() => {
@@ -67,6 +93,24 @@ export function usePerformancesSubModule({
       approval_status: (data as any).approval_status || (isExplicitPublic ? 'Approved' : 'Pending'),
     } as StudentPerformance;
     setStudentPerformances((prev) => [newPerf, ...prev]);
+
+    const queueCreate = () => {
+      enqueuePerformanceOffline({
+        entity_type: 'performance',
+        action: 'CREATE',
+        endpoint: '/api/student-performances',
+        method: 'POST',
+        institution_id: newPerf.institution_id,
+        summary_bn: `পারফরম্যান্স আপলোড: ${newPerf.title}`,
+        payload: newPerf,
+      });
+      showToast('অফলাইন মোডে পারফরম্যান্স সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isDeviceOnline()) {
+      queueCreate();
+      return newPerf;
+    }
 
     fetchWithAuthRetry(
       '/api/student-performances',
@@ -119,11 +163,11 @@ export function usePerformancesSubModule({
           showToast(errMsg, 'error');
           return;
         }
-        showToast('পারফরম্যান্স স্থানীয়ভাবে যুক্ত হয়েছে (সার্ভার সাময়িকভাবে ব্যস্ত)।', 'warning');
+        queueCreate();
       })
       .catch((err) => {
-        console.warn('Server error on addStudentPerformance:', err);
-        showToast('পারফরম্যান্স স্থানীয়ভাবে সংরক্ষিত হয়েছে (অফলাইন মোড)।', 'warning');
+        console.warn('Server error on addStudentPerformance, queued offline:', err);
+        queueCreate();
       });
 
     return newPerf;
@@ -140,6 +184,24 @@ export function usePerformancesSubModule({
     setStudentPerformances((prev) =>
       prev.map((item) => (item.id === id ? mergedItem : item))
     );
+
+    const queueUpdate = () => {
+      enqueuePerformanceOffline({
+        entity_type: 'performance',
+        action: 'UPDATE',
+        endpoint: `/api/student-performances/${encodeURIComponent(id)}`,
+        method: 'PUT',
+        institution_id: instId,
+        summary_bn: `পারফরম্যান্স আপডেট: ${mergedItem.title || id}`,
+        payload: mergedItem,
+      });
+      showToast('অফলাইন মোডে পারফরম্যান্স আপডেট সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isDeviceOnline()) {
+      queueUpdate();
+      return;
+    }
 
     fetchWithAuthRetry(
       `/api/student-performances/${encodeURIComponent(id)}`,
@@ -194,11 +256,11 @@ export function usePerformancesSubModule({
           showToast(errMsg, 'error');
           return;
         }
-        showToast('পারফরম্যান্স তথ্য স্থানীয়ভাবে আপডেট হয়েছে (সার্ভার সাময়িকভাবে ব্যস্ত)।', 'warning');
+        queueUpdate();
       })
       .catch((err) => {
-        console.warn('Server error on updateStudentPerformance:', err);
-        showToast('পারফরম্যান্স তথ্য স্থানীয়ভাবে আপডেট হয়েছে (অফলাইন মোড)।', 'warning');
+        console.warn('Server error on updateStudentPerformance, queued offline:', err);
+        queueUpdate();
       });
   };
 
@@ -209,6 +271,24 @@ export function usePerformancesSubModule({
     const instId = target.institution_id || currentInstId;
     const previousSnapshot = [...studentPerformances];
     setStudentPerformances((prev) => prev.filter((item) => item.id !== id));
+
+    const queueDelete = () => {
+      enqueuePerformanceOffline({
+        entity_type: 'performance',
+        action: 'DELETE',
+        endpoint: `/api/student-performances/${encodeURIComponent(id)}`,
+        method: 'DELETE',
+        institution_id: instId,
+        summary_bn: `পারফরম্যান্স মুছে ফেলা: ${target.title || id}`,
+        payload: { id, institution_id: instId },
+      });
+      showToast('অফলাইন মোডে পারফরম্যান্স মুছে ফেলা হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isDeviceOnline()) {
+      queueDelete();
+      return;
+    }
 
     fetchWithAuthRetry(
       `/api/student-performances/${encodeURIComponent(id)}`,
@@ -240,11 +320,11 @@ export function usePerformancesSubModule({
           showToast(errMsg, 'error');
           return;
         }
-        showToast('রেকর্ডটি স্থানীয়ভাবে মুছে ফেলা হয়েছে (সার্ভার সিঙ্ক বাকি)।', 'warning');
+        queueDelete();
       })
       .catch((err) => {
-        console.warn('Server error on deleteStudentPerformance:', err);
-        showToast('রেকর্ডটি স্থানীয়ভাবে মুছে ফেলা হয়েছে (অফলাইন মোড)।', 'warning');
+        console.warn('Server error on deleteStudentPerformance, queued offline:', err);
+        queueDelete();
       });
   };
 

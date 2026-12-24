@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { safeStorage, getApiHeaders, fetchWithAuthRetry } from '../../../utils/safeStorage';
-import { Institution, UserRole, CMSNotice, PortalNotification } from '../../../types';
+import { Institution, UserRole, CMSNotice, PortalNotification, OfflineSyncQueueItem } from '../../../types';
 import { initialNotices } from '../../../mock/initialData';
 import { AddAuditLogFn } from '../types';
 import { loadMultiTenantCmsList } from './cmsWebsiteHelpers';
@@ -8,6 +8,7 @@ import { loadMultiTenantCmsList } from './cmsWebsiteHelpers';
 interface UseCMSNoticesSubModuleParams {
   activeInstitutionId: string;
   institution: Institution;
+  isOnline?: boolean;
   currentUserRole: UserRole;
   currentUserRoles: UserRole[];
   addAuditLog: AddAuditLogFn;
@@ -15,11 +16,13 @@ interface UseCMSNoticesSubModuleParams {
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addPortalNotification: (notif: Omit<PortalNotification, 'id' | 'timestamp' | 'is_read'>) => PortalNotification;
   sendSMSNotification: (recipientMobile: string, nameOrMessage: string, templateType?: any, message?: string) => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useCMSNoticesSubModule({
   activeInstitutionId,
   institution,
+  isOnline,
   currentUserRole,
   currentUserRoles,
   addAuditLog,
@@ -27,7 +30,30 @@ export function useCMSNoticesSubModule({
   showToast,
   addPortalNotification,
   sendSMSNotification,
+  setOfflineSyncQueue,
 }: UseCMSNoticesSubModuleParams) {
+  const isDeviceOnline = useCallback(
+    () => isOnline !== false && (typeof navigator === 'undefined' || navigator.onLine),
+    [isOnline]
+  );
+
+  const enqueueNoticeOffline = useCallback(
+    (item: Omit<OfflineSyncQueueItem, 'id' | 'created_at' | 'synced' | 'retry_count'>) => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        ...prev,
+        {
+          ...item,
+          id: `q-ntc-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+      ]);
+    },
+    [setOfflineSyncQueue]
+  );
+
   const [allNotices, setAllNotices] = useState<CMSNotice[]>(() =>
     loadMultiTenantCmsList('cdhnms_all_notices', 'cdhnms_notices', initialNotices)
   );
@@ -123,34 +149,48 @@ export function useCMSNoticesSubModule({
 
       let noticeId = generatedId;
       let syncedToServer = false;
-      try {
-        const res = await fetchWithAuthRetry(
-          '/api/cms/notices',
-          {
-            method: 'POST',
-            headers: getApiHeaders(currentInstId, { 'Content-Type': 'application/json' }),
-            body: JSON.stringify(draftNotice),
-          },
-          currentInstId
-        );
-        const resData = await res.json().catch(() => ({}));
-        if (res.ok) {
-          syncedToServer = true;
-          if (resData?.success && resData.data?.id) {
-            noticeId = resData.data.id.toString();
+      if (isDeviceOnline()) {
+        try {
+          const res = await fetchWithAuthRetry(
+            '/api/cms/notices',
+            {
+              method: 'POST',
+              headers: getApiHeaders(currentInstId, { 'Content-Type': 'application/json' }),
+              body: JSON.stringify(draftNotice),
+            },
+            currentInstId
+          );
+          const resData = await res.json().catch(() => ({}));
+          if (res.ok) {
+            syncedToServer = true;
+            if (resData?.success && resData.data?.id) {
+              noticeId = resData.data.id.toString();
+            }
+          } else if (res.status >= 400 && res.status < 500) {
+            showToast(resData?.error || resData?.message || 'নোটিশ সংরক্ষণে সার্ভার অনুমোদন পাওয়া যায়নি।', 'error');
+            return draftNotice;
           }
-        } else if (res.status >= 400 && res.status < 500) {
-          showToast(resData?.error || resData?.message || 'নোটিশ সংরক্ষণে সার্ভার অনুমোদন পাওয়া যায়নি।', 'error');
-          return draftNotice;
+        } catch (e) {
+          console.warn('Backend notice sync skipped/offline, queueing auto-sync:', e);
         }
-      } catch (e) {
-        console.warn('Backend notice sync skipped/offline, using local store:', e);
       }
 
       const newNotice: CMSNotice = {
         ...draftNotice,
         id: noticeId,
       };
+
+      if (!syncedToServer) {
+        enqueueNoticeOffline({
+          entity_type: 'notice',
+          action: 'CREATE',
+          endpoint: '/api/cms/notices',
+          method: 'POST',
+          institution_id: currentInstId,
+          summary_bn: `নতুন নোটিশ: ${newNotice.title_bn}`,
+          payload: newNotice,
+        });
+      }
 
       setAllNotices((prev) => [newNotice, ...prev]);
 
@@ -219,7 +259,7 @@ export function useCMSNoticesSubModule({
       if (syncedToServer) {
         showToast('সর্বজনীন নোটিশ সফলভাবে সকল প্রয়োজনীয় চ্যানেলে প্রকাশিত হয়েছে!', 'success');
       } else {
-        showToast('সার্ভার সংযোগ না থাকায় নোটিশটি লোকাল স্টোরেজে সংরক্ষিত হয়েছে।', 'warning');
+        showToast('অফলাইন মোডে নোটিশ সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
       }
       return newNotice;
     },
@@ -235,6 +275,8 @@ export function useCMSNoticesSubModule({
       sendSMSNotification,
       addAuditLog,
       showToast,
+      isDeviceOnline,
+      enqueueNoticeOffline,
     ]
   );
 
@@ -263,6 +305,24 @@ export function useCMSNoticesSubModule({
       setAllNotices((prev) =>
         prev.map((n) => (n.id === id ? nextNotice : n))
       );
+      const queueUpdate = () => {
+        enqueueNoticeOffline({
+          entity_type: 'notice',
+          action: 'UPDATE',
+          endpoint: `/api/cms/notices/${encodeURIComponent(id)}`,
+          method: 'PUT',
+          institution_id: targetInst,
+          summary_bn: `নোটিশ আপডেট: ${nextNotice.title_bn || nextNotice.title || id}`,
+          payload: nextNotice,
+        });
+        showToast('অফলাইন মোডে নোটিশ আপডেট সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      };
+
+      if (!isDeviceOnline()) {
+        queueUpdate();
+        return;
+      }
+
       fetchWithAuthRetry(
         `/api/cms/notices/${encodeURIComponent(id)}`,
         {
@@ -282,16 +342,26 @@ export function useCMSNoticesSubModule({
               setAllNotices(prevSnapshot);
               showToast(errJson?.error || errJson?.message || 'নোটিশ আপডেট অনুমোদিত হয়নি।', 'error');
             } else {
-              showToast('সার্ভারে সিঙ্ক করা যায়নি; পরিবর্তনটি লোকালি সংরক্ষিত রয়েছে।', 'warning');
+              queueUpdate();
             }
           }
         })
         .catch((err) => {
-          console.warn('CMS notice update sync fallback:', err);
-          showToast('সার্ভার সংযোগ না থাকায় নোটিশটি লোকালি আপডেট হয়েছে।', 'warning');
+          console.warn('CMS notice update queued offline:', err);
+          queueUpdate();
         });
     },
-    [currentUserRole, currentUserRoles, activeInstitutionId, institution.id, allNotices, addAuditLog, showToast]
+    [
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId,
+      institution.id,
+      allNotices,
+      addAuditLog,
+      showToast,
+      isDeviceOnline,
+      enqueueNoticeOffline,
+    ]
   );
 
   const deleteNotice = useCallback(
@@ -316,6 +386,24 @@ export function useCMSNoticesSubModule({
       const prevSnapshot = allNotices;
       setAllNotices((prev) => prev.filter((n) => n.id !== id));
       const delInstId = target?.institution_id || currentInstId;
+      const queueDelete = () => {
+        enqueueNoticeOffline({
+          entity_type: 'notice',
+          action: 'DELETE',
+          endpoint: `/api/cms/notices/${encodeURIComponent(id)}`,
+          method: 'DELETE',
+          institution_id: delInstId,
+          summary_bn: `নোটিশ মুছে ফেলা: ${target?.title_bn || target?.title || id}`,
+          payload: { id, institution_id: delInstId },
+        });
+        showToast('অফলাইন মোডে নোটিশ মুছে ফেলা হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      };
+
+      if (!isDeviceOnline()) {
+        queueDelete();
+        return;
+      }
+
       fetchWithAuthRetry(
         `/api/cms/notices/${encodeURIComponent(id)}`,
         {
@@ -336,16 +424,27 @@ export function useCMSNoticesSubModule({
               setAllNotices(prevSnapshot);
               showToast(errJson?.error || errJson?.message || 'নোটিশ মুছে ফেলার অনুমতি পাওয়া যায়নি।', 'error');
             } else {
-              showToast('সার্ভারে সিঙ্ক হয়নি; নোটিশটি লোকালি মুছে ফেলা হয়েছে।', 'warning');
+              queueDelete();
             }
           }
         })
         .catch((err) => {
-          console.warn('CMS notice delete sync fallback:', err);
-          showToast('সার্ভার সংযোগ না থাকায় নোটিশটি লোকালি মুছে ফেলা হয়েছে।', 'warning');
+          console.warn('CMS notice delete queued offline:', err);
+          queueDelete();
         });
     },
-    [currentUserRole, currentUserRoles, activeInstitutionId, institution.id, allNotices, addAuditLog, moveToRecycleBin, showToast]
+    [
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId,
+      institution.id,
+      allNotices,
+      addAuditLog,
+      moveToRecycleBin,
+      showToast,
+      isDeviceOnline,
+      enqueueNoticeOffline,
+    ]
   );
 
   return {

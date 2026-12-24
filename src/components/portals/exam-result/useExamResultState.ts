@@ -11,11 +11,13 @@ import {
 } from './examMarksEntryHandlers';
 import { getExamPermissions } from '../../../utils/examRoleGuards';
 import { isMadrasaCategory } from '../../../utils/institutionCategory';
+import { doesMarkMatchStudent } from '../../../utils/examGradingEngine';
+import { sortStudentsList, StudentSortMode } from '../../../utils/studentSort';
 
 const normalizeScopeTok = (v: unknown): string => String(v || '').trim().toLowerCase();
 
 export const useExamResultState = () => {
-  const { institution, setCurrentView, showToast, currentUserRole, currentUserRoles, currentUserDetails } = useERP();
+  const { institution, activeInstitutionId, setCurrentView, showToast, currentUserRole, currentUserRoles, currentUserDetails } = useERP();
   const permissions = useMemo(
     () => getExamPermissions(currentUserRole, currentUserRoles),
     [currentUserRole, currentUserRoles]
@@ -49,6 +51,7 @@ export const useExamResultState = () => {
   const [selectedSubjectId, setSelectedSubjectId] = useState(subjects[0]?.id || '');
   const [marksPage, setMarksPage] = useState(1);
   const [marksPageSize, setMarksPageSize] = useState<25 | 50 | 100>(25);
+  const [studentSortBy, setStudentSortBy] = useState<StudentSortMode>('roll');
   const [showMarksheetModal, setShowMarksheetModal] = useState(false);
   const [selectedStudentForMarksheet, setSelectedStudentForMarksheet] = useState<any>(null);
   const [draftRemarks, setDraftRemarks] = useState<Record<string, string>>({});
@@ -109,15 +112,18 @@ export const useExamResultState = () => {
 
   const classStudents = useMemo(
     () =>
-      students.filter((s) => {
-        const matchesClass = s.class_id === selectedClassId || (!s.class_id && selectedClassId === classes[0]?.id);
-        if (!matchesClass) return false;
-        if (s.status !== 'transferred') return true;
-        return examMarks.some(
-          (m) => m.exam_id === selectedExamId && (m.student_id === s.id || m.student_id === s.student_id)
-        );
-      }),
-    [students, selectedClassId, classes, examMarks, selectedExamId]
+      sortStudentsList(
+        students.filter((s) => {
+          const matchesClass = s.class_id === selectedClassId || (!s.class_id && selectedClassId === classes[0]?.id);
+          if (!matchesClass) return false;
+          if (s.status !== 'transferred') return true;
+          return examMarks.some(
+            (m) => m.exam_id === selectedExamId && doesMarkMatchStudent(m, s)
+          );
+        }),
+        studentSortBy
+      ),
+    [students, selectedClassId, classes, examMarks, selectedExamId, studentSortBy]
   );
 
   const classSubjects = useMemo(() => {
@@ -218,15 +224,27 @@ export const useExamResultState = () => {
   const [dirtyMarksMap, setDirtyMarksMap] = useState<Record<string, boolean>>({});
   const [isSavingMarks, setIsSavingMarks] = useState(false);
   const [pendingSwitchAction, setPendingSwitchAction] = useState<{
-    type: 'exam' | 'class' | 'subject';
+    type: 'exam' | 'class' | 'subject' | 'tab';
     value: string;
   } | null>(null);
 
   const dirtyMarksRef = useRef<Record<string, boolean>>({});
   dirtyMarksRef.current = dirtyMarksMap;
+  const marksStateRef = useRef<Record<string, MarkEntryRowState>>({});
+  marksStateRef.current = marksState;
   const lastScopeKeyRef = useRef<string>('');
 
   const dirtyCount = useMemo(() => Object.values(dirtyMarksMap).filter(Boolean).length, [dirtyMarksMap]);
+
+  useEffect(() => {
+    if (dirtyCount <= 0 || isExamLocked) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [dirtyCount, isExamLocked]);
 
   useEffect(() => {
     const scopeKey = `${selectedExamId}::${selectedClassId}::${selectedSubjectId}`;
@@ -250,9 +268,11 @@ export const useExamResultState = () => {
     }
   }, [selectedExamId, selectedClassId, selectedSubjectId, classStudents, examMarks]);
 
-  const applyScopeChange = (type: 'exam' | 'class' | 'subject', value: string) => {
+  const applyScopeChange = (type: 'exam' | 'class' | 'subject' | 'tab', value: string) => {
     setDirtyMarksMap({});
-    if (type === 'exam') {
+    if (type === 'tab') {
+      setActiveTab(value as ExamResultTab);
+    } else if (type === 'exam') {
       setSelectedExamId(value);
       setMarksPage(1);
     } else if (type === 'class') {
@@ -263,8 +283,9 @@ export const useExamResultState = () => {
     }
   };
 
-  const requestScopeChange = (type: 'exam' | 'class' | 'subject', value: string) => {
+  const requestScopeChange = (type: 'exam' | 'class' | 'subject' | 'tab', value: string) => {
     if (
+      (type === 'tab' && value === activeTab) ||
       (type === 'exam' && value === selectedExamId) ||
       (type === 'class' && value === selectedClassId) ||
       (type === 'subject' && value === selectedSubjectId)
@@ -293,7 +314,23 @@ export const useExamResultState = () => {
     };
 
     if (cleaned === '') {
-      setDirtyMarksMap((prev) => ({ ...prev, [studentId]: true }));
+      const nextWrittenText = field === 'written' ? '' : (currentRow.writtenText ?? '');
+      const nextMcqText = field === 'mcq' ? '' : (currentRow.mcqText ?? '');
+      const nextVivaText = field === 'viva' ? '' : (currentRow.vivaText ?? '');
+      const isNowCompletelyEmptyUnsaved =
+        !currentRow.hasSavedRecord &&
+        nextWrittenText === '' &&
+        nextMcqText === '' &&
+        nextVivaText === '';
+
+      setDirtyMarksMap((prev) => {
+        if (isNowCompletelyEmptyUnsaved) {
+          const nextDirty = { ...prev };
+          delete nextDirty[studentId];
+          return nextDirty;
+        }
+        return { ...prev, [studentId]: true };
+      });
       setMarksState((prev) => ({
         ...prev,
         [studentId]: {
@@ -301,9 +338,9 @@ export const useExamResultState = () => {
           written: field === 'written' ? 0 : Number(currentRow.written) || 0,
           mcq: field === 'mcq' ? 0 : Number(currentRow.mcq) || 0,
           viva: field === 'viva' ? 0 : Number(currentRow.viva) || 0,
-          writtenText: field === 'written' ? '' : (currentRow.writtenText ?? ''),
-          mcqText: field === 'mcq' ? '' : (currentRow.mcqText ?? ''),
-          vivaText: field === 'viva' ? '' : (currentRow.vivaText ?? ''),
+          writtenText: nextWrittenText,
+          mcqText: nextMcqText,
+          vivaText: nextVivaText,
           is_absent: false,
         },
       }));
@@ -398,10 +435,15 @@ export const useExamResultState = () => {
 
   const handleClearMarks = () => {
     if (!permissions.canEnterMarks || isExamLocked || teacherScopeWarning) return;
-    const { next, nextDirty } = buildClearedMarksState(classStudents, marksState);
+    const { next, nextDirty } = buildClearedMarksState({
+      classStudents,
+      examMarks,
+      selectedExamId,
+      selectedSubjectId,
+    });
     setMarksState(next);
     setDirtyMarksMap(nextDirty);
-    showToast('অসংরক্ষিত নম্বরসমূহ রিসেট করা হয়েছে।', 'info');
+    showToast('অসংরক্ষিত পরিবর্তনসমূহ বাতিল করে পূর্বের সংরক্ষিত নম্বর ফিরিয়ে আনা হয়েছে।', 'info');
   };
 
   const handleSaveMarks = async (): Promise<boolean> => {
@@ -431,6 +473,7 @@ export const useExamResultState = () => {
     });
 
     if (studentsToSave.length === 0) {
+      setDirtyMarksMap({});
       showToast('সংরক্ষণের জন্য কোনো নতুন বা পরিবর্তিত নম্বর নেই।', 'info');
       return false;
     }
@@ -441,9 +484,10 @@ export const useExamResultState = () => {
       curSubj: activeSubject,
       curSubjFullMarks: activeSubjFull,
       activeSubjPass,
-      institutionId: institution?.id || 'inst-001',
+      institutionId: activeInstitutionId || institution?.id || 'inst-001',
       selectedExamId,
       selectedClassId,
+      selectedSubjectId,
       isMadrasa,
     });
 
@@ -452,11 +496,35 @@ export const useExamResultState = () => {
       return false;
     }
 
+    const savedSnapshotByStudentId = new Map<string, string>();
+    studentsToSave.forEach((s) => {
+      const st = marksState[s.id];
+      savedSnapshotByStudentId.set(
+        s.id,
+        JSON.stringify([st?.written ?? 0, st?.mcq ?? 0, st?.viva ?? 0, Boolean(st?.is_absent)])
+      );
+    });
+
     setIsSavingMarks(true);
     try {
       const result = await saveMarks(built.items);
       if (result?.success) {
-        setDirtyMarksMap({});
+        setDirtyMarksMap((prev) => {
+          const next = { ...prev };
+          studentsToSave.forEach((s) => {
+            const latest = marksStateRef.current[s.id];
+            const latestSig = JSON.stringify([
+              latest?.written ?? 0,
+              latest?.mcq ?? 0,
+              latest?.viva ?? 0,
+              Boolean(latest?.is_absent),
+            ]);
+            if (latestSig === savedSnapshotByStudentId.get(s.id)) {
+              delete next[s.id];
+            }
+          });
+          return next;
+        });
         setMarksState((prev) => {
           const updated = { ...prev };
           studentsToSave.forEach((s) => {
@@ -533,6 +601,8 @@ export const useExamResultState = () => {
     setMarksPage,
     marksPageSize,
     setMarksPageSize,
+    studentSortBy,
+    setStudentSortBy,
     showMarksheetModal,
     setShowMarksheetModal,
     selectedStudentForMarksheet,

@@ -6,6 +6,7 @@ import { normalizeStudent } from '../normalizers';
 import { canDeleteTarget } from '../../../utils/deletePermissions';
 import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
 import { generateDynamicStudentId } from '../../../utils/studentIdGenerator';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 import {
   DELETED_STUDENT_IDS_KEY,
   UsePeopleAcademicParams,
@@ -31,6 +32,7 @@ export function useStudentsSubModule({
   setOfflineSyncQueue,
 }: UsePeopleAcademicParams) {
   const [students, setStudents] = useState<Student[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const deletedStudentIds = readDeletedSet(DELETED_STUDENT_IDS_KEY);
     const saved = safeStorage.getItem('cdhnms_students');
     let parsed: any[] = [];
@@ -42,11 +44,15 @@ export function useStudentsSubModule({
       }
     }
     if (!saved || !Array.isArray(parsed)) {
-      parsed = initialStudents.filter(
-        (s) => !deletedStudentIds.has(s.id) && !deletedStudentIds.has(s.student_id)
-      );
+      parsed = allowSeed
+        ? initialStudents.filter(
+            (s) => !deletedStudentIds.has(s.id) && !deletedStudentIds.has(s.student_id)
+          )
+        : [];
     }
-    const seedById = new Map<string, Student>(initialStudents.map((s) => [s.id, s]));
+    const seedById = new Map<string, Student>(
+      allowSeed ? initialStudents.map((s) => [s.id, s]) : []
+    );
     const unique: Student[] = [];
     const seen = new Set<string>();
     for (const item of parsed) {
@@ -75,7 +81,7 @@ export function useStudentsSubModule({
       }
     }
     const savedInsts = new Set(unique.map((s) => s.institution_id || 'inst-001'));
-    if (Array.isArray(initialStudents)) {
+    if (allowSeed && Array.isArray(initialStudents)) {
       for (const initStd of initialStudents) {
         const normalizedInit = normalizeStudent(initStd);
         if (
@@ -92,7 +98,14 @@ export function useStudentsSubModule({
   });
 
   const [guardians, setGuardians] = useState<Guardian[]>(() => {
-    const parsed: Guardian[] = safeStorage.getJSON('cdhnms_guardians', initialGuardians);
+    const allowSeed = isDemoSeedEnabled();
+    const parsed: Guardian[] = safeStorage.getJSON(
+      'cdhnms_guardians',
+      allowSeed ? initialGuardians : []
+    );
+    if (!allowSeed) {
+      return Array.isArray(parsed) ? parsed : [];
+    }
     const map = new Map<string, Guardian>();
     for (const g of initialGuardians) {
       map.set(g.id, g);

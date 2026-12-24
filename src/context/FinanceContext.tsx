@@ -4,6 +4,7 @@ import { initialFeeStructures, initialInvoices, initialTransactions, initialPayr
 import { useERP } from './ERPContext';
 import { safeStorage, fetchSettingsBundle, fetchWithAuthRetry, isValidSessionMarker } from '../utils/safeStorage';
 import { getLocalIsoDate, hasFinanceWriteAuthority, hasSensitiveHrAuthority } from '../utils/deletePermissions';
+import { isDemoSeedEnabled } from '../utils/seedPolicy';
 
 interface FinanceContextType {
   feeStructures: FeeStructure[];
@@ -54,57 +55,77 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const canManagePayroll = hasSensitiveHrAuthority(actorCtx);
 
   const [feeStructures, setFeeStructures] = useState<FeeStructure[]>(() => {
-    const saved = safeStorage.getJSON<FeeStructure[]>('cdhnms_fee_structures', initialFeeStructures);
+    const allowSeed = isDemoSeedEnabled();
+    const saved = safeStorage.getJSON<FeeStructure[]>(
+      'cdhnms_fee_structures',
+      allowSeed ? initialFeeStructures : []
+    );
     if (Array.isArray(saved) && saved.length > 0) {
+      if (!allowSeed) return saved;
       const savedInsts = new Set(saved.map((s) => s.institution_id || 'inst-001'));
       const missing = initialFeeStructures.filter(
         (i) => !savedInsts.has(i.institution_id || 'inst-001')
       );
       return missing.length > 0 ? [...saved, ...missing] : saved;
     }
-    return initialFeeStructures;
+    return allowSeed ? initialFeeStructures : [];
   });
 
   const hasValidSession = Boolean(currentUserDetails?.id && isValidSessionMarker(currentSessionId));
 
   const [invoices, setInvoices] = useState<FeeInvoice[]>(() => {
     if (!hasValidSession) return [];
-    const saved = safeStorage.getJSON<FeeInvoice[]>('cdhnms_invoices', initialInvoices);
+    const allowSeed = isDemoSeedEnabled();
+    const saved = safeStorage.getJSON<FeeInvoice[]>(
+      'cdhnms_invoices',
+      allowSeed ? initialInvoices : []
+    );
     if (Array.isArray(saved) && saved.length > 0) {
       const normalized = saved.map(normalizeInvoice);
+      if (!allowSeed) return normalized;
       const savedInsts = new Set(normalized.map((i) => i.institution_id || 'inst-001'));
       const missing = initialInvoices.filter(
         (i) => !savedInsts.has(i.institution_id || 'inst-001')
       );
       return missing.length > 0 ? [...normalized, ...missing] : normalized;
     }
-    return initialInvoices;
+    return allowSeed ? initialInvoices : [];
   });
 
   const [transactions, setTransactions] = useState<AccountingTransaction[]>(() => {
     if (!hasValidSession) return [];
-    const saved = safeStorage.getJSON<AccountingTransaction[]>('cdhnms_transactions', initialTransactions);
+    const allowSeed = isDemoSeedEnabled();
+    const saved = safeStorage.getJSON<AccountingTransaction[]>(
+      'cdhnms_transactions',
+      allowSeed ? initialTransactions : []
+    );
     if (Array.isArray(saved) && saved.length > 0) {
+      if (!allowSeed) return saved;
       const savedInsts = new Set(saved.map((t) => t.institution_id || 'inst-001'));
       const missing = initialTransactions.filter(
         (t) => !savedInsts.has(t.institution_id || 'inst-001')
       );
       return missing.length > 0 ? [...saved, ...missing] : saved;
     }
-    return initialTransactions;
+    return allowSeed ? initialTransactions : [];
   });
 
   const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>(() => {
     if (!hasValidSession) return [];
-    const saved = safeStorage.getJSON<PayrollRecord[]>('cdhnms_payroll_records', initialPayrollRecords);
+    const allowSeed = isDemoSeedEnabled();
+    const saved = safeStorage.getJSON<PayrollRecord[]>(
+      'cdhnms_payroll_records',
+      allowSeed ? initialPayrollRecords : []
+    );
     if (Array.isArray(saved) && saved.length > 0) {
+      if (!allowSeed) return saved;
       const savedInsts = new Set(saved.map((p) => p.institution_id || 'inst-001'));
       const missing = initialPayrollRecords.filter(
         (p) => !savedInsts.has(p.institution_id || 'inst-001')
       );
       return missing.length > 0 ? [...saved, ...missing] : saved;
     }
-    return initialPayrollRecords;
+    return allowSeed ? initialPayrollRecords : [];
   });
 
   useEffect(() => {
@@ -294,6 +315,32 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     rollbackSnapshot?: FeeStructure[]
   ) => {
     const tenantItems = allStructures.filter((f) => (f.institution_id || 'inst-001') === targetInstId);
+    const queueFeeStructureOffline = () => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        ...prev,
+        {
+          id: `q-fstr-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          entity_type: 'settings',
+          action: 'UPDATE',
+          endpoint: '/api/settings/collections',
+          method: 'PUT',
+          institution_id: targetInstId,
+          summary_bn: `ফি কাঠামো আপডেট (${tenantItems.length}টি খাত)`,
+          payload: { feeStructures: tenantItems },
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+      ]);
+      showToast('অফলাইন মোডে ফি কাঠামো সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      queueFeeStructureOffline();
+      return;
+    }
+
     fetchWithAuthRetry(
       '/api/settings/collections',
       {
@@ -305,20 +352,24 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     )
       .then(async (res) => {
         if (!res.ok) {
+          if (res.status >= 500) {
+            queueFeeStructureOffline();
+            return;
+          }
           if (rollbackSnapshot) {
             setFeeStructures(rollbackSnapshot);
           }
           const j = await res.json().catch(() => null);
           showToast(
-            j?.error ||
-              (res.status >= 500
-                ? 'সার্ভারে ফি স্ট্রাকচার সংরক্ষণে ত্রুটি হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।'
-                : 'ফি স্ট্রাকচার সার্ভারে সংরক্ষণের অনুমতি নেই।'),
+            j?.error || 'ফি স্ট্রাকচার সার্ভারে সংরক্ষণের অনুমতি নেই।',
             'error'
           );
         }
       })
-      .catch((err) => console.warn('Fee structures sync fallback:', err));
+      .catch((err) => {
+        console.warn('Fee structures sync queued offline:', err);
+        queueFeeStructureOffline();
+      });
   };
 
   const syncPayrollRecordsToServer = async (
@@ -327,6 +378,32 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     rollbackSnapshot?: PayrollRecord[]
   ): Promise<boolean> => {
     const tenantItems = allPayroll.filter((p) => (p.institution_id || 'inst-001') === targetInstId);
+    const queuePayrollOffline = () => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        ...prev,
+        {
+          id: `q-pay-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          entity_type: 'settings',
+          action: 'UPDATE',
+          endpoint: '/api/settings/collections',
+          method: 'PUT',
+          institution_id: targetInstId,
+          summary_bn: `পেরোল ও বেতন আপডেট (${tenantItems.length}টি রেকর্ড)`,
+          payload: { payrollRecords: tenantItems },
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+      ]);
+      showToast('অফলাইন মোডে পেরোল তথ্য সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      queuePayrollOffline();
+      return true;
+    }
+
     try {
       const res = await fetchWithAuthRetry(
         '/api/settings/collections',
@@ -338,22 +415,24 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         targetInstId
       );
       if (!res.ok) {
+        if (res.status >= 500) {
+          queuePayrollOffline();
+          return true;
+        }
         const j = await res.json().catch(() => null);
         if (rollbackSnapshot) {
           setPayrollRecords(rollbackSnapshot);
         }
         showToast(
-          j?.error ||
-            (res.status >= 500
-              ? 'সার্ভারে পেরোল সংরক্ষণে ত্রুটি হয়েছে (HTTP 500)। পরিবর্তন বাতিল করা হয়েছে।'
-              : 'পেরোল ডাটা সার্ভারে সংরক্ষণের অনুমতি নেই।'),
+          j?.error || 'পেরোল ডাটা সার্ভারে সংরক্ষণের অনুমতি নেই।',
           'error'
         );
         return false;
       }
       return true;
     } catch (err) {
-      console.warn('Payroll records sync fallback:', err);
+      console.warn('Payroll records sync queued offline:', err);
+      queuePayrollOffline();
       return true;
     }
   };

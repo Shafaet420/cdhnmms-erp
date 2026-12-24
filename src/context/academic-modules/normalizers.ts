@@ -250,10 +250,11 @@ export const normalizeTeacher = (raw: any): Teacher => {
     raw.department_bn ||
     (isNonMadrasa ? 'সাধারণ শিক্ষা বিভাগ' : 'নূরানী ও ইসলামিক স্টাডিজ');
 
-  const rawAssignedClasses: string[] = meta.assigned_classes || raw.assigned_classes || [defaultClassId];
-  const normalizedAssignedClasses = Array.isArray(rawAssignedClasses)
-    ? rawAssignedClasses.map((cid) => normalizeClassId(cid, instId))
-    : [defaultClassId];
+  const rawAssignedClasses: any = meta.assigned_classes ?? raw.assigned_classes;
+  const normalizedAssignedClasses =
+    Array.isArray(rawAssignedClasses) && rawAssignedClasses.length > 0
+      ? rawAssignedClasses.map((cid) => normalizeClassId(cid, instId))
+      : [];
 
   const resolvedPhoto =
     meta.photo_url !== undefined
@@ -294,10 +295,11 @@ export const normalizeTeacher = (raw: any): Teacher => {
     salary_amount: Number(meta.salary_amount ?? raw.salary_amount ?? 25000),
     experience_years: Number(meta.experience_years ?? raw.experience_years ?? 5),
     assigned_classes: normalizedAssignedClasses,
-    assigned_subjects:
-      meta.assigned_subjects ||
-      raw.assigned_subjects ||
-      [isNonMadrasa ? 'বাংলা ও ইংরেজি' : 'কুরআনুল কারীম ও তাজবীদ'],
+    assigned_subjects: Array.isArray(meta.assigned_subjects)
+      ? meta.assigned_subjects
+      : Array.isArray(raw.assigned_subjects)
+      ? raw.assigned_subjects
+      : [],
     status: normalizeEmployeeStatus(raw.status ?? meta.status),
     qr_token: meta.qr_token || raw.qr_token || `QR-${teacherId}-VERIFIED`,
   };

@@ -6,6 +6,7 @@ import {
   Student,
   AcademicClass,
   Institution,
+  OfflineSyncQueueItem,
 } from '../../types';
 import {
   safeStorage,
@@ -24,10 +25,12 @@ import { useExamMarksSubModule } from './exam-promotion/useExamMarksSubModule';
 import { useExamLifecycleSubModule } from './exam-promotion/useExamLifecycleSubModule';
 import { usePromotionEngineSubModule } from './exam-promotion/usePromotionEngineSubModule';
 import { isMadrasaCategory } from '../../utils/institutionCategory';
+import { isDemoSeedEnabled } from '../../utils/seedPolicy';
 
 interface UseExamPromotionParams {
   currentInstId: string;
   institution: Institution;
+  isOnline?: boolean;
   students: Student[];
   tenantStudents: Student[];
   setStudents: React.Dispatch<React.SetStateAction<Student[]>>;
@@ -39,11 +42,13 @@ interface UseExamPromotionParams {
   moveToRecycleBin?: (item: any) => void;
   issueDocument: (doc: any) => void;
   issueDocumentsBatch?: (docs: any[]) => Promise<{ success: boolean; count: number; error?: string }>;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useExamPromotionModule({
   currentInstId,
   institution,
+  isOnline,
   students,
   tenantStudents,
   setStudents,
@@ -55,13 +60,16 @@ export function useExamPromotionModule({
   moveToRecycleBin,
   issueDocument,
   issueDocumentsBatch,
+  setOfflineSyncQueue,
 }: UseExamPromotionParams) {
   const [exams, setExams] = useState<Exam[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_exams');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          if (!allowSeed) return parsed;
           const savedInsts = new Set(parsed.map((e: Exam) => e.institution_id || 'inst-001'));
           const missing = initialExams.filter(
             (e) => !savedInsts.has(e.institution_id || 'inst-001')
@@ -72,10 +80,11 @@ export function useExamPromotionModule({
         console.error('Failed to parse cdhnms_exams:', e);
       }
     }
-    return initialExams;
+    return allowSeed ? initialExams : [];
   });
 
   const [examMarks, setExamMarks] = useState<ExamMarkItem[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_exam_marks');
     if (saved) {
       try {
@@ -85,6 +94,7 @@ export function useExamPromotionModule({
             ...m,
             institution_id: m.institution_id || 'inst-001',
           }));
+          if (!allowSeed) return withInst;
           const savedInsts = new Set(withInst.map((m: ExamMarkItem) => m.institution_id || 'inst-001'));
           const missing = initialMarks.filter(
             (m) => !savedInsts.has(m.institution_id || 'inst-001')
@@ -95,17 +105,31 @@ export function useExamPromotionModule({
         console.error('Failed to parse cdhnms_exam_marks', e);
       }
     }
-    return initialMarks;
+    return allowSeed ? initialMarks : [];
   });
 
   const [manualResultSummaries, setResultSummaries] =
-    useState<StudentResultSummary[]>(initialResultSummaries);
+    useState<StudentResultSummary[]>(() => (isDemoSeedEnabled() ? initialResultSummaries : []));
 
   const isMadrasa = isMadrasaCategory(institution?.category);
-  const resultSummaries = useMemo<StudentResultSummary[]>(
-    () => computeResultSummaries(examMarks, students, manualResultSummaries, subjects, isMadrasa),
-    [examMarks, students, manualResultSummaries, subjects, isMadrasa]
-  );
+  const resultSummaries = useMemo<StudentResultSummary[]>(() => {
+    const scopedMarks = examMarks.filter(
+      (m) => (m.institution_id || 'inst-001') === currentInstId
+    );
+    const scopedManual = manualResultSummaries.filter(
+      (r) => !(r as any)?.institution_id || (r as any).institution_id === currentInstId
+    );
+    const scopedSubjects = (subjects || []).filter(
+      (s: any) => !s?.institution_id || s.institution_id === currentInstId
+    );
+    return computeResultSummaries(
+      scopedMarks,
+      tenantStudents,
+      scopedManual,
+      scopedSubjects,
+      isMadrasa
+    );
+  }, [examMarks, tenantStudents, manualResultSummaries, subjects, isMadrasa, currentInstId]);
 
   const remarksMod = useExamRemarksSubModule({
     currentInstId,
@@ -127,17 +151,20 @@ export function useExamPromotionModule({
 
   const marksMod = useExamMarksSubModule({
     currentInstId,
+    isOnline,
     exams,
     examMarks,
     setExamMarks,
     checkTenantAccess,
     showToast,
     addAuditLog,
+    setOfflineSyncQueue,
   });
 
   const lifecycleMod = useExamLifecycleSubModule({
     currentInstId,
     institution,
+    isOnline,
     exams,
     setExams,
     examMarks,
@@ -150,6 +177,7 @@ export function useExamPromotionModule({
     showToast,
     addAuditLog,
     moveToRecycleBin,
+    setOfflineSyncQueue,
   });
 
   const promotionMod = usePromotionEngineSubModule({

@@ -48,6 +48,7 @@ import {
 } from '../../utils/securityCrypto';
 import { AddAuditLogFn } from './types';
 import { getLocalIsoDate, hasDeleteAuthority } from '../../utils/deletePermissions';
+import { getDefaultSeedList, isDemoSeedEnabled } from '../../utils/seedPolicy';
 import { CLIENT_INSTITUTION_ADMIN_ROLES, hasAnyRole } from '../../utils/examRoleGuards';
 
 interface UseAuditRecoveryModuleParams {
@@ -102,7 +103,7 @@ export const useAuditRecoveryModule = ({
   const [, setIsPWAInstalled] = useState<boolean>(false);
 
   const [allIssuedDocuments, setAllIssuedDocuments] = useState<IssuedDocument[]>(() => {
-    return safeStorage.getJSON('cdhnms_docs', initialIssuedDocuments);
+    return safeStorage.getJSON('cdhnms_docs', getDefaultSeedList(initialIssuedDocuments));
   });
   const allIssuedDocumentsRef = useRef<IssuedDocument[]>(allIssuedDocuments);
   allIssuedDocumentsRef.current = allIssuedDocuments;
@@ -113,13 +114,13 @@ export const useAuditRecoveryModule = ({
   }, [allIssuedDocuments, activeInstitutionId, institution.id]);
 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
-    return safeStorage.getJSON('cdhnms_audit', initialAuditLogs);
+    return safeStorage.getJSON('cdhnms_audit', getDefaultSeedList(initialAuditLogs));
   });
   const auditLogsRef = useRef<AuditLog[]>(auditLogs);
   auditLogsRef.current = auditLogs;
 
   const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>(() => {
-    return safeStorage.getJSON('cdhnms_recycle_bin', initialRecycleBin);
+    return safeStorage.getJSON('cdhnms_recycle_bin', getDefaultSeedList(initialRecycleBin));
   });
 
   const [databaseSnapshots, setDatabaseSnapshots] = useState<DatabaseSnapshot[]>(() => {
@@ -371,11 +372,15 @@ export const useAuditRecoveryModule = ({
     );
   };
 
+  const lastAutoSyncAttemptRef = useRef<number>(0);
+
   const syncOfflineQueue = useCallback(
     async (forceOnline = false): Promise<{ syncedCount: number; failedCount: number }> => {
       const effectiveOnline = !isSimulatedOfflineRef.current && (forceOnline || isOnline);
       if (!effectiveOnline) {
-        showToast('ইন্টারনেট সংযোগ নেই। সিঙ্ক করা যাচ্ছে না।', 'error');
+        if (!forceOnline) {
+          showToast('ইন্টারনেট সংযোগ নেই। সিঙ্ক করা যাচ্ছে না।', 'error');
+        }
         return { syncedCount: 0, failedCount: 0 };
       }
 
@@ -395,19 +400,20 @@ export const useAuditRecoveryModule = ({
       }
 
       isSyncingRef.current = true;
+      lastAutoSyncAttemptRef.current = Date.now();
       const currentInstId = activeInstitutionId || institution.id || 'inst-001';
       const succeededIds = new Set<string>();
-      const failedIds = new Set<string>();
+      const failedErrors = new Map<string, string>();
 
       try {
         for (const item of pendingQueue) {
           try {
-            const payload: any = (item as any).payload || (item as any).data || item;
+            const payload: any = (item as any).payload ?? (item as any).data ?? item;
             const itemInstId = String(
-              payload?.institution_id ||
+              (item as any).institution_id ||
+                payload?.institution_id ||
                 (Array.isArray(payload) ? payload[0]?.institution_id : undefined) ||
                 (Array.isArray(payload?.records) ? payload.records[0]?.institution_id : undefined) ||
-                (item as any).institution_id ||
                 currentInstId
             );
             const actionType = String(
@@ -415,6 +421,10 @@ export const useAuditRecoveryModule = ({
             ).toUpperCase();
             const verb = String((item as any).action || 'CREATE').toUpperCase();
             const entityId = String(payload?.id || payload?.invoice_no || payload?.voucher_no || '').trim();
+            const explicitEndpoint =
+              typeof (item as any).endpoint === 'string' && (item as any).endpoint.startsWith('/api/')
+                ? String((item as any).endpoint)
+                : '';
             let res: Response | null = null;
 
             const postJson = (url: string, bodyObj: any, method = 'POST') =>
@@ -428,7 +438,17 @@ export const useAuditRecoveryModule = ({
                 itemInstId
               );
 
-            if (actionType.includes('ATTENDANCE')) {
+            if (explicitEndpoint) {
+              const explicitMethod = String(
+                (item as any).method ||
+                  (verb === 'DELETE' ? 'DELETE' : verb === 'UPDATE' ? 'PUT' : verb === 'PATCH' ? 'PATCH' : 'POST')
+              ).toUpperCase();
+              if (explicitMethod === 'DELETE') {
+                res = await fetchWithAuthRetry(explicitEndpoint, { method: 'DELETE' }, itemInstId);
+              } else {
+                res = await postJson(explicitEndpoint, payload, explicitMethod);
+              }
+            } else if (actionType.includes('ATTENDANCE')) {
               const attPayload =
                 Array.isArray(payload) || (payload && typeof payload === 'object' && Array.isArray(payload.records))
                   ? payload
@@ -482,73 +502,154 @@ export const useAuditRecoveryModule = ({
             } else if (actionType.includes('EXAM_MARK') || actionType.includes('MARK')) {
               res = await postJson('/api/exams/marks/bulk', Array.isArray(payload) ? payload : [payload]);
             } else if (actionType.includes('EXAM')) {
-              res = await postJson('/api/exams', payload);
+              if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/exams/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/exams', payload);
+              }
             } else if (actionType.includes('NOTICE')) {
-              res = await postJson('/api/cms/notices', payload);
+              if (verb === 'DELETE' && entityId) {
+                res = await fetchWithAuthRetry(
+                  `/api/cms/notices/${encodeURIComponent(entityId)}`,
+                  { method: 'DELETE' },
+                  itemInstId
+                );
+              } else if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/cms/notices/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/cms/notices', payload);
+              }
+            } else if (actionType.includes('DIARY_INTERACTION')) {
+              res = await postJson('/api/settings/diary-interaction', payload, 'PATCH');
             } else if (actionType.includes('DIARY')) {
-              const diaryItems = Array.isArray(payload) ? payload : [payload];
-              let allOk = true;
-              for (const diaryEntry of diaryItems) {
-                if (!diaryEntry) continue;
-                const dRes = await postJson('/api/settings/daily-diaries', {
-                  ...diaryEntry,
-                  institution_id: diaryEntry.institution_id || itemInstId,
-                }, 'POST');
-                if (!dRes || !dRes.ok) allOk = false;
-                res = dRes;
+              if (verb === 'DELETE' && entityId) {
+                res = await fetchWithAuthRetry(
+                  `/api/settings/daily-diaries/${encodeURIComponent(entityId)}`,
+                  { method: 'DELETE' },
+                  itemInstId
+                );
+              } else if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/settings/daily-diaries/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                const diaryItems = Array.isArray(payload) ? payload : [payload];
+                let allOk = true;
+                for (const diaryEntry of diaryItems) {
+                  if (!diaryEntry) continue;
+                  const dRes = await postJson(
+                    '/api/settings/daily-diaries',
+                    {
+                      ...diaryEntry,
+                      institution_id: diaryEntry.institution_id || itemInstId,
+                    },
+                    'POST'
+                  );
+                  if (!dRes || !dRes.ok) allOk = false;
+                  res = dRes;
+                }
+                if (!allOk) {
+                  failedErrors.set(item.id, 'ডাইরী সিঙ্ক ব্যর্থ হয়েছে');
+                  continue;
+                }
               }
-              if (!allOk) {
-                failedIds.add(item.id);
-                continue;
+            } else if (actionType.includes('PERFORMANCE')) {
+              if (verb === 'DELETE' && entityId) {
+                res = await fetchWithAuthRetry(
+                  `/api/student-performances/${encodeURIComponent(entityId)}`,
+                  { method: 'DELETE' },
+                  itemInstId
+                );
+              } else if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/student-performances/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/student-performances', payload);
               }
+            } else if (actionType.includes('CMS_EVENT')) {
+              if (verb === 'DELETE' && entityId) {
+                res = await fetchWithAuthRetry(
+                  `/api/cms/events/${encodeURIComponent(entityId)}`,
+                  { method: 'DELETE' },
+                  itemInstId
+                );
+              } else if (verb === 'UPDATE' && entityId) {
+                res = await postJson(`/api/cms/events/${encodeURIComponent(entityId)}`, payload, 'PUT');
+              } else {
+                res = await postJson('/api/cms/events', payload);
+              }
+            } else if (actionType.includes('CMS_MEDIA')) {
+              res = await postJson('/api/cms/media', payload, 'PUT');
+            } else if (actionType.includes('SETTINGS')) {
+              res = await postJson('/api/settings/collections', payload, 'PUT');
             } else {
               // Unknown entity type: keep pending instead of silently dropping data
-              failedIds.add(item.id);
+              failedErrors.set(item.id, 'অজানা সিঙ্ক ফরম্যাট');
               continue;
             }
 
             if (res && res.ok) {
               succeededIds.add(item.id);
             } else {
-              failedIds.add(item.id);
+              let errText = res ? `HTTP ${res.status}` : 'নেটওয়ার্ক ত্রুটি';
+              if (res) {
+                const errJson = await res.json().catch(() => null);
+                if (errJson?.error) errText = String(errJson.error).slice(0, 120);
+              }
+              failedErrors.set(item.id, errText);
             }
-          } catch (e) {
-            failedIds.add(item.id);
+          } catch (e: any) {
+            failedErrors.set(item.id, String(e?.message || 'নেটওয়ার্ক সংযোগ বিচ্ছিন্ন').slice(0, 120));
             console.warn('Offline queue item sync notice:', e);
           }
         }
 
         const now = new Date().toISOString();
-        if (succeededIds.size > 0 || failedIds.size > 0) {
+        if (succeededIds.size > 0 || failedErrors.size > 0) {
           if (succeededIds.size > 0) {
             setLastSyncedAt(new Date().toLocaleTimeString('bn-BD'));
             invalidateSettingsBundleCache(currentInstId);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('cdhnms_offline_synced', {
+                  detail: { syncedCount: succeededIds.size, institutionId: currentInstId },
+                })
+              );
+            }
           }
-          setOfflineSyncQueue((prev) =>
-            prev.map((q) => {
+          setOfflineSyncQueue((prev) => {
+            const updated = prev.map((q) => {
               if (succeededIds.has(q.id)) {
-                return { ...q, synced: true, synced_at: now };
+                return { ...q, synced: true, synced_at: now, last_error: undefined };
               }
-              if (failedIds.has(q.id)) {
-                return { ...q, retry_count: (q.retry_count || 0) + 1 };
+              if (failedErrors.has(q.id)) {
+                return {
+                  ...q,
+                  retry_count: (q.retry_count || 0) + 1,
+                  last_error: failedErrors.get(q.id),
+                };
               }
               return q;
-            })
-          );
+            });
+            // Keep all unsynced items intact and retain only the 25 most recent synced items to prevent storage bloat
+            const unsynced = updated.filter((q) => !q.synced);
+            const recentSynced = updated.filter((q) => q.synced).slice(0, 25);
+            return [...unsynced, ...recentSynced];
+          });
         }
 
-        if (succeededIds.size > 0 && failedIds.size === 0) {
-          showToast('অফলাইন কিউয়ের সকল তথ্য সফলভাবে সার্ভারে সংরক্ষিত হয়েছে।', 'success');
-        } else if (succeededIds.size > 0 && failedIds.size > 0) {
+        if (succeededIds.size > 0 && failedErrors.size === 0) {
           showToast(
-            `${succeededIds.size}টি রেকর্ড সিঙ্ক হয়েছে, ${failedIds.size}টি রেকর্ড পরবর্তীতে পুনরায় চেষ্টা করা হবে।`,
+            `অফলাইন কিউয়ের ${succeededIds.size}টি তথ্য সফলভাবে সার্ভারে সিঙ্ক হয়েছে।`,
+            'success'
+          );
+        } else if (succeededIds.size > 0 && failedErrors.size > 0) {
+          showToast(
+            `${succeededIds.size}টি রেকর্ড সিঙ্ক হয়েছে, ${failedErrors.size}টি রেকর্ড পরবর্তীতে পুনরায় চেষ্টা করা হবে।`,
             'warning'
           );
-        } else {
+        } else if (!forceOnline) {
           showToast('সার্ভারের সাথে সিঙ্ক সম্পন্ন হয়নি। পরবর্তীতে স্বয়ংক্রিয়ভাবে চেষ্টা করা হবে।', 'warning');
         }
 
-        return { syncedCount: succeededIds.size, failedCount: failedIds.size };
+        return { syncedCount: succeededIds.size, failedCount: failedErrors.size };
       } finally {
         isSyncingRef.current = false;
       }
@@ -556,14 +657,32 @@ export const useAuditRecoveryModule = ({
     [isOnline, activeInstitutionId, institution.id, showToast]
   );
 
-  // Network and PWA Event Listeners
+  // Auto-sync pending queue on app mount/reload, reconnect, simulated-offline toggle off, or tab focus
+  const retryablePendingCount = useMemo(
+    () => offlineSyncQueue.filter((q) => !q.synced && (q.retry_count || 0) < 8).length,
+    [offlineSyncQueue]
+  );
+
+  useEffect(() => {
+    if (!isOnline || isSimulatedOffline || retryablePendingCount === 0) return;
+    const elapsed = Date.now() - lastAutoSyncAttemptRef.current;
+    const delayMs = elapsed >= 15000 ? 700 : Math.max(15000 - elapsed, 1500);
+    const timer = window.setTimeout(() => {
+      if (!isSimulatedOfflineRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+        void syncOfflineQueue(true);
+      }
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [isOnline, isSimulatedOffline, retryablePendingCount, currentUserDetails?.id, syncOfflineQueue]);
+
+  // Network, Visibility and PWA Event Listeners
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const handleOnline = () => {
         setIsOnlineState(true);
         const hasPending = offlineSyncQueueRef.current.some((q) => !q.synced);
         if (hasPending && !isSimulatedOfflineRef.current) {
-          showToast('ইন্টারনেট সংযোগ ফিরে এসেছে। অফলাইন ডেটা সিঙ্ক হচ্ছে...', 'info');
+          showToast('ইন্টারনেট সংযোগ ফিরে এসেছে। অফলাইন ডেটা অটো সিঙ্ক হচ্ছে...', 'info');
           void syncOfflineQueue(true);
         }
       };
@@ -571,6 +690,19 @@ export const useAuditRecoveryModule = ({
       const handleOffline = () => {
         setIsOnlineState(false);
         showToast('ইন্টারনেট সংযোগ বিচ্ছিন্ন! অফলাইন মোড চালু হয়েছে।', 'warning');
+      };
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState !== 'visible') return;
+        const browserOnline = typeof navigator === 'undefined' || navigator.onLine;
+        const hasRetryable = offlineSyncQueueRef.current.some(
+          (q) => !q.synced && (q.retry_count || 0) < 8
+        );
+        if (browserOnline && !isSimulatedOfflineRef.current && hasRetryable) {
+          if (Date.now() - lastAutoSyncAttemptRef.current >= 10000) {
+            void syncOfflineQueue(true);
+          }
+        }
       };
 
       const handleBeforeInstallPrompt = (e: any) => {
@@ -588,12 +720,14 @@ export const useAuditRecoveryModule = ({
 
       window.addEventListener('online', handleOnline);
       window.addEventListener('offline', handleOffline);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
       window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.addEventListener('appinstalled', handleAppInstalled);
 
       return () => {
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('offline', handleOffline);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
         window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
         window.removeEventListener('appinstalled', handleAppInstalled);
       };
@@ -884,34 +1018,49 @@ export const useAuditRecoveryModule = ({
       const filterSnapList = <T extends { institution_id?: string }>(list: T[]): T[] =>
         Array.isArray(list) ? list.filter((item) => matchSnapTenant(item?.institution_id)) : [];
 
-      const liveStudents = filterSnapList(safeStorage.getJSON('cdhnms_students', initialStudents));
-      const liveTeachers = filterSnapList(safeStorage.getJSON('cdhnms_teachers', initialTeachers));
-      const liveStaff = filterSnapList(safeStorage.getJSON('cdhnms_staff', initialStaff));
-      const liveClasses = filterSnapList(safeStorage.getJSON('cdhnms_classes', initialClasses));
-      const liveDepartments = safeStorage.getJSON< any[] >('cdhnms_departments', initialDepartments).filter(
-        (d) => !d?.institution_id || d.institution_id === 'all' || d.institution_id === currentInstId
+      const liveStudents = filterSnapList(safeStorage.getJSON('cdhnms_students', getDefaultSeedList(initialStudents)));
+      const liveTeachers = filterSnapList(safeStorage.getJSON('cdhnms_teachers', getDefaultSeedList(initialTeachers)));
+      const liveStaff = filterSnapList(safeStorage.getJSON('cdhnms_staff', getDefaultSeedList(initialStaff)));
+      const liveClasses = filterSnapList(safeStorage.getJSON('cdhnms_classes', getDefaultSeedList(initialClasses)));
+      const liveDepartments = safeStorage
+        .getJSON<any[]>('cdhnms_departments', getDefaultSeedList(initialDepartments))
+        .filter((d) => !d?.institution_id || d.institution_id === 'all' || d.institution_id === currentInstId);
+      const liveSubjects = filterSnapList(safeStorage.getJSON('cdhnms_subjects', getDefaultSeedList(initialSubjects)));
+      const liveRoutines = filterSnapList(safeStorage.getJSON('cdhnms_routines', getDefaultSeedList(initialRoutines)));
+      const liveAdmissions = filterSnapList(safeStorage.getJSON('cdhnms_admissions', getDefaultSeedList(initialAdmissions)));
+      const liveExams = filterSnapList(safeStorage.getJSON('cdhnms_exams', getDefaultSeedList(initialExams)));
+      const liveExamMarks = filterSnapList(safeStorage.getJSON('cdhnms_exam_marks', getDefaultSeedList(initialMarks)));
+      const liveSeatingPlans = filterSnapList(
+        safeStorage.getJSON('cdhnms_seating_plans', getDefaultSeedList(initialSeatingPlans))
       );
-      const liveSubjects = filterSnapList(safeStorage.getJSON('cdhnms_subjects', initialSubjects));
-      const liveRoutines = filterSnapList(safeStorage.getJSON('cdhnms_routines', initialRoutines));
-      const liveAdmissions = filterSnapList(safeStorage.getJSON('cdhnms_admissions', initialAdmissions));
-      const liveExams = filterSnapList(safeStorage.getJSON('cdhnms_exams', initialExams));
-      const liveExamMarks = filterSnapList(safeStorage.getJSON('cdhnms_exam_marks', initialMarks));
-      const liveSeatingPlans = filterSnapList(safeStorage.getJSON('cdhnms_seating_plans', initialSeatingPlans));
       const liveNotices = filterSnapList(
-        safeStorage.getJSON('cdhnms_all_notices', safeStorage.getJSON('cdhnms_notices', initialNotices))
+        safeStorage.getJSON(
+          'cdhnms_all_notices',
+          safeStorage.getJSON('cdhnms_notices', getDefaultSeedList(initialNotices))
+        )
       );
       const liveNewsEvents = filterSnapList(safeStorage.getJSON('cdhnms_all_news_events', []));
       const liveGalleryAlbums = filterSnapList(safeStorage.getJSON('cdhnms_all_gallery_albums', []));
       const liveVideoGallery = filterSnapList(safeStorage.getJSON('cdhnms_all_video_gallery', []));
       const liveDownloads = filterSnapList(safeStorage.getJSON('cdhnms_all_downloads', []));
-      const liveTransactions = filterSnapList(safeStorage.getJSON('cdhnms_transactions', initialTransactions));
-      const liveInvoices = filterSnapList(safeStorage.getJSON('cdhnms_invoices', initialInvoices));
-      const liveFeeStructures = filterSnapList(safeStorage.getJSON('cdhnms_fee_structures', initialFeeStructures));
-      const livePayrollRecords = filterSnapList(safeStorage.getJSON('cdhnms_payroll_records', initialPayrollRecords));
-      const liveGuardians = filterSnapList(safeStorage.getJSON('cdhnms_guardians', initialGuardians));
+      const liveTransactions = filterSnapList(
+        safeStorage.getJSON('cdhnms_transactions', getDefaultSeedList(initialTransactions))
+      );
+      const liveInvoices = filterSnapList(safeStorage.getJSON('cdhnms_invoices', getDefaultSeedList(initialInvoices)));
+      const liveFeeStructures = filterSnapList(
+        safeStorage.getJSON('cdhnms_fee_structures', getDefaultSeedList(initialFeeStructures))
+      );
+      const livePayrollRecords = filterSnapList(
+        safeStorage.getJSON('cdhnms_payroll_records', getDefaultSeedList(initialPayrollRecords))
+      );
+      const liveGuardians = filterSnapList(safeStorage.getJSON('cdhnms_guardians', getDefaultSeedList(initialGuardians)));
       const liveAttendance = filterSnapList(safeStorage.getJSON('cdhnms_attendance', []));
-      const liveDailyDiaries = filterSnapList(safeStorage.getJSON('cdhnms_daily_diaries', initialDailyDiaries));
-      const liveStudentPerformances = filterSnapList(safeStorage.getJSON('cdhnms_student_performances', initialStudentPerformances));
+      const liveDailyDiaries = filterSnapList(
+        safeStorage.getJSON('cdhnms_daily_diaries', getDefaultSeedList(initialDailyDiaries))
+      );
+      const liveStudentPerformances = filterSnapList(
+        safeStorage.getJSON('cdhnms_student_performances', getDefaultSeedList(initialStudentPerformances))
+      );
       const liveIssuedDocuments = filterSnapList(safeStorage.getJSON('cdhnms_docs', allIssuedDocuments));
       const savedAllWebConfigs = safeStorage.getJSON<Record<string, WebsiteConfig>>('cdhnms_all_website_configs', {});
       const liveWebsiteConfig =
@@ -1142,7 +1291,8 @@ export const useAuditRecoveryModule = ({
           }
         }
         const mergeTenantStorageList = (storageKey: string, incomingList: any[], fallbackInit: any[] = []) => {
-          const existing = safeStorage.getJSON<any[]>(storageKey, fallbackInit);
+          const safeFallback = isDemoSeedEnabled() ? fallbackInit : [];
+          const existing = safeStorage.getJSON<any[]>(storageKey, safeFallback);
           const others = Array.isArray(existing)
             ? existing.filter((item) => (item?.institution_id || 'inst-001') !== targetInstId)
             : [];

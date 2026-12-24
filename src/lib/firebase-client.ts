@@ -24,6 +24,7 @@ import {
   getDocFromServer,
   enableNetwork,
   disableNetwork,
+  setLogLevel,
   type Firestore,
   type FirestoreSettings,
   type QueryConstraint,
@@ -36,14 +37,18 @@ const configuredDbId = (firebaseConfig as { firestoreDatabaseId?: string }).fire
 
 function createFirestoreInstance(): Firestore {
   const isBrowser = typeof window !== 'undefined';
+  if (isBrowser) {
+    // Suppress noisy internal WebChannel OnlineStateTracker console.error logs on
+    // transient mobile/iframe network hiccups; real operation errors are still
+    // surfaced through handleFirestoreError() and explicit catch handlers.
+    setLogLevel('silent');
+  }
   try {
     const settings: FirestoreSettings = isBrowser
       ? {
-          // Force long-polling in browser environments (embedded iframes, mobile carriers,
-          // and buffering HTTP proxies) so WebChannel streaming never drops attempt #1
-          // with FirebaseError [code=unavailable].
-          experimentalForceLongPolling: true,
-          experimentalLongPollingOptions: { timeoutSeconds: 15 },
+          // Use modern Fetch streaming by default and auto-detect buffering proxies
+          // instead of forcing legacy XHR long-polling on every request.
+          experimentalAutoDetectLongPolling: true,
           ignoreUndefinedProperties: true,
         }
       : {
@@ -282,45 +287,60 @@ export async function validateFirestoreConnection(): Promise<boolean> {
       firestoreNetworkPaused = false;
     }
 
-    // 2. Validate SDK server connectivity while guarding against stalled proxies before
-    // Firestore's internal 10s OnlineState timeout emits an unhandled console error.
-    let guardTimer: ReturnType<typeof setTimeout> | null = null;
-    let timedOut = false;
+    // 2. Validate SDK server connectivity with a single automatic retry on transient
+    // transport resets (`unavailable`) before pausing network for offline resilience.
+    const attemptServerRead = async (): Promise<void> => {
+      let guardTimer: ReturnType<typeof setTimeout> | null = null;
+      let timedOut = false;
+      try {
+        await Promise.race([
+          getDocFromServer(doc(db, 'test', 'connection')).catch((err) => {
+            if (timedOut) return null;
+            throw err;
+          }),
+          new Promise<never>((_, reject) => {
+            guardTimer = setTimeout(() => {
+              timedOut = true;
+              reject(new Error('firestore-connect-guard-timeout'));
+            }, 8500);
+          }),
+        ]);
+      } finally {
+        if (guardTimer) clearTimeout(guardTimer);
+      }
+    };
+
     try {
-      await Promise.race([
-        getDocFromServer(doc(db, 'test', 'connection')).catch((err) => {
-          if (timedOut) return null;
-          throw err;
-        }),
-        new Promise<never>((_, reject) => {
-          guardTimer = setTimeout(() => {
-            timedOut = true;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await attemptServerRead();
+          firestoreNetworkPaused = false;
+          return true;
+        } catch (error) {
+          const code = (error as { code?: string })?.code || '';
+          const message = error instanceof Error ? error.message : String(error);
+          if (code === 'permission-denied') {
+            // Server responded immediately (rules blocked /test/connection as expected) — backend is reachable.
+            firestoreNetworkPaused = false;
+            return true;
+          }
+          const isTransient =
+            code === 'unavailable' ||
+            message.includes('the client is offline') ||
+            message === 'firestore-connect-guard-timeout';
+          if (attempt === 0 && isTransient) {
+            await new Promise((r) => setTimeout(r, 800));
+            continue;
+          }
+          if (isTransient) {
             firestoreNetworkPaused = true;
-            void disableNetwork(db).catch(() => {});
-            reject(new Error('firestore-connect-guard-timeout'));
-          }, 8500);
-        }),
-      ]);
-      firestoreNetworkPaused = false;
-      return true;
-    } catch (error) {
-      if (timedOut) {
-        return false;
-      }
-      const code = (error as { code?: string })?.code || '';
-      const message = error instanceof Error ? error.message : String(error);
-      if (code === 'permission-denied') {
-        // Server responded immediately (rules blocked /test/connection as expected) — backend is reachable.
-        firestoreNetworkPaused = false;
-        return true;
-      }
-      if (message.includes('the client is offline') || code === 'unavailable') {
-        firestoreNetworkPaused = true;
-        await disableNetwork(db).catch(() => {});
+            await disableNetwork(db).catch(() => {});
+          }
+          return false;
+        }
       }
       return false;
     } finally {
-      if (guardTimer) clearTimeout(guardTimer);
       connectionCheckPromise = null;
     }
   })();

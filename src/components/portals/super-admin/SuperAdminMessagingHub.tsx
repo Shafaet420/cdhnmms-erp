@@ -14,15 +14,20 @@ import {
   Sliders,
   Loader2,
   Trash2,
+  Inbox,
 } from 'lucide-react';
 import type {
   GlobalMessagingConfigPublic,
   InstitutionMessagingQuota,
   MessagingCreditLedgerEntry,
+  MessagingPackRequest,
 } from '../../../types';
 import { fetchWithAuthRetry, getApiHeaders } from '../../../utils/safeStorage';
 import { SuperAdminQuotaModal } from './SuperAdminQuotaModal';
 import { SuperAdminLiveTestConsole } from './SuperAdminLiveTestConsole';
+import { SuperAdminMasterSmsCard } from './SuperAdminMasterSmsCard';
+import { SuperAdminMessagingLedgerTab } from './SuperAdminMessagingLedgerTab';
+import { SuperAdminPackRequestsTab } from './SuperAdminPackRequestsTab';
 
 interface OverviewInstitution {
   id: string;
@@ -37,9 +42,8 @@ interface SuperAdminMessagingHubProps {
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
-type HubSubTab = 'quotas' | 'master_api' | 'ledger';
+type HubSubTab = 'quotas' | 'requests' | 'master_api' | 'ledger';
 
-const SMS_PROVIDERS = ['GreenwebBD', 'BulkSMSBD', 'ReveSMS', 'Elitbuzz', 'SSL Wireless', 'Custom HTTPS'];
 const WA_VERSIONS = ['v21.0', 'v20.0', 'v19.0'];
 
 export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ showToast }) => {
@@ -48,6 +52,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
   const [config, setConfig] = useState<GlobalMessagingConfigPublic | null>(null);
   const [quotas, setQuotas] = useState<InstitutionMessagingQuota[]>([]);
   const [ledger, setLedger] = useState<MessagingCreditLedgerEntry[]>([]);
+  const [packRequests, setPackRequests] = useState<MessagingPackRequest[]>([]);
   const [institutions, setInstitutions] = useState<OverviewInstitution[]>([]);
 
   // Quota table filters
@@ -55,21 +60,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
   const [statusFilter, setStatusFilter] = useState<'all' | 'sms_on' | 'sms_off' | 'low'>('all');
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
 
-  // Ledger filters
-  const [ledgerInstFilter, setLedgerInstFilter] = useState<string>('ALL');
-  const [ledgerChannelFilter, setLedgerChannelFilter] = useState<'all' | 'sms' | 'whatsapp'>('all');
-
-  // Master API Form States
-  const [smsForm, setSmsForm] = useState({
-    provider: 'GreenwebBD',
-    sender_id: '',
-    api_endpoint: '',
-    api_key: '',
-    clear_api_key: false,
-    master_enabled: false,
-    batch_mode: 'auto' as 'auto' | 'one_to_one',
-    default_rate_bdt: '0.35',
-  });
+  // Master WhatsApp Form State (Master SMS is managed by SuperAdminMasterSmsCard)
   const [waForm, setWaForm] = useState({
     phone_number_id: '',
     business_account_id: '',
@@ -80,7 +71,6 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
     master_enabled: false,
     default_rate_bdt: '0.65',
   });
-  const [savingSms, setSavingSms] = useState(false);
   const [savingWa, setSavingWa] = useState(false);
   const [testingChannel, setTestingChannel] = useState<'sms' | 'whatsapp' | null>(null);
 
@@ -92,16 +82,6 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
   } | null>(null);
 
   const hydrateFormsFromConfig = useCallback((cfg: GlobalMessagingConfigPublic) => {
-    setSmsForm({
-      provider: cfg.sms.provider || 'GreenwebBD',
-      sender_id: cfg.sms.sender_id || '',
-      api_endpoint: cfg.sms.api_endpoint || '',
-      api_key: '',
-      clear_api_key: false,
-      master_enabled: Boolean(cfg.sms.master_enabled),
-      batch_mode: cfg.sms.batch_mode === 'one_to_one' ? 'one_to_one' : 'auto',
-      default_rate_bdt: String(cfg.sms.default_rate_bdt ?? 0.35),
-    });
     setWaForm({
       phone_number_id: cfg.whatsapp.phone_number_id || '',
       business_account_id: cfg.whatsapp.business_account_id || '',
@@ -117,7 +97,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchWithAuthRetry('/api/super-admin/messaging/overview', {
+      const res = await fetchWithAuthRetry('/api/super-admin/messaging/overview?ledger_limit=1000', {
         method: 'GET',
         headers: getApiHeaders('inst-001'),
       });
@@ -129,6 +109,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
       setConfig(json.data.config);
       setQuotas(Array.isArray(json.data.quotas) ? json.data.quotas : []);
       setLedger(Array.isArray(json.data.ledger) ? json.data.ledger : []);
+      setPackRequests(Array.isArray(json.data.pack_requests) ? json.data.pack_requests : []);
       setInstitutions(Array.isArray(json.data.institutions) ? json.data.institutions : []);
       if (json.data.config) {
         hydrateFormsFromConfig(json.data.config);
@@ -191,13 +172,10 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
     });
   }, [quotas, instMap, searchQuery, statusFilter]);
 
-  const filteredLedger = useMemo(() => {
-    return ledger.filter((entry) => {
-      if (ledgerInstFilter !== 'ALL' && entry.institution_id !== ledgerInstFilter) return false;
-      if (ledgerChannelFilter !== 'all' && entry.channel !== ledgerChannelFilter) return false;
-      return true;
-    });
-  }, [ledger, ledgerInstFilter, ledgerChannelFilter]);
+  const pendingPackRequestCount = useMemo(
+    () => packRequests.filter((r) => r.status === 'pending').length,
+    [packRequests]
+  );
 
   const handleToggleInstitutionChannel = async (
     instId: string,
@@ -240,41 +218,6 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
     }
   };
 
-  const handleSaveSmsMaster = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingSms(true);
-    try {
-      const payload: Record<string, any> = {
-        provider: smsForm.provider,
-        sender_id: smsForm.sender_id.trim(),
-        api_endpoint: smsForm.api_endpoint.trim(),
-        master_enabled: smsForm.master_enabled,
-        batch_mode: smsForm.batch_mode,
-        default_rate_bdt: Number(smsForm.default_rate_bdt) || 0.35,
-      };
-      if (smsForm.clear_api_key) {
-        payload.clear_api_key = true;
-      } else if (smsForm.api_key.trim()) {
-        payload.api_key = smsForm.api_key.trim();
-      }
-      const res = await fetchWithAuthRetry('/api/super-admin/messaging/config', {
-        method: 'PUT',
-        headers: getApiHeaders('inst-001', { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ sms: payload }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.success) {
-        showToast(json?.error || 'মাস্টার SMS API সংরক্ষণ করা যায়নি।', 'error');
-        return;
-      }
-      setConfig(json.data);
-      hydrateFormsFromConfig(json.data);
-      window.dispatchEvent(new CustomEvent('cdhnms_messaging_quota_updated', { detail: {} }));
-      showToast('সকল প্রতিষ্ঠানের জন্য কেন্দ্রীয় বাল্ক SMS মাস্টার API সংরক্ষিত হয়েছে।', 'success');
-    } finally {
-      setSavingSms(false);
-    }
-  };
 
   const handleSaveWaMaster = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -286,7 +229,10 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
         api_version: waForm.api_version,
         verified_sender_name: waForm.verified_sender_name.trim(),
         master_enabled: waForm.master_enabled,
-        default_rate_bdt: Number(waForm.default_rate_bdt) || 0.65,
+        default_rate_bdt:
+          waForm.default_rate_bdt.trim() !== '' && Number.isFinite(Number(waForm.default_rate_bdt))
+            ? Number(waForm.default_rate_bdt)
+            : 0.65,
       };
       if (waForm.clear_access_token) {
         payload.clear_access_token = true;
@@ -332,27 +278,7 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
     }
   };
 
-  const formatDateBn = (iso?: string) => {
-    if (!iso) return '—';
-    try {
-      return new Date(iso).toLocaleString('bn-BD', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return iso;
-    }
-  };
 
-  const ledgerTypeLabel = (type: string) => {
-    if (type === 'purchase') return 'প্যাক ক্রয়';
-    if (type === 'allocation') return 'ফ্রি বরাদ্দ';
-    if (type === 'deduction') return 'কোটা কর্তন';
-    return 'সমন্বয়';
-  };
 
   return (
     <div className="space-y-5">
@@ -461,9 +387,10 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
       {/* Sub-Tab Bar */}
       <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800">
         {[
-          { id: 'quotas', label: 'প্রতিষ্ঠানভিত্তিক কোটা ও চালু/বন্ধ', icon: Sliders },
-          { id: 'master_api', label: 'গ্লোবাল মাস্টার API কনফিগ', icon: KeyRound },
-          { id: 'ledger', label: `ক্রয় ও বরাদ্দ লেজার (${ledger.length})`, icon: History },
+          { id: 'quotas', label: 'প্রতিষ্ঠানভিত্তিক কোটা ও চালু/বন্ধ', icon: Sliders, badge: 0 },
+          { id: 'requests', label: 'প্যাক রিকোয়েস্ট', icon: Inbox, badge: pendingPackRequestCount },
+          { id: 'master_api', label: 'গ্লোবাল মাস্টার API কনফিগ', icon: KeyRound, badge: 0 },
+          { id: 'ledger', label: `বিক্রয় ও বরাদ্দ লেজার (${ledger.length})`, icon: History, badge: 0 },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = subTab === tab.id;
@@ -480,6 +407,11 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
             >
               <Icon className="w-3.5 h-3.5" />
               {tab.label}
+              {tab.badge > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold tabular-nums">
+                  {tab.badge}
+                </span>
+              )}
             </button>
           );
         })}
@@ -686,187 +618,16 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
           )}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* Master Bulk SMS API */}
-          <form
-            onSubmit={handleSaveSmsMaster}
-            className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-              <div>
-                <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-emerald-600" />
-                  বাল্ক SMS মাস্টার API (সকল প্রতিষ্ঠানের জন্য)
-                </h4>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  কী ও এন্ডপয়েন্ট কেবল সার্ভারে সুরক্ষিত থাকবে; কোনো প্রতিষ্ঠান এডমিন এটি দেখতে পারবেন না।
-                </p>
-              </div>
-              <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={smsForm.master_enabled}
-                  onChange={(e) => setSmsForm((p) => ({ ...p, master_enabled: e.target.checked }))}
-                  className="w-4 h-4 accent-emerald-600"
-                />
-                <span className={smsForm.master_enabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600'}>
-                  {smsForm.master_enabled ? 'চালু' : 'বন্ধ'}
-                </span>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  SMS প্রোভাইডার
-                </label>
-                <select
-                  value={smsForm.provider}
-                  onChange={(e) => setSmsForm((p) => ({ ...p, provider: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
-                >
-                  {SMS_PROVIDERS.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Sender ID / Masking
-                </label>
-                <input
-                  type="text"
-                  value={smsForm.sender_id}
-                  onChange={(e) => setSmsForm((p) => ({ ...p, sender_id: e.target.value }))}
-                  placeholder="8809617612345"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  API Endpoint (HTTPS)
-                </label>
-                <input
-                  type="url"
-                  value={smsForm.api_endpoint}
-                  onChange={(e) => setSmsForm((p) => ({ ...p, api_endpoint: e.target.value }))}
-                  placeholder="https://api.greenweb.com.bd/api.php"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  বাল্ক ডিসপ্যাচ মোড
-                </label>
-                <select
-                  value={smsForm.batch_mode}
-                  onChange={(e) =>
-                    setSmsForm((p) => ({
-                      ...p,
-                      batch_mode: e.target.value === 'one_to_one' ? 'one_to_one' : 'auto',
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
-                >
-                  <option value="auto">Smart Auto (One-to-Many)</option>
-                  <option value="one_to_one">Safe One-to-One Only</option>
-                </select>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 -mt-1.5">
-              {smsForm.batch_mode === 'auto'
-                ? 'Smart Auto: একই বার্তা ৫০ জন করে ১ কলে (One-to-Many) এবং ব্যক্তিগত ভিন্ন বার্তা Safe One-to-One মোডে যাবে।'
-                : 'Safe One-to-One: সব বাল্ক SMS প্রতি নম্বরে আলাদা কলে যাবে (সর্বোচ্চ ৫০ জনের নিরাপদ চাঙ্ক)।'}
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  মাস্টার API Key / Token
-                  {config?.sms.has_api_key && (
-                    <span className="ml-2 font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-                      ({config.sms.api_key_masked})
-                    </span>
-                  )}
-                </label>
-                <input
-                  type="password"
-                  value={smsForm.api_key}
-                  onChange={(e) =>
-                    setSmsForm((p) => ({ ...p, api_key: e.target.value, clear_api_key: false }))
-                  }
-                  placeholder={config?.sms.has_api_key ? 'পরিবর্তন করতে নতুন Key লিখুন...' : 'API Key বসান'}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  ডিফল্ট দর (৳/SMS)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  value={smsForm.default_rate_bdt}
-                  onChange={(e) => setSmsForm((p) => ({ ...p, default_rate_bdt: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </div>
-
-            {config?.sms.has_api_key && (
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={smsForm.clear_api_key}
-                  onChange={(e) => setSmsForm((p) => ({ ...p, clear_api_key: e.target.checked, api_key: '' }))}
-                  className="accent-rose-600"
-                />
-                <Trash2 className="w-3 h-3" />
-                সংরক্ষিত মাস্টার SMS API Key মুছে ফেলুন
-              </label>
-            )}
-
-            {config?.sms.last_test_message && (
-              <div
-                className={`p-2.5 rounded-lg text-[11px] flex items-start gap-2 border ${
-                  config.sms.last_test_status === 'ok'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
-                }`}
-              >
-                {config.sms.last_test_status === 'ok' ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                )}
-                <span>{config.sms.last_test_message}</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                disabled={testingChannel === 'sms'}
-                onClick={() => void handleTestMaster('sms')}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {testingChannel === 'sms' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                সংযোগ যাচাই
-              </button>
-              <button
-                type="submit"
-                disabled={savingSms}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {savingSms && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                মাস্টার SMS API সংরক্ষণ
-              </button>
-            </div>
-          </form>
+          <SuperAdminMasterSmsCard
+            config={config}
+            testingChannel={testingChannel}
+            onTestMaster={handleTestMaster}
+            onConfigSaved={(updated) => {
+              setConfig(updated);
+              hydrateFormsFromConfig(updated);
+            }}
+            showToast={showToast}
+          />
 
           {/* Master WhatsApp Cloud API */}
           <form
@@ -1050,113 +811,23 @@ export const SuperAdminMessagingHub: React.FC<SuperAdminMessagingHubProps> = ({ 
         </div>
       )}
 
-      {/* TAB 3: Global Purchase & Allocation Ledger */}
-      {subTab === 'ledger' && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <select
-              value={ledgerInstFilter}
-              onChange={(e) => setLedgerInstFilter(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-100"
-            >
-              <option value="ALL">সকল প্রতিষ্ঠান</option>
-              {institutions.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name_bn}
-                </option>
-              ))}
-            </select>
-            <div className="flex items-center gap-1.5">
-              {[
-                { id: 'all', label: 'সব চ্যানেল' },
-                { id: 'sms', label: 'SMS' },
-                { id: 'whatsapp', label: 'WhatsApp' },
-              ].map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => setLedgerChannelFilter(ch.id as any)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                    ledgerChannelFilter === ch.id
-                      ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {ch.label}
-                </button>
-              ))}
-            </div>
-          </div>
+      {/* TAB 2: Institution Pack Recharge Requests */}
+      {subTab === 'requests' && (
+        <SuperAdminPackRequestsTab
+          requests={packRequests}
+          instMap={instMap}
+          onUpdated={() => void loadOverview()}
+          showToast={showToast}
+        />
+      )}
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 text-slate-600 dark:text-slate-300">
-                  <th className="py-3 px-4 font-semibold">তারিখ ও সময়</th>
-                  <th className="py-3 px-4 font-semibold">প্রতিষ্ঠান</th>
-                  <th className="py-3 px-4 font-semibold">চ্যানেল ও ধরন</th>
-                  <th className="py-3 px-4 font-semibold text-right">পরিমাণ</th>
-                  <th className="py-3 px-4 font-semibold text-right">মূল্য (৳)</th>
-                  <th className="py-3 px-4 font-semibold text-right">পরবর্তী ব্যালেন্স</th>
-                  <th className="py-3 px-4 font-semibold">নোট ও সম্পাদনকারী</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {filteredLedger.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-500">
-                      এই ফিল্টারে কোনো ক্রয় বা বরাদ্দ রেকর্ড নেই।
-                    </td>
-                  </tr>
-                ) : (
-                  filteredLedger.map((entry) => {
-                    const inst = instMap.get(entry.institution_id);
-                    const isNeg = entry.quantity < 0;
-                    return (
-                      <tr key={entry.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
-                        <td className="py-3 px-4 whitespace-nowrap text-slate-600 dark:text-slate-300 tabular-nums">
-                          {formatDateBn(entry.created_at)}
-                        </td>
-                        <td className="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
-                          {inst?.name_bn || entry.institution_id}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className="font-bold uppercase text-slate-800 dark:text-slate-200">
-                            {entry.channel}
-                          </span>
-                          <span className="text-slate-400 mx-1">•</span>
-                          <span className="text-slate-600 dark:text-slate-300">{ledgerTypeLabel(entry.type)}</span>
-                        </td>
-                        <td
-                          className={`py-3 px-4 text-right font-bold tabular-nums ${
-                            isNeg
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-emerald-700 dark:text-emerald-400'
-                          }`}
-                        >
-                          {isNeg ? '' : '+'}
-                          {entry.quantity.toLocaleString('en-US')}
-                        </td>
-                        <td className="py-3 px-4 text-right tabular-nums text-slate-700 dark:text-slate-300">
-                          {entry.total_price_bdt && entry.total_price_bdt > 0
-                            ? `৳ ${entry.total_price_bdt.toLocaleString('en-US')}`
-                            : '—'}
-                        </td>
-                        <td className="py-3 px-4 text-right font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                          {entry.balance_after.toLocaleString('en-US')}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="text-slate-800 dark:text-slate-200">{entry.note}</div>
-                          <div className="text-[10px] text-slate-500 mt-0.5">দ্বারা: {entry.performed_by}</div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+      {/* TAB 4: Global Sales Revenue, Ledger & Printable Voucher */}
+      {subTab === 'ledger' && (
+        <SuperAdminMessagingLedgerTab
+          ledger={ledger}
+          institutions={institutions}
+          instMap={instMap}
+        />
       )}
 
       <SuperAdminQuotaModal

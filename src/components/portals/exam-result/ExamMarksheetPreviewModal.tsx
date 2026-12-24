@@ -151,15 +151,18 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
       (r.student_id === selectedStudentForMarksheet.student_id ||
         r.student_id === selectedStudentForMarksheet.id)
   );
+  const hasUnsavedLiveEdit = Boolean(dirtyMarksMap?.[selectedStudentForMarksheet.id]);
   const livePosition =
     enteredCount === 0
       ? '-'
+      : failCount > 0
+      ? 'অনুত্তীর্ণ'
+      : hasUnsavedLiveEdit
+      ? 'অসংরক্ষিত'
       : summaryRecord
       ? summaryRecord.passed
         ? formatMarksheetPositionBn(summaryRecord.merit_position)
         : 'অনুত্তীর্ণ'
-      : failCount > 0
-      ? 'অনুত্তীর্ণ'
       : '-';
 
   const selectedExam = exams.find((e) => e.id === selectedExamId);

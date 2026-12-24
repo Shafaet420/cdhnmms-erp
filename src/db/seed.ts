@@ -41,6 +41,7 @@ import {
   resolveInstitutionStringId,
   refreshDynamicHostMap,
 } from './tenant.ts';
+import { isDemoSeedEnabled } from '../utils/seedPolicy.ts';
 
 let seedCompleted = false;
 let seedInFlight: Promise<boolean> | null = null;
@@ -92,7 +93,10 @@ async function runSeedDatabaseIfEmpty(): Promise<boolean> {
       recordInstitutionRow(row);
     }
 
-    const missingSeedInsts = initialInstitutions.filter((inst) => !existingStrIds.has(inst.id));
+    const allowDemoSeed = isDemoSeedEnabled();
+    const missingSeedInsts = allowDemoSeed
+      ? initialInstitutions.filter((inst) => !existingStrIds.has(inst.id))
+      : [];
     if (missingSeedInsts.length > 0) {
       let insertedAny = false;
       for (const inst of missingSeedInsts) {
@@ -149,6 +153,11 @@ async function runSeedDatabaseIfEmpty(): Promise<boolean> {
     const key = String(rawInstId || 'inst-001').trim() || 'inst-001';
     return instIdMap.get(key) ?? instIdMap.get('inst-001') ?? fallbackInstNumId;
   };
+
+  if (!isDemoSeedEnabled()) {
+    seedCompleted = true;
+    return true;
+  }
 
   if (fallbackInstNumId === null) {
     return false;

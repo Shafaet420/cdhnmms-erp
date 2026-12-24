@@ -20,6 +20,7 @@ import {
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from '../tenant.ts';
 import { findInstitutionByIdExact, updateInstitutionDb } from '../institutions.ts';
 import { decryptSecretAtRest, encryptSecretAtRest } from '../../server/secretCipher.ts';
+import { isDemoSeedEnabled } from '../../utils/seedPolicy.ts';
 
 const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'tenant_settings_db.json');
 
@@ -87,29 +88,38 @@ export interface TenantSettingsRecord {
 }
 
 function buildDefaultSettingsForTenant(instId: string): TenantSettingsRecord {
-  const instObj = initialInstitutions.find((i) => i.id === instId) || null;
+  const allowSeed = isDemoSeedEnabled();
+  const instObj = allowSeed ? initialInstitutions.find((i) => i.id === instId) || null : null;
   const matchTenant = (itemInstId?: string) =>
     (!itemInstId && instId === 'inst-001') || itemInstId === instId;
 
-  const tenantDepts = initialDepartments
-    .filter((d) => !d.institution_id || d.institution_id === 'all' || d.institution_id === instId)
-    .map((d) => ({ ...d, institution_id: instId }));
-  const tenantClasses = initialClasses
-    .filter((c) => matchTenant(c.institution_id))
-    .map((c) => ({ ...c, institution_id: instId }));
+  const tenantDepts = allowSeed
+    ? initialDepartments
+        .filter((d) => !d.institution_id || d.institution_id === 'all' || d.institution_id === instId)
+        .map((d) => ({ ...d, institution_id: instId }))
+    : [];
+  const tenantClasses = allowSeed
+    ? initialClasses
+        .filter((c) => matchTenant(c.institution_id))
+        .map((c) => ({ ...c, institution_id: instId }))
+    : [];
   const tenantClassIds = new Set(tenantClasses.map((c) => c.id));
-  const tenantSubjects = initialSubjects
-    .filter((s) =>
-      s.institution_id ? s.institution_id === instId : tenantClassIds.has(s.class_id) || s.class_id === 'all'
-    )
-    .map((s) => ({ ...s, institution_id: instId }));
-  const tenantRoutines = initialRoutines
-    .filter((r) =>
-      r.institution_id ? r.institution_id === instId : tenantClassIds.has(r.class_id)
-    )
-    .map((r) => ({ ...r, institution_id: instId }));
+  const tenantSubjects = allowSeed
+    ? initialSubjects
+        .filter((s) =>
+          s.institution_id ? s.institution_id === instId : tenantClassIds.has(s.class_id) || s.class_id === 'all'
+        )
+        .map((s) => ({ ...s, institution_id: instId }))
+    : [];
+  const tenantRoutines = allowSeed
+    ? initialRoutines
+        .filter((r) =>
+          r.institution_id ? r.institution_id === instId : tenantClassIds.has(r.class_id)
+        )
+        .map((r) => ({ ...r, institution_id: instId }))
+    : [];
 
-  const existingGws = initialPaymentGateways.filter((g) => matchTenant(g.institution_id));
+  const existingGws = allowSeed ? initialPaymentGateways.filter((g) => matchTenant(g.institution_id)) : [];
   const tenantPaymentGateways =
     existingGws.length > 0
       ? existingGws
@@ -125,11 +135,11 @@ function buildDefaultSettingsForTenant(instId: string): TenantSettingsRecord {
     institution_id: instId,
   }));
 
-  const tenantDailyDiaries = initialDailyDiaries.filter((d) => matchTenant(d.institution_id));
-  const tenantFeeStructures = initialFeeStructures.filter((f) => matchTenant(f.institution_id));
-  const tenantPayrollRecords = initialPayrollRecords.filter((p) => matchTenant(p.institution_id));
-  const tenantIssuedDocuments = initialIssuedDocuments.filter((doc) => matchTenant(doc.institution_id));
-  const tenantSeatingPlans = initialSeatingPlans.filter((sp) => matchTenant(sp.institution_id));
+  const tenantDailyDiaries = allowSeed ? initialDailyDiaries.filter((d) => matchTenant(d.institution_id)) : [];
+  const tenantFeeStructures = allowSeed ? initialFeeStructures.filter((f) => matchTenant(f.institution_id)) : [];
+  const tenantPayrollRecords = allowSeed ? initialPayrollRecords.filter((p) => matchTenant(p.institution_id)) : [];
+  const tenantIssuedDocuments = allowSeed ? initialIssuedDocuments.filter((doc) => matchTenant(doc.institution_id)) : [];
+  const tenantSeatingPlans = allowSeed ? initialSeatingPlans.filter((sp) => matchTenant(sp.institution_id)) : [];
 
   return {
     institution_id: instId,
@@ -160,6 +170,9 @@ function buildDefaultSettingsForTenant(instId: string): TenantSettingsRecord {
 }
 
 function buildInitialAllTenantSettings(): Record<string, TenantSettingsRecord> {
+  if (!isDemoSeedEnabled()) {
+    return {};
+  }
   const map: Record<string, TenantSettingsRecord> = {};
   for (const inst of initialInstitutions) {
     map[inst.id] = buildDefaultSettingsForTenant(inst.id);

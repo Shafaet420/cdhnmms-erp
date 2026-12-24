@@ -85,11 +85,12 @@ export const exportStudentsToCSV = (
     showToast('এক্সপোর্ট করার মতো কোনো শিক্ষার্থী পাওয়া যায়নি।', 'warning');
     return;
   }
-  const headers = 'Student ID,Roll,Name (Bangla),Name (English),Class,Mobile,Blood Group,Status\n';
+  const headers = 'SL,Student ID,Roll,Name (Bangla),Name (English),Class,Mobile,Blood Group,Status\n';
   const rows = filteredStudents
-    .map((s) => {
+    .map((s, idx) => {
       const className = classes.find((c) => c.id === s.class_id)?.name_bn || s.class_id;
       return [
+        idx + 1,
         s.student_id,
         s.roll_no,
         s.name_bn,
@@ -129,8 +130,9 @@ export const exportStudentsToPDF = (
       const doc = new jsPDF();
       doc.text('Student List', 14, 15);
       autoTable(doc, {
-        head: [['ID', 'Roll', 'Name', 'Class', 'Mobile', 'Blood Group', 'Status']],
-        body: filteredStudents.map((s) => [
+        head: [['SL', 'ID', 'Roll', 'Name', 'Class', 'Mobile', 'Blood Group', 'Status']],
+        body: filteredStudents.map((s, idx) => [
+          idx + 1,
           s.student_id || '',
           s.roll_no || '',
           s.name_en || s.name_bn || '',

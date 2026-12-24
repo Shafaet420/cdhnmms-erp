@@ -23,8 +23,8 @@
     "drizzle-orm": "^0.45.2",
     "esbuild": "^0.25.0",
     "express": "4.22.3",
-    "firebase": "^12.18.0",
-    "firebase-admin": "^14.3.0",
+    "firebase": "^12.19.0",
+    "firebase-admin": "^14.7.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
     "jsqr": "^1.4.0",
@@ -33,7 +33,7 @@
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "recharts": "^3.10.1",
+    "recharts": "^3.11.3",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
@@ -54,6 +54,16 @@
     "ws": ">=8.23.3",
     "cross-spawn": ">=7.1.1",
     "terser": ">=5.51.4",
-    "semver": ">=7.8.6"
+    "semver": ">=7.8.6",
+    "proxy-addr": "^2.0.8",
+    "body-parser": "^1.20.9",
+    "qs": "^6.16.2",
+    "@grpc/grpc-js": "^1.14.5",
+    "dompurify": "^3.5.0",
+    "es-toolkit": "^1.53.1",
+    "re2js": "^2.8.7",
+    "source-map-js": "^1.2.2",
+    "fast-xml-parser": "^5.12.1",
+    "brace-expansion@2": "^2.1.7"
   }
 }

@@ -89,31 +89,22 @@ export function buildAutoFillMarksState(
   return { next, nextDirty };
 }
 
-export function buildClearedMarksState(
-  classStudents: Student[],
-  marksState: Record<string, MarkEntryRowState>
-): { next: Record<string, MarkEntryRowState>; nextDirty: Record<string, boolean> } {
-  const next: Record<string, MarkEntryRowState> = {};
-  const nextDirty: Record<string, boolean> = {};
-
-  classStudents.forEach((s) => {
-    const hadSaved = Boolean(marksState[s.id]?.hasSavedRecord);
-    next[s.id] = {
-      written: 0,
-      mcq: 0,
-      viva: 0,
-      writtenText: hadSaved ? '0' : '',
-      mcqText: '',
-      vivaText: hadSaved ? '0' : '',
-      is_absent: false,
-      hasSavedRecord: hadSaved,
-    };
-    if (hadSaved) {
-      nextDirty[s.id] = true;
-    }
+export function buildClearedMarksState(params: {
+  classStudents: Student[];
+  examMarks: ExamMarkItem[];
+  selectedExamId: string;
+  selectedSubjectId: string;
+}): { next: Record<string, MarkEntryRowState>; nextDirty: Record<string, boolean> } {
+  const next = buildMarksHydrationMap({
+    classStudents: params.classStudents,
+    examMarks: params.examMarks,
+    selectedExamId: params.selectedExamId,
+    selectedSubjectId: params.selectedSubjectId,
+    isScopeChanged: true,
+    dirtyMarks: {},
+    prevMarks: {},
   });
-
-  return { next, nextDirty };
+  return { next, nextDirty: {} };
 }
 
 export function buildMarksSavePayload(params: {
@@ -125,6 +116,7 @@ export function buildMarksSavePayload(params: {
   institutionId: string;
   selectedExamId: string;
   selectedClassId: string;
+  selectedSubjectId?: string;
   isMadrasa: boolean;
 }): { ok: true; items: any[] } | { ok: false; error: string } {
   const {
@@ -136,6 +128,7 @@ export function buildMarksSavePayload(params: {
     institutionId,
     selectedExamId,
     selectedClassId,
+    selectedSubjectId,
     isMadrasa,
   } = params;
 
@@ -164,7 +157,7 @@ export function buildMarksSavePayload(params: {
       student_name: s.name_bn,
       roll_no: s.roll_no,
       class_id: selectedClassId,
-      subject_id: curSubj?.id || 'sub-1',
+      subject_id: curSubj?.id || selectedSubjectId || 'sub-1',
       subject_name: curSubj?.name_bn || 'বিষয়',
       written_marks: writtenVal,
       mcq_marks: mcqVal,

@@ -15,7 +15,14 @@ import type {
   MessagingChannel,
   MessagingCreditLedgerEntry,
   MessagingLedgerType,
+  MessagingPackRequest,
   SMSQueueItem,
+  SmsAuthMode,
+  SmsBulkMode,
+  SmsDynamicProfile,
+  SmsHttpMethod,
+  SmsPhoneFormat,
+  SmsRequestFormat,
   TenantMessagingSummary,
   WhatsAppDeliveryLog,
 } from '../types/securityAndComms.ts';
@@ -38,7 +45,7 @@ function decryptSecretFromDisk(stored: unknown): string {
   return decryptSecretAtRest(stored);
 }
 
-export interface GlobalMasterSmsConfigRaw {
+export interface GlobalMasterSmsConfigRaw extends SmsDynamicProfile {
   provider: string;
   api_key: string;
   api_key_cleared?: boolean;
@@ -71,6 +78,7 @@ interface GlobalMessagingStoreData {
   whatsapp: GlobalMasterWhatsAppConfigRaw;
   quotas: Record<string, InstitutionMessagingQuota>;
   ledger: MessagingCreditLedgerEntry[];
+  pack_requests?: MessagingPackRequest[];
   sms_logs?: SMSQueueItem[];
   whatsapp_logs?: WhatsAppDeliveryLog[];
   updated_at: string;
@@ -258,6 +266,7 @@ function loadStoreSync(): GlobalMessagingStoreData {
           whatsapp: loadedWa,
           quotas: safeQuotas,
           ledger: Array.isArray(parsed.ledger) ? parsed.ledger : seed.ledger,
+          pack_requests: Array.isArray(parsed.pack_requests) ? parsed.pack_requests : [],
           sms_logs: Array.isArray(parsed.sms_logs) ? parsed.sms_logs : [],
           whatsapp_logs: Array.isArray(parsed.whatsapp_logs) ? parsed.whatsapp_logs : [],
           updated_at: parsed.updated_at || seed.updated_at,
@@ -270,7 +279,7 @@ function loadStoreSync(): GlobalMessagingStoreData {
   } catch (err) {
     console.error('Error loading global_messaging_control_db.json:', err);
   }
-  return { ...seed, sms_logs: [], whatsapp_logs: [] };
+  return { ...seed, pack_requests: [], sms_logs: [], whatsapp_logs: [] };
 }
 
 const store: GlobalMessagingStoreData = loadStoreSync();
@@ -286,6 +295,7 @@ function restoreStore(prev: GlobalMessagingStoreData): void {
   store.whatsapp = prev.whatsapp;
   store.quotas = prev.quotas;
   store.ledger = prev.ledger;
+  store.pack_requests = prev.pack_requests;
   store.sms_logs = prev.sms_logs;
   store.whatsapp_logs = prev.whatsapp_logs;
   store.updated_at = prev.updated_at;
@@ -304,6 +314,7 @@ function buildEncryptedDiskPayload(): GlobalMessagingStoreData {
       access_token: encryptSecretForDisk(store.whatsapp.access_token),
     },
     ledger: pruneFairByInstitution(store.ledger, 300, 2000),
+    pack_requests: pruneFairByInstitution(store.pack_requests, 100, 1000),
     sms_logs: pruneFairByInstitution(store.sms_logs, 250, 1500),
     whatsapp_logs: pruneFairByInstitution(store.whatsapp_logs, 200, 1000),
   };
@@ -370,6 +381,9 @@ export async function ensureMessagingControlHydrated(strict = false): Promise<bo
             }
             if (Array.isArray(synced.ledger)) {
               store.ledger = synced.ledger;
+            }
+            if (Array.isArray(synced.pack_requests)) {
+              store.pack_requests = synced.pack_requests;
             }
             if (Array.isArray(synced.sms_logs)) {
               store.sms_logs = synced.sms_logs;
@@ -657,6 +671,22 @@ export function getGlobalMessagingConfigMasked(): GlobalMessagingConfigPublic {
       provider: raw.sms.provider,
       sender_id: raw.sms.sender_id,
       api_endpoint: raw.sms.api_endpoint,
+      bulk_endpoint: raw.sms.bulk_endpoint || '',
+      balance_endpoint: raw.sms.balance_endpoint || '',
+      http_method: raw.sms.http_method,
+      request_format: raw.sms.request_format,
+      auth_mode: raw.sms.auth_mode,
+      auth_header_name: raw.sms.auth_header_name || '',
+      auth_param_name: raw.sms.auth_param_name || '',
+      to_field: raw.sms.to_field || '',
+      message_field: raw.sms.message_field || '',
+      sender_field: raw.sms.sender_field || '',
+      phone_format: raw.sms.phone_format,
+      bulk_mode: raw.sms.bulk_mode,
+      payload_template: raw.sms.payload_template || '',
+      extra_params: raw.sms.extra_params || '',
+      success_key: raw.sms.success_key || '',
+      success_value: raw.sms.success_value || '',
       master_enabled: Boolean(raw.sms.master_enabled),
       batch_mode: raw.sms.batch_mode === 'one_to_one' ? 'one_to_one' : 'auto',
       default_rate_bdt: Number(raw.sms.default_rate_bdt) || 0.35,
@@ -701,6 +731,36 @@ export async function updateGlobalMessagingConfig(
         if (typeof s.provider === 'string' && s.provider.trim()) store.sms.provider = s.provider.trim().slice(0, 80);
         if (typeof s.sender_id === 'string') store.sms.sender_id = s.sender_id.trim().slice(0, 60);
         if (typeof s.api_endpoint === 'string') store.sms.api_endpoint = s.api_endpoint.trim().slice(0, 500);
+        if (typeof s.bulk_endpoint === 'string') store.sms.bulk_endpoint = s.bulk_endpoint.trim().slice(0, 500);
+        if (typeof s.balance_endpoint === 'string') store.sms.balance_endpoint = s.balance_endpoint.trim().slice(0, 500);
+        if (s.http_method === 'POST' || s.http_method === 'GET') store.sms.http_method = s.http_method as SmsHttpMethod;
+        if (s.request_format === 'json' || s.request_format === 'form' || s.request_format === 'query') {
+          store.sms.request_format = s.request_format as SmsRequestFormat;
+        }
+        if (s.auth_mode === 'bearer' || s.auth_mode === 'header' || s.auth_mode === 'body' || s.auth_mode === 'query') {
+          store.sms.auth_mode = s.auth_mode as SmsAuthMode;
+        }
+        if (typeof s.auth_header_name === 'string') store.sms.auth_header_name = s.auth_header_name.trim().slice(0, 64);
+        if (typeof s.auth_param_name === 'string') store.sms.auth_param_name = s.auth_param_name.trim().slice(0, 64);
+        if (typeof s.to_field === 'string') store.sms.to_field = s.to_field.trim().slice(0, 64);
+        if (typeof s.message_field === 'string') store.sms.message_field = s.message_field.trim().slice(0, 64);
+        if (typeof s.sender_field === 'string') store.sms.sender_field = s.sender_field.trim().slice(0, 64);
+        if (s.phone_format === '880' || s.phone_format === '01' || s.phone_format === '+880') {
+          store.sms.phone_format = s.phone_format as SmsPhoneFormat;
+        }
+        if (
+          s.bulk_mode === 'none' ||
+          s.bulk_mode === 'comma' ||
+          s.bulk_mode === 'plus' ||
+          s.bulk_mode === 'json_array' ||
+          s.bulk_mode === 'json_messages'
+        ) {
+          store.sms.bulk_mode = s.bulk_mode as SmsBulkMode;
+        }
+        if (typeof s.payload_template === 'string') store.sms.payload_template = s.payload_template.trim().slice(0, 2000);
+        if (typeof s.extra_params === 'string') store.sms.extra_params = s.extra_params.trim().slice(0, 1000);
+        if (typeof s.success_key === 'string') store.sms.success_key = s.success_key.trim().slice(0, 80);
+        if (typeof s.success_value === 'string') store.sms.success_value = s.success_value.trim().slice(0, 80);
         if (typeof s.master_enabled === 'boolean') store.sms.master_enabled = s.master_enabled;
         if (s.batch_mode === 'auto' || s.batch_mode === 'one_to_one') {
           store.sms.batch_mode = s.batch_mode;
@@ -774,10 +834,28 @@ export function getAllInstitutionQuotas(institutionIds: string[]): InstitutionMe
   return uniqueIds.map((id) => ({ ...ensureInstitutionQuotaSync(id) }));
 }
 
-export function getAllMessagingLedger(limit = 300): MessagingCreditLedgerEntry[] {
+export function getAllMessagingLedger(limit = 500): MessagingCreditLedgerEntry[] {
+  const safeLimit = Math.min(2000, Math.max(1, Math.floor(Number(limit) || 500)));
   return [...store.ledger]
     .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
-    .slice(0, limit);
+    .slice(0, safeLimit);
+}
+
+export function getAllMessagingPackRequests(limit = 300): MessagingPackRequest[] {
+  const safeLimit = Math.min(1000, Math.max(1, Math.floor(Number(limit) || 300)));
+  return [...(store.pack_requests || [])]
+    .sort((a, b) => (b.requested_at || '').localeCompare(a.requested_at || ''))
+    .slice(0, safeLimit);
+}
+
+export function getTenantMessagingPackRequests(institutionId: string, limit = 100): MessagingPackRequest[] {
+  const instId = String(institutionId || '').trim();
+  if (!isValidInstitutionId(instId)) return [];
+  const safeLimit = Math.min(100, Math.max(1, Math.floor(Number(limit) || 100)));
+  return (store.pack_requests || [])
+    .filter((r) => r.institution_id === instId)
+    .sort((a, b) => (b.requested_at || '').localeCompare(a.requested_at || ''))
+    .slice(0, safeLimit);
 }
 
 export function getTenantMessagingSummary(institutionId: string): TenantMessagingSummary {
@@ -787,10 +865,14 @@ export function getTenantMessagingSummary(institutionId: string): TenantMessagin
     .filter((entry) => entry.institution_id === quota.institution_id)
     .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
     .slice(0, 150);
+  const packRequests = getTenantMessagingPackRequests(quota.institution_id, 100);
 
   return {
     quota,
     ledger,
+    pack_requests: packRequests,
+    sms_default_rate_bdt: Number.isFinite(Number(raw.sms.default_rate_bdt)) ? Number(raw.sms.default_rate_bdt) : 0.35,
+    whatsapp_default_rate_bdt: Number.isFinite(Number(raw.whatsapp.default_rate_bdt)) ? Number(raw.whatsapp.default_rate_bdt) : 0.65,
     global_sms_enabled: Boolean(raw.sms.master_enabled),
     global_whatsapp_enabled: Boolean(raw.whatsapp.master_enabled),
     sms_configured: Boolean(raw.sms.api_key && raw.sms.api_endpoint),
@@ -832,7 +914,7 @@ export async function adjustInstitutionMessagingQuota(params: {
   type: MessagingLedgerType;
   quantity: number;
   unit_price_bdt?: number;
-  total_price_bdt?: number;
+  auto_enable?: boolean;
   note: string;
   actor: string;
 }): Promise<{ quota: InstitutionMessagingQuota; entry: MessagingCreditLedgerEntry }> {
@@ -862,6 +944,9 @@ export async function adjustInstitutionMessagingQuota(params: {
         } else {
           quota.sms_total_allocated += qty;
           quota.sms_remaining += qty;
+          if (params.auto_enable) {
+            quota.sms_enabled = true;
+          }
         }
         balanceAfter = quota.sms_remaining;
       } else {
@@ -876,6 +961,9 @@ export async function adjustInstitutionMessagingQuota(params: {
         } else {
           quota.whatsapp_total_allocated += qty;
           quota.whatsapp_remaining += qty;
+          if (params.auto_enable) {
+            quota.whatsapp_enabled = true;
+          }
         }
         balanceAfter = quota.whatsapp_remaining;
       }
@@ -886,16 +974,24 @@ export async function adjustInstitutionMessagingQuota(params: {
       store.updated_at = now;
       store.updated_by = params.actor || 'Super Admin';
 
-      const unitPrice =
-        params.unit_price_bdt !== undefined && Number.isFinite(Number(params.unit_price_bdt))
-          ? Math.max(0, Number(params.unit_price_bdt))
-          : undefined;
-      const totalPrice =
-        params.total_price_bdt !== undefined && Number.isFinite(Number(params.total_price_bdt))
-          ? Math.max(0, Number(params.total_price_bdt))
-          : unitPrice !== undefined
-          ? Number((unitPrice * effectiveQty).toFixed(2))
-          : undefined;
+      let unitPrice: number | undefined;
+      let totalPrice: number | undefined;
+      if (params.type === 'purchase') {
+        const fallbackRate =
+          params.channel === 'sms'
+            ? Number.isFinite(Number(store.sms.default_rate_bdt))
+              ? Number(store.sms.default_rate_bdt)
+              : 0.35
+            : Number.isFinite(Number(store.whatsapp.default_rate_bdt))
+            ? Number(store.whatsapp.default_rate_bdt)
+            : 0.65;
+        const rawRate = params.unit_price_bdt !== undefined ? Number(params.unit_price_bdt) : fallbackRate;
+        if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100) {
+          throw new Error('প্রতি মেসেজের দর অবশ্যই ০ থেকে ১০০ টাকার মধ্যে হতে হবে।');
+        }
+        unitPrice = Number(rawRate.toFixed(4));
+        totalPrice = Number((unitPrice * effectiveQty).toFixed(2));
+      }
 
       const entry: MessagingCreditLedgerEntry = {
         id: `mled-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1072,6 +1168,240 @@ export async function refundInstitutionMessagingQuotaAtomic(
       store.updated_at = now;
       await persistStore();
       return { ...quota };
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
+    }
+  });
+}
+
+export async function createMessagingPackRequest(params: {
+  institution_id: string;
+  institution_name?: string;
+  channel: MessagingChannel;
+  quantity: number;
+  payment_method: string;
+  trx_id: string;
+  sender_number?: string;
+  note?: string;
+  requested_by: string;
+}): Promise<MessagingPackRequest> {
+  return withKeyLock(LOCK_KEY, async () => {
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const instId = String(params.institution_id || '').trim();
+      if (!isValidInstitutionId(instId)) {
+        throw new Error('বৈধ প্রতিষ্ঠানের আইডি পাওয়া যায়নি।');
+      }
+      const qty = Math.floor(Number(params.quantity) || 0);
+      if (qty < 10 || qty > 10_000_000) {
+        throw new Error('প্যাকের পরিমাণ অবশ্যই ১০ থেকে ১,০০,০০,০০০ এর মধ্যে হতে হবে।');
+      }
+      const trxId = String(params.trx_id || '').trim().slice(0, 80);
+      if (trxId.length < 3) {
+        throw new Error('পেমেন্টের বৈধ ট্রানজেকশন আইডি (TrxID / রেফারেন্স) প্রদান করুন।');
+      }
+      if (!Array.isArray(store.pack_requests)) store.pack_requests = [];
+
+      const pendingCount = store.pack_requests.filter(
+        (r) => r.institution_id === instId && r.status === 'pending'
+      ).length;
+      if (pendingCount >= 5) {
+        throw new Error('ইতিমধ্যে ৫টি প্যাক রিকোয়েস্ট অপেক্ষমাণ রয়েছে। অনুমোদনের পর নতুন রিকোয়েস্ট পাঠান।');
+      }
+
+      const methodLower = String(params.payment_method || '').trim().toLowerCase();
+      const duplicateTrx = store.pack_requests.find(
+        (r) =>
+          r.status !== 'rejected' &&
+          r.trx_id.toLowerCase() === trxId.toLowerCase() &&
+          r.payment_method.toLowerCase() === methodLower &&
+          (methodLower !== 'cash' || r.institution_id === instId)
+      );
+      if (duplicateTrx) {
+        throw new Error('এই ট্রানজেকশন আইডি (TrxID) দিয়ে ইতিমধ্যে একটি রিকোয়েস্ট জমা দেওয়া হয়েছে।');
+      }
+
+      const rawRate =
+        params.channel === 'sms'
+          ? Number.isFinite(Number(store.sms.default_rate_bdt))
+            ? Number(store.sms.default_rate_bdt)
+            : 0.35
+          : Number.isFinite(Number(store.whatsapp.default_rate_bdt))
+          ? Number(store.whatsapp.default_rate_bdt)
+          : 0.65;
+      const unitPrice = Number(Math.max(0, rawRate).toFixed(4));
+      const totalPrice = Number((unitPrice * qty).toFixed(2));
+      const now = new Date().toISOString();
+
+      const requestItem: MessagingPackRequest = {
+        id: `mreq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        institution_id: instId,
+        institution_name: String(params.institution_name || '').trim().slice(0, 140) || undefined,
+        channel: params.channel,
+        quantity: qty,
+        unit_price_bdt: unitPrice,
+        total_price_bdt: totalPrice,
+        payment_method: String(params.payment_method || 'bKash').trim().slice(0, 40) || 'bKash',
+        trx_id: trxId,
+        sender_number: String(params.sender_number || '').trim().slice(0, 30) || undefined,
+        note: String(params.note || '').trim().slice(0, 260) || undefined,
+        status: 'pending',
+        requested_by: String(params.requested_by || 'Institution Admin').trim().slice(0, 100),
+        requested_at: now,
+      };
+
+      store.pack_requests.unshift(requestItem);
+      store.pack_requests = pruneFairByInstitution(store.pack_requests, 100, 1000);
+      store.updated_at = now;
+      await persistStore();
+      return { ...requestItem };
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
+    }
+  });
+}
+
+export async function approveMessagingPackRequest(params: {
+  request_id: string;
+  unit_price_bdt?: number;
+  auto_enable?: boolean;
+  review_note?: string;
+  actor: string;
+}): Promise<{
+  request: MessagingPackRequest;
+  quota: InstitutionMessagingQuota;
+  entry: MessagingCreditLedgerEntry;
+}> {
+  return withKeyLock(LOCK_KEY, async () => {
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const reqId = String(params.request_id || '').trim();
+      const list = Array.isArray(store.pack_requests) ? store.pack_requests : [];
+      const target = list.find((r) => r.id === reqId);
+      if (!target) {
+        const err = new Error('প্যাক রিকোয়েস্টটি পাওয়া যায়নি।') as Error & { statusCode?: number };
+        err.statusCode = 404;
+        throw err;
+      }
+      if (target.status !== 'pending') {
+        const err = new Error('এই রিকোয়েস্টটি ইতিমধ্যে প্রক্রিয়াকরণ করা হয়েছে।') as Error & { statusCode?: number };
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const rawRate =
+        params.unit_price_bdt !== undefined ? Number(params.unit_price_bdt) : Number(target.unit_price_bdt);
+      if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100) {
+        throw new Error('প্রতি মেসেজের দর অবশ্যই ০ থেকে ১০০ টাকার মধ্যে হতে হবে।');
+      }
+      const unitPrice = Number(rawRate.toFixed(4));
+      const totalPrice = Number((unitPrice * target.quantity).toFixed(2));
+      const quota = ensureInstitutionQuotaSync(target.institution_id);
+      const shouldAutoEnable = params.auto_enable !== false;
+
+      let balanceAfter = 0;
+      if (target.channel === 'sms') {
+        quota.sms_total_allocated += target.quantity;
+        quota.sms_remaining += target.quantity;
+        if (shouldAutoEnable) quota.sms_enabled = true;
+        balanceAfter = quota.sms_remaining;
+      } else {
+        quota.whatsapp_total_allocated += target.quantity;
+        quota.whatsapp_remaining += target.quantity;
+        if (shouldAutoEnable) quota.whatsapp_enabled = true;
+        balanceAfter = quota.whatsapp_remaining;
+      }
+
+      const now = new Date().toISOString();
+      const actorName = String(params.actor || 'Super Admin').trim().slice(0, 100);
+      quota.updated_at = now;
+      quota.updated_by = actorName;
+
+      const reviewNote = String(params.review_note || '').trim().slice(0, 220);
+      const ledgerNote = [
+        `${target.payment_method} TrxID: ${target.trx_id}`,
+        target.sender_number ? `প্রেরক: ${target.sender_number}` : '',
+        reviewNote || target.note || `${target.channel === 'sms' ? 'SMS' : 'WhatsApp'} প্যাক অনুমোদন`,
+      ]
+        .filter(Boolean)
+        .join(' • ')
+        .slice(0, 300);
+
+      const entry: MessagingCreditLedgerEntry = {
+        id: `mled-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        institution_id: quota.institution_id,
+        channel: target.channel,
+        type: 'purchase',
+        quantity: target.quantity,
+        unit_price_bdt: unitPrice,
+        total_price_bdt: totalPrice,
+        note: ledgerNote,
+        balance_after: balanceAfter,
+        performed_by: actorName,
+        created_at: now,
+      };
+
+      store.ledger.unshift(entry);
+      if (store.ledger.length > 5000) {
+        store.ledger = store.ledger.slice(0, 5000);
+      }
+
+      target.unit_price_bdt = unitPrice;
+      target.total_price_bdt = totalPrice;
+      target.status = 'approved';
+      target.reviewed_by = actorName;
+      target.reviewed_at = now;
+      target.review_note = reviewNote || 'অনুমোদিত ও ক্রেডিট যুক্ত হয়েছে';
+      target.ledger_entry_id = entry.id;
+
+      store.updated_at = now;
+      store.updated_by = actorName;
+      await persistStore();
+      return { request: { ...target }, quota: { ...quota }, entry };
+    } catch (err) {
+      restoreStore(prev);
+      throw err;
+    }
+  });
+}
+
+export async function rejectMessagingPackRequest(params: {
+  request_id: string;
+  review_note?: string;
+  actor: string;
+}): Promise<MessagingPackRequest> {
+  return withKeyLock(LOCK_KEY, async () => {
+    await ensureMessagingControlHydrated(true);
+    const prev = snapshotStore();
+    try {
+      const reqId = String(params.request_id || '').trim();
+      const list = Array.isArray(store.pack_requests) ? store.pack_requests : [];
+      const target = list.find((r) => r.id === reqId);
+      if (!target) {
+        const err = new Error('প্যাক রিকোয়েস্টটি পাওয়া যায়নি।') as Error & { statusCode?: number };
+        err.statusCode = 404;
+        throw err;
+      }
+      if (target.status !== 'pending') {
+        const err = new Error('এই রিকোয়েস্টটি ইতিমধ্যে প্রক্রিয়াকরণ করা হয়েছে।') as Error & { statusCode?: number };
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const now = new Date().toISOString();
+      const actorName = String(params.actor || 'Super Admin').trim().slice(0, 100);
+      target.status = 'rejected';
+      target.reviewed_by = actorName;
+      target.reviewed_at = now;
+      target.review_note = String(params.review_note || '').trim().slice(0, 240) || 'পেমেন্ট যাচাই করা যায়নি';
+      store.updated_at = now;
+      store.updated_by = actorName;
+      await persistStore();
+      return { ...target };
     } catch (err) {
       restoreStore(prev);
       throw err;

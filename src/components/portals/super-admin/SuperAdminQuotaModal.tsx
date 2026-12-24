@@ -37,22 +37,47 @@ export const SuperAdminQuotaModal: React.FC<SuperAdminQuotaModalProps> = ({
   const [quantity, setQuantity] = useState<string>('1000');
   const [unitPrice, setUnitPrice] = useState<string>(String(defaultSmsRate || 0.35));
   const [note, setNote] = useState<string>('');
+  const [autoEnable, setAutoEnable] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const isChannelEnabled =
+    channel === 'sms' ? Boolean(currentQuota?.sms_enabled) : Boolean(currentQuota?.whatsapp_enabled);
+
+  // Reset full form only when modal opens or target institution changes
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
     setNote('');
     setQuantity('1000');
     setOpType('purchase');
-    setUnitPrice(String(channel === 'sms' ? defaultSmsRate || 0.35 : defaultWaRate || 0.65));
-  }, [isOpen, institutionId, defaultSmsRate, defaultWaRate, channel]);
+    setChannel('sms');
+    setAutoEnable(!currentQuota?.sms_enabled);
+  }, [isOpen, institutionId]);
+
+  // Sync only default rate & auto-enable suggestion when switching channel
+  useEffect(() => {
+    if (!isOpen) return;
+    const rate =
+      channel === 'sms'
+        ? Number.isFinite(defaultSmsRate)
+          ? defaultSmsRate
+          : 0.35
+        : Number.isFinite(defaultWaRate)
+        ? defaultWaRate
+        : 0.65;
+    setUnitPrice(String(rate));
+    const enabledForChannel =
+      channel === 'sms' ? Boolean(currentQuota?.sms_enabled) : Boolean(currentQuota?.whatsapp_enabled);
+    setAutoEnable(!enabledForChannel);
+  }, [isOpen, channel, defaultSmsRate, defaultWaRate, currentQuota?.sms_enabled, currentQuota?.whatsapp_enabled]);
 
   if (!isOpen) return null;
 
   const qtyNum = Math.floor(Number(quantity) || 0);
-  const rateNum = opType === 'purchase' ? Math.max(0, Number(unitPrice) || 0) : 0;
+  const trimmedRate = unitPrice.trim();
+  const parsedRate = trimmedRate === '' ? NaN : Number(trimmedRate);
+  const rateNum = opType === 'purchase' && Number.isFinite(parsedRate) ? Math.max(0, parsedRate) : 0;
   const totalBdt = Number((qtyNum * rateNum).toFixed(2));
   const currentBal =
     channel === 'sms'
@@ -68,6 +93,10 @@ export const SuperAdminQuotaModal: React.FC<SuperAdminQuotaModalProps> = ({
       setErrorMsg('অন্তত ১ বা তার বেশি বৈধ পরিমাণ লিখুন।');
       return;
     }
+    if (opType === 'purchase' && (trimmedRate === '' || !Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100)) {
+      setErrorMsg('প্রতি মেসেজের দর অবশ্যই ০ থেকে ১০০ টাকার মধ্যে হতে হবে।');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await fetchWithAuthRetry(
@@ -79,7 +108,8 @@ export const SuperAdminQuotaModal: React.FC<SuperAdminQuotaModalProps> = ({
             channel,
             type: opType,
             quantity: qtyNum,
-            ...(opType === 'purchase' ? { unit_price_bdt: rateNum, total_price_bdt: totalBdt } : {}),
+            ...(opType === 'purchase' ? { unit_price_bdt: rateNum } : {}),
+            ...(opType !== 'deduction' && !isChannelEnabled ? { auto_enable: autoEnable } : {}),
             note:
               note.trim() ||
               (opType === 'purchase'
@@ -104,8 +134,12 @@ export const SuperAdminQuotaModal: React.FC<SuperAdminQuotaModalProps> = ({
           detail: { institution_id: institutionId, quota: updatedQuota },
         })
       );
+      const enabledNotice =
+        opType !== 'deduction' && !isChannelEnabled && autoEnable
+          ? ' ও সার্ভিস চালু করা হয়েছে'
+          : '';
       showToast(
-        `${institutionName}-এর ${channel === 'sms' ? 'SMS' : 'WhatsApp'} কোটা হালনাগাদ হয়েছে (নতুন বাকি: ${
+        `${institutionName}-এর ${channel === 'sms' ? 'SMS' : 'WhatsApp'} কোটা হালনাগাদ${enabledNotice} (নতুন বাকি: ${
           channel === 'sms' ? updatedQuota.sms_remaining : updatedQuota.whatsapp_remaining
         })।`,
         'success'
@@ -276,6 +310,26 @@ export const SuperAdminQuotaModal: React.FC<SuperAdminQuotaModalProps> = ({
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
             />
           </div>
+
+          {/* Auto-enable channel toggle when currently disabled */}
+          {opType !== 'deduction' && !isChannelEnabled && (
+            <label className="flex items-start gap-2.5 p-3 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/30 text-xs cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoEnable}
+                onChange={(e) => setAutoEnable(e.target.checked)}
+                className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+              />
+              <div>
+                <div className="font-bold text-emerald-800 dark:text-emerald-300">
+                  সাথে সাথে এই প্রতিষ্ঠানের {channel === 'sms' ? 'SMS' : 'WhatsApp'} সার্ভিস চালু করুন
+                </div>
+                <div className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 mt-0.5">
+                  বর্তমানে এই প্রতিষ্ঠানের {channel === 'sms' ? 'SMS' : 'WhatsApp'} সার্ভিস বন্ধ আছে। এটি টিক দিলে ক্রেডিট যোগ হওয়ার সাথে সাথেই মেসেজ পাঠানো সচল হয়ে যাবে।
+                </div>
+              </div>
+            </label>
+          )}
 
           {/* Projection Bar */}
           <div className="flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs">

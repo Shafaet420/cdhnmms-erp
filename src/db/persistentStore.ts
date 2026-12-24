@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { isDemoSeedEnabled } from '../utils/seedPolicy.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const writeQueues = new Map<string, Promise<void>>();
@@ -31,7 +32,7 @@ export function loadCollectionSync<T>(collectionName: string, seedData: T[]): T[
   } catch (err) {
     console.error(`[PersistentStore] Failed to load ${collectionName}, using seed data:`, err);
   }
-  return [...seedData];
+  return isDemoSeedEnabled() ? [...seedData] : [];
 }
 
 /**

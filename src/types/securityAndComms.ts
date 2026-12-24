@@ -132,14 +132,36 @@ export interface WhatsAppDeliveryLog {
 
 export interface OfflineSyncQueueItem {
   id: string;
-  entity_type: 'attendance' | 'student' | 'fee' | 'admission' | 'mark';
-  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'BULK_ATTENDANCE';
+  entity_type:
+    | 'attendance'
+    | 'student'
+    | 'teacher'
+    | 'staff'
+    | 'fee'
+    | 'fee_payment'
+    | 'transaction'
+    | 'admission'
+    | 'exam'
+    | 'mark'
+    | 'diary'
+    | 'diary_interaction'
+    | 'notice'
+    | 'performance'
+    | 'cms_event'
+    | 'cms_media'
+    | 'settings'
+    | string;
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'PATCH' | 'BULK_ATTENDANCE';
   summary_bn: string;
   payload: any;
+  endpoint?: string;
+  method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  institution_id?: string;
   created_at: string;
   synced: boolean;
   synced_at?: string;
   retry_count: number;
+  last_error?: string;
 }
 
 export interface PortalNotification {
@@ -293,7 +315,32 @@ export interface ConversationThread {
 export type MessagingChannel = 'sms' | 'whatsapp';
 export type MessagingLedgerType = 'purchase' | 'allocation' | 'deduction' | 'adjustment';
 
-export interface GlobalMasterSmsConfigPublic {
+export type SmsHttpMethod = 'POST' | 'GET';
+export type SmsRequestFormat = 'json' | 'form' | 'query';
+export type SmsAuthMode = 'bearer' | 'header' | 'body' | 'query';
+export type SmsPhoneFormat = '880' | '01' | '+880';
+export type SmsBulkMode = 'none' | 'comma' | 'plus' | 'json_array' | 'json_messages';
+
+export interface SmsDynamicProfile {
+  bulk_endpoint?: string;
+  balance_endpoint?: string;
+  http_method?: SmsHttpMethod;
+  request_format?: SmsRequestFormat;
+  auth_mode?: SmsAuthMode;
+  auth_header_name?: string;
+  auth_param_name?: string;
+  to_field?: string;
+  message_field?: string;
+  sender_field?: string;
+  phone_format?: SmsPhoneFormat;
+  bulk_mode?: SmsBulkMode;
+  payload_template?: string;
+  extra_params?: string;
+  success_key?: string;
+  success_value?: string;
+}
+
+export interface GlobalMasterSmsConfigPublic extends SmsDynamicProfile {
   provider: string;
   sender_id: string;
   api_endpoint: string;
@@ -357,9 +404,35 @@ export interface MessagingCreditLedgerEntry {
   created_at: string;
 }
 
+export type MessagingPackRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface MessagingPackRequest {
+  id: string;
+  institution_id: string;
+  institution_name?: string;
+  channel: MessagingChannel;
+  quantity: number;
+  unit_price_bdt: number;
+  total_price_bdt: number;
+  payment_method: 'bKash' | 'Nagad' | 'Rocket' | 'Bank' | 'Cash' | string;
+  trx_id: string;
+  sender_number?: string;
+  note?: string;
+  status: MessagingPackRequestStatus;
+  requested_by: string;
+  requested_at: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  review_note?: string;
+  ledger_entry_id?: string;
+}
+
 export interface TenantMessagingSummary {
   quota: InstitutionMessagingQuota;
   ledger: MessagingCreditLedgerEntry[];
+  pack_requests?: MessagingPackRequest[];
+  sms_default_rate_bdt?: number;
+  whatsapp_default_rate_bdt?: number;
   global_sms_enabled: boolean;
   global_whatsapp_enabled: boolean;
   sms_configured: boolean;
@@ -367,4 +440,3 @@ export interface TenantMessagingSummary {
   sms_provider_label: string;
   whatsapp_sender_label: string;
 }
-

@@ -13,6 +13,7 @@ import {
   initialAuditLogs,
   initialSMSQueue,
 } from '../mock/initialData';
+import { isDemoSeedEnabled } from '../utils/seedPolicy';
 import { ERPContextType } from './modules/types';
 import { useUINavigationModule } from './modules/useUINavigationModule';
 import { useTenantState, useTenantActions } from './modules/useTenantModule';
@@ -216,6 +217,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeInstitutionId,
     institution,
     institutions,
+    isOnline,
     currentUserRole,
     currentUserRoles,
     addAuditLog,
@@ -223,6 +225,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast,
     addPortalNotification,
     sendSMSNotification,
+    setOfflineSyncQueue,
   });
   const {
     setAllWebsiteConfigs,
@@ -356,6 +359,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const resetToDefaults = useCallback(() => {
     if (!isSuperAdminUser) {
       showToast('ফ্যাক্টরি রিসেট করার অনুমতি শুধুমাত্র সুপার অ্যাডমিনের রয়েছে।', 'error');
+      return;
+    }
+    if (!isDemoSeedEnabled()) {
+      showToast('প্রোডাকশন মোডে ডেমো ডাটা দিয়ে ফ্যাক্টরি রিসেট বন্ধ রাখা হয়েছে। নিরাপদ পুনরুদ্ধারের জন্য ব্যাকআপ স্ন্যাপশট ব্যবহার করুন।', 'warning');
       return;
     }
     addAuditLog('OVERRIDE', 'SYSTEM_CORE', 'FACTORY_RESET', 'সিস্টেমের সকল ডেটা ফ্যাক্টরি সেটিংসে রিসেট করা হয়েছে।', {

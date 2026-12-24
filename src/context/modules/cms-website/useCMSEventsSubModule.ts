@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { safeStorage, getApiHeaders, fetchWithAuthRetry } from '../../../utils/safeStorage';
-import { Institution, UserRole, CMSNewsEvent } from '../../../types';
+import { Institution, UserRole, CMSNewsEvent, OfflineSyncQueueItem } from '../../../types';
 import { initialNewsEvents } from '../../../mock/initialData';
 import { AddAuditLogFn } from '../types';
 import { loadMultiTenantCmsList } from './cmsWebsiteHelpers';
@@ -8,20 +8,46 @@ import { loadMultiTenantCmsList } from './cmsWebsiteHelpers';
 interface UseCMSEventsSubModuleParams {
   activeInstitutionId: string;
   institution: Institution;
+  isOnline?: boolean;
   currentUserRole: UserRole;
   currentUserRoles: UserRole[];
   addAuditLog: AddAuditLogFn;
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useCMSEventsSubModule({
   activeInstitutionId,
   institution,
+  isOnline,
   currentUserRole,
   currentUserRoles,
   addAuditLog,
   showToast,
+  setOfflineSyncQueue,
 }: UseCMSEventsSubModuleParams) {
+  const isDeviceOnline = useCallback(
+    () => isOnline !== false && (typeof navigator === 'undefined' || navigator.onLine),
+    [isOnline]
+  );
+
+  const enqueueEventOffline = useCallback(
+    (item: Omit<OfflineSyncQueueItem, 'id' | 'created_at' | 'synced' | 'retry_count'>) => {
+      if (!setOfflineSyncQueue) return;
+      setOfflineSyncQueue((prev) => [
+        ...prev,
+        {
+          ...item,
+          id: `q-ev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          created_at: new Date().toISOString(),
+          synced: false,
+          retry_count: 0,
+        },
+      ]);
+    },
+    [setOfflineSyncQueue]
+  );
+
   const [allNewsEvents, setAllNewsEvents] = useState<CMSNewsEvent[]>(() =>
     loadMultiTenantCmsList('cdhnms_all_news_events', 'cdhnms_news_events', initialNewsEvents)
   );
@@ -60,28 +86,30 @@ export function useCMSEventsSubModule({
         institution_id: currentInstId,
       };
       let syncedToServer = false;
-      try {
-        const res = await fetchWithAuthRetry(
-          '/api/cms/events',
-          {
-            method: 'POST',
-            headers: getApiHeaders(currentInstId, { 'Content-Type': 'application/json' }),
-            body: JSON.stringify(draftEvent),
-          },
-          currentInstId
-        );
-        const resData = await res.json().catch(() => ({}));
-        if (res.ok) {
-          syncedToServer = true;
-          if (resData?.success && resData.data?.id) {
-            eventId = resData.data.id.toString();
+      if (isDeviceOnline()) {
+        try {
+          const res = await fetchWithAuthRetry(
+            '/api/cms/events',
+            {
+              method: 'POST',
+              headers: getApiHeaders(currentInstId, { 'Content-Type': 'application/json' }),
+              body: JSON.stringify(draftEvent),
+            },
+            currentInstId
+          );
+          const resData = await res.json().catch(() => ({}));
+          if (res.ok) {
+            syncedToServer = true;
+            if (resData?.success && resData.data?.id) {
+              eventId = resData.data.id.toString();
+            }
+          } else if (res.status >= 400 && res.status < 500) {
+            showToast(resData?.error || resData?.message || 'ইভেন্ট সংরক্ষণে সার্ভার অনুমোদন পাওয়া যায়নি।', 'error');
+            return;
           }
-        } else if (res.status >= 400 && res.status < 500) {
-          showToast(resData?.error || resData?.message || 'ইভেন্ট সংরক্ষণে সার্ভার অনুমোদন পাওয়া যায়নি।', 'error');
-          return;
+        } catch (e) {
+          console.warn('Backend event sync queued offline:', e);
         }
-      } catch (e) {
-        console.warn('Backend event sync fallback used:', e);
       }
 
       const newItem: CMSNewsEvent = {
@@ -90,15 +118,35 @@ export function useCMSEventsSubModule({
         institution_id: currentInstId,
         is_published: (data as any).is_published !== false,
       } as CMSNewsEvent;
+      if (!syncedToServer) {
+        enqueueEventOffline({
+          entity_type: 'cms_event',
+          action: 'CREATE',
+          endpoint: '/api/cms/events',
+          method: 'POST',
+          institution_id: currentInstId,
+          summary_bn: `নতুন ইভেন্ট: ${newItem.title}`,
+          payload: { ...draftEvent, id: eventId },
+        });
+      }
       setAllNewsEvents((prev) => [newItem, ...prev]);
       addAuditLog('CREATE', 'CMS_NEWS', newItem.id, `নতুন সংবাদ/ইভেন্ট প্রকাশিত: ${newItem.title}`);
       if (syncedToServer) {
         showToast('ইভেন্ট সফলভাবে সার্ভারে প্রকাশিত হয়েছে।', 'success');
       } else {
-        showToast('সার্ভার সংযোগ না থাকায় ইভেন্টটি লোকাল স্টোরেজে সংরক্ষিত হয়েছে।', 'warning');
+        showToast('অফলাইন মোডে ইভেন্ট সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
       }
     },
-    [currentUserRole, currentUserRoles, activeInstitutionId, institution.id, addAuditLog, showToast]
+    [
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId,
+      institution.id,
+      addAuditLog,
+      showToast,
+      isDeviceOnline,
+      enqueueEventOffline,
+    ]
   );
 
   const updateNewsEvent = useCallback(
@@ -119,6 +167,25 @@ export function useCMSEventsSubModule({
       setAllNewsEvents((prev) =>
         prev.map((item) => (item.id === id ? { ...item, ...updated, institution_id: targetInst } : item))
       );
+
+      const queueUpdate = () => {
+        enqueueEventOffline({
+          entity_type: 'cms_event',
+          action: 'UPDATE',
+          endpoint: `/api/cms/events/${encodeURIComponent(id)}`,
+          method: 'PUT',
+          institution_id: targetInst,
+          summary_bn: `ইভেন্ট আপডেট: ${nextEvent.title || id}`,
+          payload: nextEvent,
+        });
+        showToast('অফলাইন মোডে ইভেন্ট আপডেট সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      };
+
+      if (!isDeviceOnline()) {
+        queueUpdate();
+        return;
+      }
+
       fetchWithAuthRetry(
         `/api/cms/events/${encodeURIComponent(id)}`,
         {
@@ -138,16 +205,26 @@ export function useCMSEventsSubModule({
               setAllNewsEvents(prevSnapshot);
               showToast(errJson?.error || errJson?.message || 'ইভেন্ট আপডেট অনুমোদিত হয়নি।', 'error');
             } else {
-              showToast('সার্ভারে সিঙ্ক হয়নি; পরিবর্তনটি লোকালি সংরক্ষিত রয়েছে।', 'warning');
+              queueUpdate();
             }
           }
         })
         .catch((err) => {
-          console.warn('CMS event update sync fallback:', err);
-          showToast('সার্ভার সংযোগ না থাকায় ইভেন্টটি লোকালি আপডেট হয়েছে।', 'warning');
+          console.warn('CMS event update queued offline:', err);
+          queueUpdate();
         });
     },
-    [currentUserRole, currentUserRoles, activeInstitutionId, institution.id, allNewsEvents, addAuditLog, showToast]
+    [
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId,
+      institution.id,
+      allNewsEvents,
+      addAuditLog,
+      showToast,
+      isDeviceOnline,
+      enqueueEventOffline,
+    ]
   );
 
   const deleteNewsEvent = useCallback(
@@ -162,6 +239,25 @@ export function useCMSEventsSubModule({
       const prevSnapshot = allNewsEvents;
       setAllNewsEvents((prev) => prev.filter((item) => item.id !== id));
       const delInstId = target?.institution_id || currentInstId;
+
+      const queueDelete = () => {
+        enqueueEventOffline({
+          entity_type: 'cms_event',
+          action: 'DELETE',
+          endpoint: `/api/cms/events/${encodeURIComponent(id)}`,
+          method: 'DELETE',
+          institution_id: delInstId,
+          summary_bn: `ইভেন্ট মুছে ফেলা: ${target?.title || id}`,
+          payload: { id, institution_id: delInstId },
+        });
+        showToast('অফলাইন মোডে ইভেন্ট মুছে ফেলা হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      };
+
+      if (!isDeviceOnline()) {
+        queueDelete();
+        return;
+      }
+
       fetchWithAuthRetry(
         `/api/cms/events/${encodeURIComponent(id)}`,
         {
@@ -182,16 +278,26 @@ export function useCMSEventsSubModule({
               setAllNewsEvents(prevSnapshot);
               showToast(errJson?.error || errJson?.message || 'ইভেন্ট মুছে ফেলার অনুমতি পাওয়া যায়নি।', 'error');
             } else {
-              showToast('সার্ভারে সিঙ্ক হয়নি; ইভেন্টটি লোকালি মুছে ফেলা হয়েছে।', 'warning');
+              queueDelete();
             }
           }
         })
         .catch((err) => {
-          console.warn('CMS event delete sync fallback:', err);
-          showToast('সার্ভার সংযোগ না থাকায় ইভেন্টটি লোকালি মুছে ফেলা হয়েছে।', 'warning');
+          console.warn('CMS event delete queued offline:', err);
+          queueDelete();
         });
     },
-    [currentUserRole, currentUserRoles, activeInstitutionId, institution.id, allNewsEvents, addAuditLog, showToast]
+    [
+      currentUserRole,
+      currentUserRoles,
+      activeInstitutionId,
+      institution.id,
+      allNewsEvents,
+      addAuditLog,
+      showToast,
+      isDeviceOnline,
+      enqueueEventOffline,
+    ]
   );
 
   return {

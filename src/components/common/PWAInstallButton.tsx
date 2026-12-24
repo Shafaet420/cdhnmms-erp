@@ -1,6 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Smartphone, WifiOff, X, Share, PlusSquare, CheckCircle2 } from 'lucide-react';
+import {
+  Download,
+  Smartphone,
+  WifiOff,
+  X,
+  Share,
+  PlusSquare,
+  CheckCircle2,
+  RefreshCw,
+  ChevronUp,
+  ChevronDown,
+  CloudUpload,
+} from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -84,14 +96,133 @@ export function useOnlineStatus() {
 }
 
 export const OfflineIndicator: React.FC = () => {
-  const isOnline = useOnlineStatus();
+  const browserOnline = useOnlineStatus();
+  const {
+    isOnline: erpOnline,
+    offlineSyncQueue = [],
+    syncOfflineQueue,
+    activeInstitutionId,
+    institution,
+    currentUserRole,
+    currentUserRoles = [],
+  } = useERP();
 
-  if (isOnline) return null;
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  const effectiveOnline = browserOnline && erpOnline !== false;
+  const isSuperAdmin =
+    currentUserRole === 'super_admin' ||
+    (Array.isArray(currentUserRoles) && currentUserRoles.includes('super_admin'));
+  const currentInstId = activeInstitutionId || institution?.id || 'inst-001';
+
+  const pendingItems = useMemo(() => {
+    return (offlineSyncQueue || []).filter((item: any) => {
+      if (!item || item.synced) return false;
+      if (isSuperAdmin) return true;
+      const itemInstId =
+        item.institution_id ||
+        item.payload?.institution_id ||
+        (Array.isArray(item.payload) ? item.payload[0]?.institution_id : undefined) ||
+        (Array.isArray(item.payload?.records) ? item.payload.records[0]?.institution_id : undefined) ||
+        currentInstId;
+      return itemInstId === currentInstId;
+    });
+  }, [offlineSyncQueue, isSuperAdmin, currentInstId]);
+
+  if (effectiveOnline && pendingItems.length === 0) return null;
+
+  const handleManualSync = async () => {
+    if (!effectiveOnline || isSyncingNow || !syncOfflineQueue) return;
+    setIsSyncingNow(true);
+    try {
+      await syncOfflineQueue(true);
+    } finally {
+      setIsSyncingNow(false);
+    }
+  };
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2.5 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white shadow-xl border border-amber-400 animate-in fade-in slide-in-from-bottom-3 no-print">
-      <WifiOff className="w-4 h-4 shrink-0 animate-pulse" />
-      <span>অফলাইন মোড সক্রিয় — ক্যাশকৃত ডেটা ব্যবহৃত হচ্ছে, ইন্টারনেট ফিরলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে।</span>
+    <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2 max-w-[calc(100vw-2rem)] no-print">
+      {isExpanded && pendingItems.length > 0 && (
+        <div className="w-80 max-w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-2">
+          <div className="flex items-center justify-between px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+              সিঙ্কের অপেক্ষায় ({pendingItems.length}টি)
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsExpanded(false)}
+              className="p-1 rounded-md text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-700 cursor-pointer"
+              aria-label="বন্ধ করুন"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+            {pendingItems.slice(0, 15).map((item) => (
+              <div key={item.id} className="px-3.5 py-2 text-[11px]">
+                <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                  {item.summary_bn || item.entity_type}
+                </div>
+                {item.last_error ? (
+                  <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5 truncate">
+                    অপেক্ষমাণ: {item.last_error}
+                  </div>
+                ) : (
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    অনলাইনে এলে অটো সিঙ্ক হবে
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!effectiveOnline ? (
+        <div className="flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-xl border border-amber-400 animate-in fade-in slide-in-from-bottom-3">
+          <WifiOff className="w-4 h-4 shrink-0 animate-pulse" />
+          <span>
+            অফলাইন মোড সক্রিয়
+            {pendingItems.length > 0
+              ? ` — ${pendingItems.length}টি তথ্য জমা আছে, অনলাইনে এলে অটো সিঙ্ক হবে`
+              : ' — ক্যাশকৃত ডেটা ব্যবহৃত হচ্ছে'}
+          </span>
+          {pendingItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setIsExpanded((v) => !v)}
+              className="ml-1 p-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+              title="অপেক্ষমাণ তালিকা দেখুন"
+            >
+              {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xl border border-emerald-500 animate-in fade-in slide-in-from-bottom-3">
+          <CloudUpload className="w-4 h-4 shrink-0" />
+          <span>{pendingItems.length}টি অফলাইন তথ্য সিঙ্ক বাকি</span>
+          <button
+            type="button"
+            onClick={handleManualSync}
+            disabled={isSyncingNow}
+            className="flex items-center gap-1 rounded-lg bg-white text-emerald-800 hover:bg-emerald-50 disabled:opacity-60 px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 ${isSyncingNow ? 'animate-spin' : ''}`} />
+            <span>{isSyncingNow ? 'সিঙ্ক হচ্ছে...' : 'এখনই সিঙ্ক করুন'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsExpanded((v) => !v)}
+            className="p-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+            title="অপেক্ষমাণ তালিকা দেখুন"
+          >
+            {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

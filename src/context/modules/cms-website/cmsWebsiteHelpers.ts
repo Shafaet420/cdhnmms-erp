@@ -1,6 +1,7 @@
 import { Institution, WebsiteConfig } from '../../../types';
 import { safeStorage } from '../../../utils/safeStorage';
 import { initialWebsiteConfig } from '../../../mock/initialData';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 
 export const getInitialWebsiteConfigForInstitution = (inst: Institution): WebsiteConfig => {
   const inst001Slides = Array.isArray(initialWebsiteConfig?.banner_slides)
@@ -94,6 +95,7 @@ export function loadMultiTenantCmsList<T extends { institution_id?: string }>(
   fallbackKey: string | null,
   initialItems: T[]
 ): T[] {
+  const allowSeed = isDemoSeedEnabled();
   const saved = safeStorage.getItem(primaryKey) || (fallbackKey ? safeStorage.getItem(fallbackKey) : null);
   if (saved) {
     try {
@@ -103,10 +105,11 @@ export function loadMultiTenantCmsList<T extends { institution_id?: string }>(
         const hasMulti = parsed.some((item: any) => item.institution_id && item.institution_id !== 'inst-001');
         if (hasMulti) return parsed;
         const inst001Items = parsed.map((item: any) => ({ ...item, institution_id: item.institution_id || 'inst-001' }));
+        if (!allowSeed) return inst001Items;
         const others = initialItems.filter((item) => item.institution_id !== 'inst-001');
         return [...inst001Items, ...others];
       }
     } catch {}
   }
-  return initialItems;
+  return allowSeed ? initialItems : [];
 }

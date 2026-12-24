@@ -12,6 +12,7 @@ import {
   invalidateSettingsBundleCache,
 } from '../../../utils/safeStorage';
 import { initialSeatingPlans } from '../../../mock/initialData';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 
 interface UseSeatingPlansSubModuleParams {
   currentInstId: string;
@@ -35,11 +36,13 @@ export function useSeatingPlansSubModule({
   addAuditLog,
 }: UseSeatingPlansSubModuleParams) {
   const [seatingPlans, setSeatingPlans] = useState<ExamSeatingPlan[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_seating_plans');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          if (!allowSeed) return parsed;
           const savedInsts = new Set(
             parsed.map((p: ExamSeatingPlan) => p.institution_id || 'inst-001')
           );
@@ -50,7 +53,7 @@ export function useSeatingPlansSubModule({
         }
       } catch (e) {}
     }
-    return initialSeatingPlans;
+    return allowSeed ? initialSeatingPlans : [];
   });
 
   useEffect(() => {

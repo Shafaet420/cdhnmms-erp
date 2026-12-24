@@ -4,6 +4,7 @@ import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialTeachers } from '../../../mock/initialData';
 import { resolveInstCode } from '../normalizers';
 import { generateDynamicTeacherId } from '../../../utils/studentIdGenerator';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 import {
   demotePrincipalRole,
   findExistingPrincipalInTenant,
@@ -39,12 +40,13 @@ export function useTeachersSubModule({
   setOfflineSyncQueue,
 }: UsePeopleAcademicParams) {
   const [teachers, setTeachers] = useState<Teacher[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_teachers');
     let parsed: any[] = [];
     try {
-      parsed = saved ? JSON.parse(saved) : initialTeachers;
+      parsed = saved ? JSON.parse(saved) : allowSeed ? initialTeachers : [];
     } catch {
-      parsed = initialTeachers;
+      parsed = allowSeed ? initialTeachers : [];
     }
     const unique: Teacher[] = [];
     const seen = new Set<string>();
@@ -105,7 +107,7 @@ export function useTeachersSubModule({
 
     const deletedTeacherIds = readDeletedSet(DELETED_TEACHER_IDS_KEY);
     const savedTeacherInsts = new Set(unique.map((t) => t.institution_id || 'inst-001'));
-    if (Array.isArray(initialTeachers)) {
+    if (allowSeed && Array.isArray(initialTeachers)) {
       for (const initT of initialTeachers) {
         const initInst = resolveInstCode(initT.institution_id || 'inst-001');
         if (

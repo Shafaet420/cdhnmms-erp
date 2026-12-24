@@ -17,6 +17,8 @@ import { Institution, Student } from '../../../types';
 import { toDialablePhoneNumber } from '../../../utils/phoneUtils';
 import { printElement } from '../../../utils/printUtils';
 import { getDefaultStudentPhoto } from './studentManagementHelpers';
+import { toBengaliDigits } from '../../../utils/numberValidation';
+import { StudentSortMode } from '../../../utils/studentSort';
 
 interface StudentDirectoryHeaderAndTableProps {
   institution: Institution;
@@ -29,6 +31,8 @@ interface StudentDirectoryHeaderAndTableProps {
   setSearchQuery: (val: string) => void;
   selectedClassFilter: string;
   setSelectedClassFilter: (val: string) => void;
+  sortBy: StudentSortMode;
+  setSortBy: (mode: StudentSortMode) => void;
   safePage: number;
   totalPages: number;
   pageSize: number;
@@ -57,6 +61,8 @@ export const StudentDirectoryHeaderAndTable: React.FC<StudentDirectoryHeaderAndT
   setSearchQuery,
   selectedClassFilter,
   setSelectedClassFilter,
+  sortBy,
+  setSortBy,
   safePage,
   totalPages,
   pageSize,
@@ -162,6 +168,16 @@ export const StudentDirectoryHeaderAndTable: React.FC<StudentDirectoryHeaderAndT
               );
             })}
           </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as StudentSortMode)}
+            aria-label="শিক্ষার্থীর ক্রম নির্বাচন"
+            className="px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+          >
+            <option value="roll">ক্রম: রোল নং</option>
+            <option value="id">ক্রম: আইডি নং</option>
+          </select>
         </div>
       </div>
 
@@ -172,7 +188,8 @@ export const StudentDirectoryHeaderAndTable: React.FC<StudentDirectoryHeaderAndT
           {paginatedStudents.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-400">কোনো শিক্ষার্থী পাওয়া যায়নি</div>
           ) : (
-            paginatedStudents.map((std) => {
+            paginatedStudents.map((std, idx) => {
+              const serialNo = toBengaliDigits((safePage - 1) * pageSize + idx + 1);
               const classObj = classes.find((c) => c.id === std.class_id);
               return (
                 <div key={`mob-std-${std.id}`} className="p-4 space-y-3">
@@ -187,8 +204,11 @@ export const StudentDirectoryHeaderAndTable: React.FC<StudentDirectoryHeaderAndT
                         }}
                       />
                       <div className="min-w-0">
-                        <p className="font-bold text-slate-900 dark:text-white text-xs truncate">
-                          {std.name_bn}
+                        <p className="font-bold text-slate-900 dark:text-white text-xs truncate flex items-center gap-1.5">
+                          <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold shrink-0">
+                            {serialNo}
+                          </span>
+                          <span className="truncate">{std.name_bn}</span>
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {classObj?.name_bn || std.class_id} • রোল: {std.roll_no}
@@ -269,6 +289,7 @@ export const StudentDirectoryHeaderAndTable: React.FC<StudentDirectoryHeaderAndT
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700 uppercase tracking-wider text-[11px]">
               <tr>
+                <th className="p-3.5 text-center w-14">ক্রমিক</th>
                 <th className="p-3.5">শিক্ষার্থীর তথ্য ও ছবি</th>
                 <th className="p-3.5">স্টুডেন্ট আইডি</th>
                 <th className="p-3.5">শ্রেণি ও শাখা</th>
@@ -282,15 +303,19 @@ export const StudentDirectoryHeaderAndTable: React.FC<StudentDirectoryHeaderAndT
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
               {paginatedStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-8 text-center text-slate-400">
+                  <td colSpan={9} className="p-8 text-center text-slate-400">
                     কোনো শিক্ষার্থী পাওয়া যায়নি
                   </td>
                 </tr>
               ) : (
-                paginatedStudents.map((std) => {
+                paginatedStudents.map((std, idx) => {
+                  const serialNo = toBengaliDigits((safePage - 1) * pageSize + idx + 1);
                   const classObj = classes.find((c) => c.id === std.class_id);
                   return (
                     <tr key={std.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/40 transition-colors">
+                      <td className="p-3.5 text-center font-bold text-slate-500 dark:text-slate-400">
+                        {serialNo}
+                      </td>
                       <td className="p-3.5 flex items-center gap-3">
                         <img
                           src={std.photo_url || getDefaultStudentPhoto(std.gender)}

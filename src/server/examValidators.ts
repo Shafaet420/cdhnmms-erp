@@ -551,17 +551,23 @@ export function validateAndRecalculateMarksBatch(params: {
 
   const examById = new Map<string, any>();
   (tenantExams || []).forEach((ex: any) => {
-    const id = String(ex?.examId || ex?.metaPayload?.id || ex?.id || '');
-    if (id) examById.set(id, ex);
+    const candidates = [ex?.examId, ex?.metaPayload?.id, ex?.id]
+      .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+      .map((v) => String(v).trim());
+    candidates.forEach((cid) => examById.set(cid, ex));
   });
 
-  // Build lookup map of valid tenant students (both primary record id and student_id code)
+  // Build lookup map of valid tenant students across numeric PK, stable string metaPayload.id, student_id code, and legacy code
   const studentByKey = new Map<string, any>();
   (tenantStudents || []).forEach((s: any) => {
-    const id = String(s?.id || s?.metaPayload?.id || '').trim();
+    const numId = s?.id !== undefined && s?.id !== null ? String(s.id).trim() : '';
+    const metaId = String(s?.metaPayload?.id || '').trim();
     const code = String(s?.student_id || s?.studentId || s?.metaPayload?.student_id || '').trim();
-    if (id) studentByKey.set(id, s);
+    const legacyCode = String(s?.metaPayload?.legacy_student_id || s?.legacy_student_id || '').trim();
+    if (numId) studentByKey.set(numId, s);
+    if (metaId) studentByKey.set(metaId, s);
     if (code) studentByKey.set(code, s);
+    if (legacyCode) studentByKey.set(legacyCode, s);
   });
 
   const subjectById = new Map<string, any>();
@@ -596,7 +602,10 @@ export function validateAndRecalculateMarksBatch(params: {
         error: 'এই পরীক্ষার ফলাফল লকড বা প্রকাশিত আছে। নম্বর পরিবর্তনের আগে পরীক্ষাটি আনলক করুন।',
       };
     }
-    examIds.add(examId);
+    const canonicalExamId = String(
+      targetExam?.examId || targetExam?.metaPayload?.id || examId
+    ).trim();
+    examIds.add(canonicalExamId);
 
     const rawSid = String(raw.student_id || raw.studentId || '').trim();
     const rawRecId = String(raw.student_record_id || raw.alt_student_id || '').trim();
@@ -705,14 +714,15 @@ export function validateAndRecalculateMarksBatch(params: {
       matchedStudent?.metaPayload?.student_id ||
       rawSid ||
       rawRecId;
-    const canonicalRecordId =
-      String(matchedStudent?.id || matchedStudent?.metaPayload?.id || rawRecId || rawSid);
+    const canonicalRecordId = String(
+      matchedStudent?.metaPayload?.id || rawRecId || matchedStudent?.id || rawSid
+    );
 
     recalculated.push({
       ...raw,
       id: raw.id || `mrk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       institution_id: tenantId,
-      exam_id: examId,
+      exam_id: canonicalExamId,
       student_id: String(canonicalStudentCode),
       student_record_id: canonicalRecordId,
       student_name:

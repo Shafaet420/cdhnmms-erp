@@ -1,7 +1,14 @@
 import React, { createContext, useContext, useEffect, useMemo } from 'react';
 import { useERP } from './ERPContext';
 import { useFinance } from './FinanceContext';
-import { getApiHeaders, fetchSettingsBundle, isValidSessionMarker } from '../utils/safeStorage';
+import {
+  safeStorage,
+  getApiHeaders,
+  fetchSettingsBundle,
+  isValidSessionMarker,
+  getInstitutionMutationEpoch,
+  hasInFlightMutation,
+} from '../utils/safeStorage';
 import { ExamMarkItem } from '../types';
 import {
   AcademicContextType,
@@ -215,6 +222,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const examMod = useExamPromotionModule({
     currentInstId,
     institution,
+    isOnline,
     students: peopleMod.students,
     tenantStudents,
     setStudents: peopleMod.setStudents,
@@ -226,6 +234,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     moveToRecycleBin,
     issueDocument,
     issueDocumentsBatch,
+    setOfflineSyncQueue,
   });
 
   const tenantExams = useMemo(
@@ -260,8 +269,12 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         currentUserRole === 'student' || currentUserRole === 'guardian';
 
       try {
+        const mutationEpochBeforeFetch = getInstitutionMutationEpoch(currentInstId);
         const bundleJson = await fetchSettingsBundle(currentInstId);
         if (!isMounted || !bundleJson?.success || !bundleJson?.data) return;
+        const isStaleBundleAfterMutation =
+          hasInFlightMutation(currentInstId) ||
+          getInstitutionMutationEpoch(currentInstId) > mutationEpochBeforeFetch;
         const bundle = bundleJson.data;
 
         if (Array.isArray(bundle.dailyDiaries)) {
@@ -343,22 +356,29 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           });
         }
 
-        if (Array.isArray(bundle.exams)) {
+        if (Array.isArray(bundle.exams) && !isStaleBundleAfterMutation) {
           const mapped = bundle.exams.map((e: any) => {
-            const resolvedStatus = e.metaPayload?.status || e.status || 'Upcoming';
+            const meta = e?.metaPayload && typeof e.metaPayload === 'object' ? e.metaPayload : {};
+            const { metaPayload: _omitMeta, ...flatExam } = e || {};
+            const src = { ...flatExam, ...meta };
+            const resolvedStatus = src.status || 'Upcoming';
             return {
-              ...e.metaPayload,
-              id: e.examId || e.metaPayload?.id || String(e.id),
+              ...src,
+              id: String(e?.examId || meta?.id || e?.id || ''),
               institution_id: currentInstId,
-              title: e.title,
-              term: e.term,
+              title: src.title || src.title_bn || 'পরীক্ষা',
+              title_bn: src.title_bn || src.title || 'পরীক্ষা',
+              term: src.term || src.exam_type || '1st',
+              exam_type: src.exam_type || src.term,
+              start_date: src.start_date || '',
+              end_date: src.end_date || '',
               status: resolvedStatus,
               academic_session:
-                e.metaPayload?.academic_session ||
+                src.academic_session ||
                 institution?.current_session ||
                 String(new Date().getFullYear()),
               approved_by_principal: Boolean(
-                e.metaPayload?.approved_by_principal ?? resolvedStatus === 'Published'
+                src.approved_by_principal ?? resolvedStatus === 'Published'
               ),
             };
           });
@@ -367,24 +387,26 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             const others = prev.filter(
               (e) => (e.institution_id || 'inst-001') !== currentInstId
             );
-            return [...mapped, ...others];
+            const merged = [...mapped, ...others];
+            safeStorage.setItem('cdhnms_exams', JSON.stringify(merged));
+            return merged;
           });
         }
 
-        if (Array.isArray(bundle.examMarks)) {
+        if (Array.isArray(bundle.examMarks) && !isStaleBundleAfterMutation) {
           const isMadrasaInst = isMadrasaCategory(institution?.category);
           const normMarks: ExamMarkItem[] = bundle.examMarks.map((m: any) => {
-            const exactMarks = Number(
-              m.metaPayload?.obtained_marks ?? m.metaPayload?.total_marks ?? m.marks
-            ) || 0;
-            const fullMarks = Number(
-              m.metaPayload?.max_marks ?? m.metaPayload?.full_marks ?? 100
-            ) || 100;
+            const meta = m?.metaPayload && typeof m.metaPayload === 'object' ? m.metaPayload : {};
+            const { metaPayload: _omitMeta, ...flatMark } = m || {};
+            const src = { ...flatMark, ...meta };
+            const exactMarks =
+              Number(src.obtained_marks ?? src.total_marks ?? src.marks ?? m?.marks) || 0;
+            const fullMarks = Number(src.max_marks ?? src.full_marks ?? 100) || 100;
             const passMarks =
-              m.metaPayload?.pass_marks != null
-                ? Number(m.metaPayload.pass_marks)
+              src.pass_marks !== undefined && src.pass_marks !== null
+                ? Number(src.pass_marks)
                 : undefined;
-            const isAbsent = Boolean(m.metaPayload?.is_absent);
+            const isAbsent = Boolean(src.is_absent);
             const canonicalGrade = calculateCanonicalSubjectGrade({
               obtained: exactMarks,
               fullMarks,
@@ -392,28 +414,51 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               isAbsent,
               isMadrasa: isMadrasaInst,
             });
+            const resolvedExamId = String(m?.examId || src.exam_id || '').trim();
+            const resolvedStudentId = String(m?.studentId || src.student_id || '').trim();
+            const resolvedSubjectId = String(m?.subjectId || src.subject_id || '').trim();
+            const hasWritten = src.written_marks !== undefined && src.written_marks !== null;
+            const hasMcq = src.mcq_marks !== undefined && src.mcq_marks !== null;
+            const hasViva =
+              (src.viva_or_practical !== undefined && src.viva_or_practical !== null) ||
+              (src.practical_marks !== undefined && src.practical_marks !== null);
             return {
-              ...m.metaPayload,
-              id: m.metaPayload?.id || String(m.id),
+              ...src,
+              id: String(meta?.id || m?.id || `mrk-${resolvedExamId}-${resolvedStudentId}-${resolvedSubjectId}`),
               institution_id: currentInstId,
-              exam_id: m.examId || m.metaPayload?.exam_id || 'ex-01',
-              student_id: m.studentId || m.metaPayload?.student_id || 'std-001',
-              subject_id: m.subjectId || m.metaPayload?.subject_id || 'sub-1',
+              exam_id: resolvedExamId || 'ex-01',
+              student_id: resolvedStudentId || 'std-001',
+              ...(src.student_record_id ? { student_record_id: String(src.student_record_id) } : {}),
+              subject_id: resolvedSubjectId || 'sub-1',
               marks: exactMarks,
               total_marks: exactMarks,
               obtained_marks: exactMarks,
-              written_marks:
-                m.metaPayload?.written_marks ?? Math.round(exactMarks / 2),
-              viva_or_practical:
-                m.metaPayload?.viva_or_practical ?? Math.floor(exactMarks / 2),
-              grade: m.metaPayload?.grade || canonicalGrade.grade,
-              gpa: m.metaPayload?.gpa ?? canonicalGrade.gpa,
-              subject_name: m.metaPayload?.subject_name || 'বিষয়',
-              student_name: m.metaPayload?.student_name || 'শিক্ষার্থী',
-              roll_no: m.metaPayload?.roll_no || '০১',
+              full_marks: fullMarks,
+              max_marks: fullMarks,
+              ...(passMarks !== undefined ? { pass_marks: passMarks } : {}),
+              written_marks: hasWritten
+                ? Number(src.written_marks) || 0
+                : isAbsent
+                ? 0
+                : Math.round(exactMarks / 2),
+              mcq_marks: hasMcq ? Number(src.mcq_marks) || 0 : 0,
+              viva_or_practical: hasViva
+                ? Number(src.viva_or_practical ?? src.practical_marks) || 0
+                : isAbsent
+                ? 0
+                : Math.floor(exactMarks / 2),
+              is_absent: isAbsent,
+              grade: src.grade || canonicalGrade.grade,
+              gpa:
+                src.gpa !== undefined && src.gpa !== null
+                  ? Number(src.gpa)
+                  : canonicalGrade.gpa,
+              subject_name: src.subject_name || 'বিষয়',
+              student_name: src.student_name || 'শিক্ষার্থী',
+              roll_no: src.roll_no || '',
               class_id:
-                m.metaPayload?.class_id || curriculumMod.classes[0]?.id || 'cls-nurani-1',
-              is_locked: m.metaPayload?.is_locked ?? false,
+                src.class_id || curriculumMod.classes[0]?.id || 'cls-nurani-1',
+              is_locked: Boolean(src.is_locked ?? false),
             };
           });
           examMod.setExamMarks((prev) => {
@@ -421,7 +466,9 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             const others = prev.filter(
               (m) => (m.institution_id || 'inst-001') !== currentInstId
             );
-            return [...normMarks, ...others];
+            const merged = [...normMarks, ...others];
+            safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(merged));
+            return merged;
           });
         }
 
@@ -471,8 +518,13 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     };
     fetchAcademicData();
+    const handleOfflineSynced = () => {
+      if (isMounted) void fetchAcademicData();
+    };
+    window.addEventListener('cdhnms_offline_synced', handleOfflineSynced);
     return () => {
       isMounted = false;
+      window.removeEventListener('cdhnms_offline_synced', handleOfflineSynced);
     };
   }, [activeInstitutionId, institution.id, currentUserDetails?.id, currentSessionId, currentUserRole]);
 

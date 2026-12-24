@@ -9,8 +9,8 @@ interface ExamFormModalsProps {
   setShowEditExamModal: (show: boolean) => void;
   editingExam: any;
   setEditingExam: (exam: any) => void;
-  addExam: (payload: any) => void;
-  updateExam: (id: string, payload: any) => void;
+  addExam: (payload: any) => Promise<any> | any;
+  updateExam: (id: string, payload: any) => Promise<boolean> | void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
@@ -35,6 +35,7 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
   );
   const [newExamStartDate, setNewExamStartDate] = useState('');
   const [newExamEndDate, setNewExamEndDate] = useState('');
+  const [isSubmittingExam, setIsSubmittingExam] = useState(false);
 
   useEffect(() => {
     if (showAddExamModal) {
@@ -63,8 +64,8 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
     }
   }, [editingExam, institution?.current_session]);
 
-  const handleSaveEditExam = () => {
-    if (!editingExam) return;
+  const handleSaveEditExam = async () => {
+    if (!editingExam || isSubmittingExam) return;
     if (!editExamTitleBn.trim()) {
       showToast('পরীক্ষার বাংলা নাম প্রদান করুন।', 'error');
       return;
@@ -73,16 +74,23 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
       showToast('সমাপ্তির তারিখ শুরুর তারিখের আগে হতে পারবে না।', 'warning');
       return;
     }
-    updateExam(editingExam.id, {
-      title_bn: editExamTitleBn.trim(),
-      title: editExamTitleEn.trim() || editExamTitleBn.trim(),
-      exam_type: editExamType as any,
-      academic_session: editExamSession.trim() || institution?.current_session || new Date().getFullYear().toString(),
-      start_date: editExamStartDate,
-      end_date: editExamEndDate,
-    });
-    setShowEditExamModal(false);
-    setEditingExam(null);
+    setIsSubmittingExam(true);
+    try {
+      const ok = await updateExam(editingExam.id, {
+        title_bn: editExamTitleBn.trim(),
+        title: editExamTitleEn.trim() || editExamTitleBn.trim(),
+        exam_type: editExamType as any,
+        academic_session: editExamSession.trim() || institution?.current_session || new Date().getFullYear().toString(),
+        start_date: editExamStartDate,
+        end_date: editExamEndDate,
+      });
+      if (ok !== false) {
+        setShowEditExamModal(false);
+        setEditingExam(null);
+      }
+    } finally {
+      setIsSubmittingExam(false);
+    }
   };
 
   return (
@@ -194,7 +202,9 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
+                disabled={isSubmittingExam}
+                onClick={async () => {
+                  if (isSubmittingExam) return;
                   if (!newExamTitleBn.trim()) {
                     showToast('পরীক্ষার বাংলা নাম প্রদান করুন।', 'error');
                     return;
@@ -204,26 +214,33 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
                     return;
                   }
                   const sess = newExamSession.trim() || institution?.current_session || new Date().getFullYear().toString();
-                  addExam({
-                    institution_id: institution?.id || 'inst-001',
-                    title: newExamTitleEn.trim() || newExamTitleBn.trim(),
-                    title_bn: newExamTitleBn.trim(),
-                    academic_session: sess,
-                    exam_type: newExamType as any,
-                    start_date: newExamStartDate || '',
-                    end_date: newExamEndDate || '',
-                    status: 'Upcoming',
-                    approved_by_principal: false,
-                  });
-                  setNewExamTitleBn('');
-                  setNewExamTitleEn('');
-                  setNewExamStartDate('');
-                  setNewExamEndDate('');
-                  setShowAddExamModal(false);
+                  setIsSubmittingExam(true);
+                  try {
+                    const created = await addExam({
+                      institution_id: institution?.id || 'inst-001',
+                      title: newExamTitleEn.trim() || newExamTitleBn.trim(),
+                      title_bn: newExamTitleBn.trim(),
+                      academic_session: sess,
+                      exam_type: newExamType as any,
+                      start_date: newExamStartDate || '',
+                      end_date: newExamEndDate || '',
+                      status: 'Upcoming',
+                      approved_by_principal: false,
+                    });
+                    if (created) {
+                      setNewExamTitleBn('');
+                      setNewExamTitleEn('');
+                      setNewExamStartDate('');
+                      setNewExamEndDate('');
+                      setShowAddExamModal(false);
+                    }
+                  } finally {
+                    setIsSubmittingExam(false);
+                  }
                 }}
-                className="px-4 py-2 text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-xs"
+                className="px-4 py-2 text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white rounded-xl shadow-xs"
               >
-                পরীক্ষা সংরক্ষণ করুন
+                {isSubmittingExam ? 'সংরক্ষণ হচ্ছে...' : 'পরীক্ষা সংরক্ষণ করুন'}
               </button>
             </div>
           </div>
@@ -341,10 +358,11 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isSubmittingExam}
                 onClick={handleSaveEditExam}
-                className="px-4 py-2 text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-xs"
+                className="px-4 py-2 text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white rounded-xl shadow-xs"
               >
-                হালনাগাদ সংরক্ষণ করুন
+                {isSubmittingExam ? 'সংরক্ষণ হচ্ছে...' : 'হালনাগাদ সংরক্ষণ করুন'}
               </button>
             </div>
           </div>

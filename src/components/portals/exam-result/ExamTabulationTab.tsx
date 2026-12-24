@@ -7,6 +7,8 @@ import {
   TabulationRowItem,
 } from './examResultHelpers';
 import { ExamTabulationAnalytics } from './ExamTabulationAnalytics';
+import { compareStudentsByRollOrId, TabulationSortMode } from '../../../utils/studentSort';
+import { normalizeBengaliDigits, toBengaliDigits } from '../../../utils/numberValidation';
 
 interface ExamTabulationTabProps {
   institution: any;
@@ -39,17 +41,25 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
 }) => {
   const [tabulationSearchQuery, setTabulationSearchQuery] = useState('');
   const [showSubjectBreakdown, setShowSubjectBreakdown] = useState(true);
+  const [tabulationSortBy, setTabulationSortBy] = useState<TabulationSortMode>('merit');
 
   const filteredTabulationData = useMemo(() => {
-    if (!tabulationSearchQuery.trim()) return tabulationData;
-    const q = tabulationSearchQuery.toLowerCase();
-    return tabulationData.filter(
-      (item) =>
-        item.student.name_bn?.toLowerCase().includes(q) ||
-        item.student.roll_no?.includes(q) ||
-        item.student.student_id?.toLowerCase().includes(q)
-    );
-  }, [tabulationData, tabulationSearchQuery]);
+    const base = !tabulationSearchQuery.trim()
+      ? tabulationData
+      : tabulationData.filter((item) => {
+          const rawQ = tabulationSearchQuery.trim().toLowerCase();
+          const normalizedQ = normalizeBengaliDigits(rawQ);
+          const normalizedRoll = normalizeBengaliDigits(String(item.student.roll_no || '')).toLowerCase();
+          return (
+            item.student.name_bn?.toLowerCase().includes(rawQ) ||
+            item.student.name_en?.toLowerCase().includes(rawQ) ||
+            normalizedRoll.includes(normalizedQ) ||
+            item.student.student_id?.toLowerCase().includes(rawQ)
+          );
+        });
+    if (tabulationSortBy === 'merit') return base;
+    return [...base].sort((a, b) => compareStudentsByRollOrId(a.student, b.student, tabulationSortBy));
+  }, [tabulationData, tabulationSearchQuery, tabulationSortBy]);
 
   const selectedExam = exams.find((e) => e.id === selectedExamId);
   const selectedClass = classes.find((c) => c.id === selectedClassId);
@@ -93,7 +103,7 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
             <button
               onClick={() =>
                 exportTabulationCSV({
-                  tabulationData,
+                  tabulationData: filteredTabulationData,
                   classSubjects,
                   selectedExam,
                   selectedClass,
@@ -108,7 +118,7 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
             <button
               onClick={() =>
                 exportTabulationPDF({
-                  tabulationData,
+                  tabulationData: filteredTabulationData,
                   selectedExam,
                   selectedClass,
                   showToast,
@@ -166,6 +176,19 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
                 ))}
               </select>
             </div>
+
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-400 mb-1">সাজানোর ক্রম</label>
+              <select
+                value={tabulationSortBy}
+                onChange={(e) => setTabulationSortBy(e.target.value as TabulationSortMode)}
+                className="px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+              >
+                <option value="merit">মেধাক্রম অনুযায়ী</option>
+                <option value="roll">রোল নং অনুযায়ী</option>
+                <option value="id">আইডি নং অনুযায়ী</option>
+              </select>
+            </div>
           </div>
 
           <div className="w-full sm:w-64">
@@ -221,12 +244,12 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
               {filteredTabulationData.length === 0 ? (
                 <tr>
-                  <td colSpan={showSubjectBreakdown ? classSubjects.length + 7 : 7} className="p-8 text-center text-slate-400 text-xs">
+                  <td colSpan={showSubjectBreakdown ? classSubjects.length + 8 : 8} className="p-8 text-center text-slate-400 text-xs">
                     কোনো ফলাফল পাওয়া যায়নি।
                   </td>
                 </tr>
               ) : (
-                filteredTabulationData.map((item) => (
+                filteredTabulationData.map((item, idx) => (
                   <tr key={item.student.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/40 transition-colors">
                     <td className="p-3 text-center font-bold text-sm">
                       <span
@@ -248,6 +271,9 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
                     </td>
                     <td className="p-3">
                       <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                        <span className="text-slate-500 dark:text-slate-400 font-extrabold">
+                          {toBengaliDigits(idx + 1)}.
+                        </span>
                         <span>{item.student.name_bn}</span>
                         {!item.isFullyEvaluated && item.enteredCount > 0 && (
                           <span

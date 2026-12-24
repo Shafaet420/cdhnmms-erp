@@ -12,6 +12,7 @@ import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialAdmissions } from '../../../mock/initialData';
 import { normalizeBdMobile, normalizeDigitsOnly } from '../../../utils/numberValidation';
 import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 import {
   sanitizeAdmissionsForStorage,
   buildApprovedStudentAndGuardian,
@@ -64,18 +65,20 @@ export function useAdmissionsSubModule({
   setOfflineSyncQueue,
 }: UseAdmissionsSubModuleParams) {
   const [admissions, setAdmissions] = useState<AdmissionApplication[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getJSON<AdmissionApplication[]>('cdhnms_admissions', []);
     if (Array.isArray(saved) && saved.length > 0) {
       const sanitized = saved.map((a) =>
         a.class_id === 'cls-cdt-6' ? { ...a, class_id: 'cls-cdt-01' } : a
       );
+      if (!allowSeed) return sanitized;
       const savedInsts = new Set(sanitized.map((a) => a.institution_id || 'inst-001'));
       const missing = initialAdmissions.filter(
         (a) => !savedInsts.has(a.institution_id || 'inst-001')
       );
       return [...sanitized, ...missing];
     }
-    return initialAdmissions;
+    return allowSeed ? initialAdmissions : [];
   });
 
   useEffect(() => {

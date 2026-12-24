@@ -26,6 +26,7 @@ interface UseAttendanceSubModuleParams {
   currentInstId: string;
   institution: Institution;
   isMadrasa: boolean;
+  isOnline?: boolean;
   students: Student[];
   tenantStudents: Student[];
   teachers: Teacher[];
@@ -74,6 +75,7 @@ export function useAttendanceSubModule({
   currentInstId,
   institution: _institution,
   isMadrasa,
+  isOnline,
   students,
   tenantStudents,
   teachers,
@@ -208,7 +210,8 @@ export function useAttendanceSubModule({
               (t.id === data.person_id || t.teacher_id === data.person_id)
           )
         : undefined;
-    const isOffline = typeof window !== 'undefined' ? !navigator.onLine : false;
+    const isOffline =
+      isOnline === false || (typeof window !== 'undefined' ? !navigator.onLine : false);
 
     const newRecord: AttendanceRecord = {
       ...data,
@@ -219,28 +222,34 @@ export function useAttendanceSubModule({
       synced_at: isOffline ? undefined : new Date().toISOString(),
     };
 
-    if (isOffline) {
-      mergeRecordsIntoState([newRecord], targetInst);
+    const queueSingleOffline = () => {
+      const offlineRec: AttendanceRecord = { ...newRecord, offline_logged: true, synced_at: undefined };
+      mergeRecordsIntoState([offlineRec], targetInst);
       const queueItem: OfflineSyncQueueItem = {
         id: `q-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
         entity_type: 'attendance',
         action: 'CREATE',
+        institution_id: targetInst,
         summary_bn: `একক হাজিরা: ${data.person_id} (${data.status}) - ${data.date}`,
         payload: options?.backdate_override
           ? {
               institution_id: targetInst,
-              records: [newRecord],
+              records: [offlineRec],
               backdate_override: true,
               override_reason: options.override_reason,
             }
-          : [newRecord],
+          : [offlineRec],
         created_at: new Date().toISOString(),
         synced: false,
         retry_count: 0,
       };
-      setOfflineSyncQueue((prev) => [queueItem, ...prev]);
-      showToast('অফলাইন মোডে হাজিরা ডিভাইসে সেভ করা হয়েছে। ইন্টারনেট পেলে সিঙ্ক হবে।', 'info');
+      setOfflineSyncQueue((prev) => [...prev, queueItem]);
+      showToast('অফলাইন মোডে হাজিরা ডিভাইসে সেভ করা হয়েছে। ইন্টারনেট পেলে অটো সিঙ্ক হবে।', 'info');
       return { ok: true, offline: true, savedCount: 1 };
+    };
+
+    if (isOffline) {
+      return queueSingleOffline();
     }
 
     try {
@@ -263,6 +272,9 @@ export function useAttendanceSubModule({
       );
       const json = await res.json().catch(() => null);
       if (!res.ok) {
+        if (res.status >= 500) {
+          return queueSingleOffline();
+        }
         const errMsg = json?.error || 'সার্ভারে হাজিরা সংরক্ষণ অনুমোদিত হয়নি।';
         showToast(errMsg, 'error');
         return {
@@ -273,9 +285,7 @@ export function useAttendanceSubModule({
       }
       mergeRecordsIntoState([newRecord], targetInst);
     } catch {
-      const errMsg = 'নেটওয়ার্ক ত্রুটির কারণে হাজিরা সংরক্ষণ ব্যর্থ হয়েছে।';
-      showToast(errMsg, 'error');
-      return { ok: false, error: errMsg };
+      return queueSingleOffline();
     }
 
     const punchMethod =
@@ -404,7 +414,8 @@ export function useAttendanceSubModule({
     }[],
     options?: AttendanceSaveOptions
   ): Promise<AttendanceSaveResult> => {
-    const isOffline = typeof window !== 'undefined' ? !navigator.onLine : false;
+    const isOffline =
+      isOnline === false || (typeof window !== 'undefined' ? !navigator.onLine : false);
     const targetInst = currentInstId || 'inst-001';
     if (!checkTenantAccess(targetInst, 'হাজিরা সংরক্ষণ')) {
       return { ok: false, error: 'প্রতিষ্ঠান অ্যাক্সেস অনুমোদিত নয়।' };
@@ -430,28 +441,34 @@ export function useAttendanceSubModule({
       synced_at: isOffline ? undefined : new Date().toISOString(),
     }));
 
-    if (isOffline) {
-      mergeRecordsIntoState(batchRecords, targetInst);
+    const queueBatchOffline = () => {
+      const offlineBatch = batchRecords.map((r) => ({ ...r, offline_logged: true, synced_at: undefined }));
+      mergeRecordsIntoState(offlineBatch, targetInst);
       const queueItem: OfflineSyncQueueItem = {
         id: `q-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
         entity_type: 'attendance',
         action: 'CREATE',
-        summary_bn: `ব্যাচ হাজিরা (${batchRecords.length} জন) - ${date}`,
+        institution_id: targetInst,
+        summary_bn: `ব্যাচ হাজিরা (${offlineBatch.length} জন) - ${date}`,
         payload: options?.backdate_override
           ? {
               institution_id: targetInst,
-              records: batchRecords,
+              records: offlineBatch,
               backdate_override: true,
               override_reason: options.override_reason || '',
             }
-          : batchRecords,
+          : offlineBatch,
         created_at: new Date().toISOString(),
         synced: false,
         retry_count: 0,
       };
-      setOfflineSyncQueue((prev) => [queueItem, ...prev]);
-      showToast(`অফলাইন মোডে ${records.length} জনের হাজিরা ডিভাইসে সেভ করা হয়েছে। ইন্টারনেট পেলে সিঙ্ক হবে।`, 'info');
-      return { ok: true, offline: true, savedCount: batchRecords.length };
+      setOfflineSyncQueue((prev) => [...prev, queueItem]);
+      showToast(`অফলাইন মোডে ${records.length} জনের হাজিরা ডিভাইসে সেভ করা হয়েছে। ইন্টারনেট পেলে অটো সিঙ্ক হবে।`, 'info');
+      return { ok: true, offline: true, savedCount: offlineBatch.length };
+    };
+
+    if (isOffline) {
+      return queueBatchOffline();
     }
 
     try {
@@ -470,6 +487,9 @@ export function useAttendanceSubModule({
       );
       const json = await res.json().catch(() => null);
       if (!res.ok) {
+        if (res.status >= 500) {
+          return queueBatchOffline();
+        }
         const errMsg = json?.error || 'সার্ভারে হাজিরা সংরক্ষণ করা যায়নি।';
         showToast(errMsg, 'error');
         return {
@@ -534,9 +554,7 @@ export function useAttendanceSubModule({
       );
       return { ok: true, savedCount: batchRecords.length };
     } catch {
-      const errMsg = 'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন থাকায় হাজিরা সংরক্ষণ হয়নি।';
-      showToast(errMsg, 'error');
-      return { ok: false, error: errMsg };
+      return queueBatchOffline();
     }
   };
 

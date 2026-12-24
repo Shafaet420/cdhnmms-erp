@@ -7,6 +7,7 @@ import {
   withSequenceHeal,
   handleSqlWriteError,
   handleSqlWriteErrorWithRollback,
+  ensureDecimalFinanceColumns,
 } from './index.ts';
 import { exams, examMarks } from './schema.ts';
 import { initialExams, initialMarks } from '../mock/initialData.ts';
@@ -116,8 +117,14 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
 
   return withKeyLock(lockKey, async () => {
     const prevExams = [...memoryExams];
+    const prevMarks = [...memoryMarks];
+    const nextMarkLock: boolean | null =
+      typeof data?.status === 'string'
+        ? data.status === 'Marks Locked' || data.status === 'Published'
+        : null;
     let foundInMemory = false;
     let updatedRecord: any = null;
+    let marksUpdatedInMemory = false;
     memoryExams = memoryExams.map((e) => {
       const isMatch = e.id === id || e.examId === id || String(e.id) === String(id);
       const isSameTenant =
@@ -139,7 +146,34 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
     });
     if (foundInMemory) {
       await persistCollectionAsync('exams', memoryExams);
-    } else if (data?._upsertOnRestore) {
+    }
+    if (nextMarkLock !== null) {
+      const targetExamKeys = new Set(
+        [id, updatedRecord?.examId, updatedRecord?.id, updatedRecord?.metaPayload?.id]
+          .filter(Boolean)
+          .map(String)
+      );
+      memoryMarks = memoryMarks.map((m) => {
+        const mExam = String(m?.exam_id || m?.examId || m?.metaPayload?.exam_id || '');
+        const isSameTenant =
+          !targetStringId || (m?.institution_id || 'inst-001') === targetStringId || m?.institutionId === targetNumId;
+        if (isSameTenant && targetExamKeys.has(mExam)) {
+          marksUpdatedInMemory = true;
+          return {
+            ...m,
+            is_locked: nextMarkLock,
+            ...(m?.metaPayload && typeof m.metaPayload === 'object'
+              ? { metaPayload: { ...m.metaPayload, is_locked: nextMarkLock } }
+              : {}),
+          };
+        }
+        return m;
+      });
+      if (marksUpdatedInMemory) {
+        await persistCollectionAsync('exam_marks', memoryMarks);
+      }
+    }
+    if (!foundInMemory && data?._upsertOnRestore) {
       const cleanData = { ...data };
       delete cleanData._upsertOnRestore;
       const instNum = targetNumId ?? (await resolveInstitutionNumericId(cleanData.institution_id || 'inst-001'));
@@ -214,6 +248,28 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
           if (data.status) updatePayload.status = data.status;
 
           const rows = await db.update(exams).set(updatePayload).where(eq(exams.id, baseRow.id)).returning();
+          if (nextMarkLock !== null) {
+            const sqlExamKeys = Array.from(
+              new Set(
+                [baseRow.examId, baseRow.metaPayload?.id, String(baseRow.id), id]
+                  .filter(Boolean)
+                  .map(String)
+              )
+            );
+            if (sqlExamKeys.length > 0) {
+              await db
+                .update(examMarks)
+                .set({
+                  metaPayload: sql`jsonb_set(COALESCE(${examMarks.metaPayload}, '{}'::jsonb), '{is_locked}', to_jsonb(${nextMarkLock}::boolean), true)`,
+                })
+                .where(
+                  and(
+                    eq(examMarks.institutionId, baseRow.institutionId),
+                    inArray(examMarks.examId, sqlExamKeys)
+                  )
+                );
+            }
+          }
           return rows[0] || { ...baseRow, ...updatePayload };
         })
       );
@@ -227,6 +283,10 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
         if (foundInMemory) {
           memoryExams = prevExams;
           await persistCollectionAsync('exams', memoryExams);
+        }
+        if (marksUpdatedInMemory) {
+          memoryMarks = prevMarks;
+          await persistCollectionAsync('exam_marks', memoryMarks);
         }
       });
       return foundInMemory ? updatedRecord : null;
@@ -428,6 +488,7 @@ export async function createExamMarks(dataArray: any[], tenantId?: string | numb
     let results: any[] = [];
     if (isSqlConfigured && db) {
       try {
+        await ensureDecimalFinanceColumns();
         results = await withSqlWrite(() =>
           withSequenceHeal('exam_marks', () =>
             db.transaction(async (tx: any) => {
@@ -452,11 +513,21 @@ export async function createExamMarks(dataArray: any[], tenantId?: string | numb
                   .where(and(eq(examMarks.institutionId, instNumId), eq(examMarks.examId, examId)));
 
                 const byStudentSubject = new Map<string, any[]>();
-                for (const row of existingRows) {
-                  const key = `${row.studentId}|${row.subjectId}`;
+                const indexRow = (sidKey: string, row: any) => {
+                  if (!sidKey) return;
+                  const key = `${sidKey}|${row.subjectId}`;
                   const arr = byStudentSubject.get(key) || [];
-                  arr.push(row);
-                  byStudentSubject.set(key, arr);
+                  if (!arr.some((r) => r.id === row.id)) {
+                    arr.push(row);
+                    byStudentSubject.set(key, arr);
+                  }
+                };
+                for (const row of existingRows) {
+                  indexRow(String(row.studentId || ''), row);
+                  const metaRecId = String((row.metaPayload as any)?.student_record_id || '').trim();
+                  if (metaRecId) indexRow(metaRecId, row);
+                  const metaSid = String((row.metaPayload as any)?.student_id || '').trim();
+                  if (metaSid) indexRow(metaSid, row);
                 }
 
                 const updatedRowIds = new Set<number>();

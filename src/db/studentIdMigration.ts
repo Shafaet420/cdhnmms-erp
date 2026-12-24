@@ -623,7 +623,7 @@ async function migrateSqlDatabase(): Promise<MigrationSummary> {
         const markRows = await tx.select().from(examMarks).where(eq(examMarks.institutionId, plan.instNumId));
         for (const m of markRows) {
           const mappedCol = plan.studentMap.get(String(m.studentId || ''));
-          const metaRes = remapObjectFields(m.metaPayload, plan.studentMap, ['student_id', 'studentId']);
+          const metaRes = remapObjectFields(m.metaPayload, plan.studentMap, ['student_id', 'studentId', 'student_record_id']);
           if (mappedCol || metaRes.changed) {
             await tx
               .update(examMarks)

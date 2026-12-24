@@ -26,6 +26,7 @@ import {
 } from '../../utils/numberValidation';
 import { DeleteConfirmModal } from '../common/DeleteConfirmModal';
 import { canDeleteTarget, getLocalIsoDate, hasStaffManagementAuthority } from '../../utils/deletePermissions';
+import { sortStudentsList, StudentSortMode } from '../../utils/studentSort';
 
 export const StudentManagement: React.FC = () => {
   const {
@@ -51,6 +52,7 @@ export const StudentManagement: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClassFilter, setSelectedClassFilter] = useState('all');
+  const [sortBy, setSortBy] = useState<StudentSortMode>('roll');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -158,31 +160,34 @@ export const StudentManagement: React.FC = () => {
     }
   }, [classes, selectedClassFilter]);
 
-  const filteredStudents = students.filter((s) => {
-    const q = (searchQuery || '').trim().toLowerCase();
-    const matchesClass = selectedClassFilter === 'all' || s.class_id === selectedClassFilter;
-    if (!matchesClass) return false;
-    if (!q) return true;
+  const filteredStudents = sortStudentsList(
+    students.filter((s) => {
+      const q = (searchQuery || '').trim().toLowerCase();
+      const matchesClass = selectedClassFilter === 'all' || s.class_id === selectedClassFilter;
+      if (!matchesClass) return false;
+      if (!q) return true;
 
-    const qBn = toBnDigits(q);
-    const qEn = toEnDigits(q);
+      const qBn = toBnDigits(q);
+      const qEn = toEnDigits(q);
 
-    return (
-      (s.name_bn || '').toLowerCase().includes(q) ||
-      (s.name_en || '').toLowerCase().includes(q) ||
-      (s.student_id || '').toLowerCase().includes(q) ||
-      (s.legacy_student_id || '').toLowerCase().includes(q) ||
-      (s.roll_no || '').includes(q) ||
-      (s.roll_no || '').includes(qBn) ||
-      toEnDigits(s.roll_no || '').includes(qEn) ||
-      (s.mobile || '').includes(q) ||
-      (s.guardian_mobile || '').includes(q)
-    );
-  });
+      return (
+        (s.name_bn || '').toLowerCase().includes(q) ||
+        (s.name_en || '').toLowerCase().includes(q) ||
+        (s.student_id || '').toLowerCase().includes(q) ||
+        (s.legacy_student_id || '').toLowerCase().includes(q) ||
+        (s.roll_no || '').includes(q) ||
+        (s.roll_no || '').includes(qBn) ||
+        toEnDigits(s.roll_no || '').includes(qEn) ||
+        (s.mobile || '').includes(q) ||
+        (s.guardian_mobile || '').includes(q)
+      );
+    }),
+    sortBy
+  );
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedClassFilter, pageSize]);
+  }, [searchQuery, selectedClassFilter, sortBy, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -417,6 +422,8 @@ export const StudentManagement: React.FC = () => {
         setSearchQuery={setSearchQuery}
         selectedClassFilter={selectedClassFilter}
         setSelectedClassFilter={setSelectedClassFilter}
+        sortBy={sortBy}
+        setSortBy={setSortBy}
         safePage={safePage}
         totalPages={totalPages}
         pageSize={pageSize}

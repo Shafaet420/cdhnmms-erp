@@ -27,6 +27,7 @@ import {
   hasActiveServerWebPush,
   triggerForegroundDeviceNotification,
 } from '../../hooks/useWebPushNotifications';
+import { getDefaultSeedList } from '../../utils/seedPolicy';
 
 interface CommunicationGatewayDeps {
   activeInstitutionId: string;
@@ -50,7 +51,7 @@ export function useCommunicationGatewayModule({
   showToast,
 }: CommunicationGatewayDeps) {
   const [smsQueue, setSmsQueue] = useState<SMSQueueItem[]>(() => {
-    const cached = safeStorage.getJSON<SMSQueueItem[]>('cdhnms_sms', initialSMSQueue);
+    const cached = safeStorage.getJSON<SMSQueueItem[]>('cdhnms_sms', getDefaultSeedList(initialSMSQueue));
     if (!Array.isArray(cached)) return [];
     return cached.filter((item) => item?.id !== 'sms-001' && item?.id !== 'sms-002');
   });

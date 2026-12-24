@@ -18,15 +18,23 @@ import {
   registerDynamicTenantCode,
   refreshDynamicHostMap,
 } from './tenant.ts';
+import { isDemoSeedEnabled } from '../utils/seedPolicy.ts';
 
 const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'institutions_db.json');
 
 function loadPersistedInstitutions(): any[] {
+  const allowSeed = isDemoSeedEnabled();
   try {
     if (fs.existsSync(DB_FILE_PATH)) {
       const content = fs.readFileSync(DB_FILE_PATH, 'utf-8');
       const parsed = JSON.parse(content);
       if (Array.isArray(parsed) && parsed.length > 0) {
+        if (!allowSeed) {
+          return parsed.map((item) => ({
+            ...item,
+            _persisted_from_disk: true,
+          }));
+        }
         const initialMap = new Map(initialInstitutions.map((i) => [i.id, i]));
         const merged = parsed.map((item) => {
           const base = initialMap.get(item.id) || {};
@@ -45,9 +53,9 @@ function loadPersistedInstitutions(): any[] {
       }
     }
   } catch {
-    // Fallback to initialInstitutions
+    // Fallback below
   }
-  return initialInstitutions.map((item) => ({ ...item, _is_seed_only: true }));
+  return allowSeed ? initialInstitutions.map((item) => ({ ...item, _is_seed_only: true })) : [];
 }
 
 let writeQueue: Promise<void> = Promise.resolve();

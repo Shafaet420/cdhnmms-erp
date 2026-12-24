@@ -5,19 +5,21 @@ import { resolveInstitutionStringId } from '../tenant.ts';
 import { loadCollectionSync, persistCollectionAsync } from '../persistentStore.ts';
 import { isSqlConfigured, handleSqlWriteError } from '../index.ts';
 import { readSqlKvJsonStrict, writeSqlKvJson } from '../kvSqlBridge.ts';
+import { isDemoSeedEnabled } from '../../utils/seedPolicy.ts';
 
 const CMS_MEDIA_FILE_PATH = path.resolve(process.cwd(), 'data', 'cms_media_db.json');
 
 function loadPersistedCMSMediaSync(): { gallery: any[]; videos: any[]; downloads: any[] } {
+  const allowSeed = isDemoSeedEnabled();
   try {
     if (fs.existsSync(CMS_MEDIA_FILE_PATH)) {
       const content = fs.readFileSync(CMS_MEDIA_FILE_PATH, 'utf-8');
       const parsed = JSON.parse(content);
       if (parsed && typeof parsed === 'object') {
         return {
-          gallery: Array.isArray(parsed.gallery) ? parsed.gallery : [...initialGallery],
-          videos: Array.isArray(parsed.videos) ? parsed.videos : [...initialVideoGallery],
-          downloads: Array.isArray(parsed.downloads) ? parsed.downloads : [...initialDownloads],
+          gallery: Array.isArray(parsed.gallery) ? parsed.gallery : allowSeed ? [...initialGallery] : [],
+          videos: Array.isArray(parsed.videos) ? parsed.videos : allowSeed ? [...initialVideoGallery] : [],
+          downloads: Array.isArray(parsed.downloads) ? parsed.downloads : allowSeed ? [...initialDownloads] : [],
         };
       }
     }
@@ -25,9 +27,9 @@ function loadPersistedCMSMediaSync(): { gallery: any[]; videos: any[]; downloads
     console.error('Error reading cms_media_db.json from server disk:', err);
   }
   return {
-    gallery: [...initialGallery],
-    videos: [...initialVideoGallery],
-    downloads: [...initialDownloads],
+    gallery: allowSeed ? [...initialGallery] : [],
+    videos: allowSeed ? [...initialVideoGallery] : [],
+    downloads: allowSeed ? [...initialDownloads] : [],
   };
 }
 

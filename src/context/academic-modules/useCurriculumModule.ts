@@ -20,12 +20,14 @@ import {
   initialRoutines,
 } from '../../mock/initialData';
 import { isMadrasaCategory } from '../../utils/institutionCategory';
+import { isDemoSeedEnabled } from '../../utils/seedPolicy';
 
 const CLASS_INST_MAP = new Map<string, string>(
   initialClasses.map((c) => [c.id, c.institution_id || 'inst-001'])
 );
 
 function buildScopedInitialDepartments(): AcademicDepartment[] {
+  if (!isDemoSeedEnabled()) return [];
   const instIds = Array.from(
     new Set(['inst-001', ...initialInstitutions.map((i) => i.id)])
   );
@@ -41,6 +43,7 @@ function buildScopedInitialDepartments(): AcademicDepartment[] {
 }
 
 function buildScopedInitialClasses(): AcademicClass[] {
+  if (!isDemoSeedEnabled()) return [];
   return initialClasses.map((c) => ({
     ...c,
     institution_id: c.institution_id || 'inst-001',
@@ -48,6 +51,7 @@ function buildScopedInitialClasses(): AcademicClass[] {
 }
 
 function buildScopedInitialSubjects(): AcademicSubject[] {
+  if (!isDemoSeedEnabled()) return [];
   return initialSubjects.map((s) => ({
     ...s,
     institution_id: s.institution_id || CLASS_INST_MAP.get(s.class_id) || 'inst-001',
@@ -55,6 +59,7 @@ function buildScopedInitialSubjects(): AcademicSubject[] {
 }
 
 function buildScopedInitialRoutines(): AcademicRoutine[] {
+  if (!isDemoSeedEnabled()) return [];
   return initialRoutines.map((r) => ({
     ...r,
     institution_id: r.institution_id || CLASS_INST_MAP.get(r.class_id) || 'inst-001',
@@ -84,9 +89,9 @@ export function useCurriculumModule({
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          const instIds = Array.from(
-            new Set(['inst-001', ...initialInstitutions.map((i) => i.id)])
-          );
+          const instIds = isDemoSeedEnabled()
+            ? Array.from(new Set(['inst-001', ...initialInstitutions.map((i) => i.id)]))
+            : [currentInstId || 'inst-001'];
           const normalized: AcademicDepartment[] = [];
           for (const d of parsed) {
             if (!d || typeof d !== 'object') continue;

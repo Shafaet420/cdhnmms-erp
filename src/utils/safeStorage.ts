@@ -54,7 +54,6 @@ const PURGEABLE_KEYS = [
   'cdhnms_all_notices',
   'cdhnms_audit',
   'cdhnms_sms',
-  'cdhnms_offline_queue',
   'cdhnms_attendance',
   'cdhnms_docs',
   'cdhnms_notices',
@@ -230,6 +229,40 @@ const notifySessionExpired = (status: number): void => {
   );
 };
 
+// Tracks active mutations & last successful mutation timestamp per tenant to prevent stale bundle hydration races
+const institutionMutationState = new Map<string, { inFlight: number; lastMutatedAt: number }>();
+
+export const getInstitutionMutationEpoch = (institutionId?: string): number => {
+  const instId = institutionId || safeStorage.getItem('cdhnms_active_institution_id') || 'inst-001';
+  return institutionMutationState.get(instId)?.lastMutatedAt || 0;
+};
+
+export const hasInFlightMutation = (institutionId?: string): boolean => {
+  const instId = institutionId || safeStorage.getItem('cdhnms_active_institution_id') || 'inst-001';
+  return (institutionMutationState.get(instId)?.inFlight || 0) > 0;
+};
+
+const beginInstitutionMutation = (instId: string): void => {
+  const cur = institutionMutationState.get(instId) || { inFlight: 0, lastMutatedAt: 0 };
+  institutionMutationState.set(instId, { inFlight: cur.inFlight + 1, lastMutatedAt: cur.lastMutatedAt });
+};
+
+const endInstitutionMutation = (instId: string, succeeded: boolean): void => {
+  const cur = institutionMutationState.get(instId) || { inFlight: 0, lastMutatedAt: 0 };
+  institutionMutationState.set(instId, {
+    inFlight: Math.max(0, cur.inFlight - 1),
+    lastMutatedAt: succeeded ? Date.now() : cur.lastMutatedAt,
+  });
+};
+
+let deferredSessionRefreshDetail: { uid: string; sessionToken: string } | null = null;
+const flushDeferredSessionRefresh = (): void => {
+  if (!deferredSessionRefreshDetail || typeof window === 'undefined') return;
+  const detail = deferredSessionRefreshDetail;
+  deferredSessionRefreshDetail = null;
+  window.dispatchEvent(new CustomEvent('cdhnms_session_token_refreshed', { detail }));
+};
+
 /**
  * Ensures a valid HMAC-SHA256 server session token is present in safeStorage.
  * If missing or forceRefresh is true (e.g. after a 401 response), automatically re-issues
@@ -237,7 +270,8 @@ const notifySessionExpired = (status: number): void => {
  */
 export const ensureServerSessionToken = async (
   institutionId?: string,
-  forceRefresh = false
+  forceRefresh = false,
+  options?: { deferRefreshEvent?: boolean }
 ): Promise<string | null> => {
   const existingToken = safeStorage.getItem('cdhnms_current_session_token');
   if (!forceRefresh && existingToken && existingToken.startsWith('cdh_sess.v1.')) {
@@ -309,11 +343,15 @@ export const ensureServerSessionToken = async (
           safeStorage.setItem('cdhnms_current_session_token', data.sessionToken);
           safeStorage.setItem(`cdhnms_active_session_${uid}`, sessionMarker);
           if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('cdhnms_session_token_refreshed', {
-                detail: { uid, sessionToken: sessionMarker },
-              })
-            );
+            if (options?.deferRefreshEvent) {
+              deferredSessionRefreshDetail = { uid, sessionToken: sessionMarker };
+            } else {
+              window.dispatchEvent(
+                new CustomEvent('cdhnms_session_token_refreshed', {
+                  detail: { uid, sessionToken: sessionMarker },
+                })
+              );
+            }
           }
           invalidateSettingsBundleCache(targetInst);
           return data.sessionToken as string;
@@ -348,11 +386,15 @@ export const ensureServerSessionToken = async (
                   safeStorage.setItem('cdhnms_current_session_token', fbData.sessionToken);
                   safeStorage.setItem(`cdhnms_active_session_${uid}`, sessionMarker);
                   if (typeof window !== 'undefined') {
-                    window.dispatchEvent(
-                      new CustomEvent('cdhnms_session_token_refreshed', {
-                        detail: { uid, sessionToken: sessionMarker },
-                      })
-                    );
+                    if (options?.deferRefreshEvent) {
+                      deferredSessionRefreshDetail = { uid, sessionToken: sessionMarker };
+                    } else {
+                      window.dispatchEvent(
+                        new CustomEvent('cdhnms_session_token_refreshed', {
+                          detail: { uid, sessionToken: sessionMarker },
+                        })
+                      );
+                    }
                   }
                   invalidateSettingsBundleCache(targetInst);
                   return fbData.sessionToken as string;
@@ -399,27 +441,42 @@ export const fetchWithAuthRetry = async (
     }
   }
 
-  await ensureServerSessionToken(instId, false);
-  const firstHeaders = getApiHeaders(instId, extraHeaders);
-  const res = await fetch(url, { credentials: 'same-origin', ...options, headers: firstHeaders });
-  if (res.status !== 401) {
-    if (isMutation && res.ok) {
+  if (isMutation) {
+    beginInstitutionMutation(instId);
+  }
+  let mutationSucceeded = false;
+  try {
+    await ensureServerSessionToken(instId, false, { deferRefreshEvent: isMutation });
+    const firstHeaders = getApiHeaders(instId, extraHeaders);
+    const res = await fetch(url, { credentials: 'same-origin', ...options, headers: firstHeaders });
+    if (res.status !== 401) {
+      if (isMutation && res.ok) {
+        mutationSucceeded = true;
+        invalidateSettingsBundleCache(instId);
+      }
+      return res;
+    }
+
+    // Automatic 401 session self-healing retry
+    const refreshedToken = await ensureServerSessionToken(instId, true, { deferRefreshEvent: isMutation });
+    if (!refreshedToken) {
+      return res;
+    }
+    const retryHeaders = getApiHeaders(instId, extraHeaders);
+    const retryRes = await fetch(url, { credentials: 'same-origin', ...options, headers: retryHeaders });
+    if (isMutation && retryRes.ok) {
+      mutationSucceeded = true;
       invalidateSettingsBundleCache(instId);
     }
-    return res;
+    return retryRes;
+  } finally {
+    if (isMutation) {
+      endInstitutionMutation(instId, mutationSucceeded);
+      if (!hasInFlightMutation(instId)) {
+        flushDeferredSessionRefresh();
+      }
+    }
   }
-
-  // Automatic 401 session self-healing retry
-  const refreshedToken = await ensureServerSessionToken(instId, true);
-  if (!refreshedToken) {
-    return res;
-  }
-  const retryHeaders = getApiHeaders(instId, extraHeaders);
-  const retryRes = await fetch(url, { credentials: 'same-origin', ...options, headers: retryHeaders });
-  if (isMutation && retryRes.ok) {
-    invalidateSettingsBundleCache(instId);
-  }
-  return retryRes;
 };
 
 const settingsBundleCache = new Map<string, { timestamp: number; promise: Promise<any> }>();
@@ -466,14 +523,20 @@ export const fetchSettingsBundle = (institutionId?: string, forceRefresh = false
         settingsBundleCache.delete(cacheKey);
         return null;
       }
-      return await res.json();
+      const data = await res.json();
+      if (hasInFlightMutation(instId)) {
+        settingsBundleCache.delete(cacheKey);
+      }
+      return data;
     } catch {
       settingsBundleCache.delete(cacheKey);
       return null;
     }
   })();
 
-  settingsBundleCache.set(cacheKey, { timestamp: now, promise });
+  if (!hasInFlightMutation(instId)) {
+    settingsBundleCache.set(cacheKey, { timestamp: now, promise });
+  }
   return promise;
 };
 

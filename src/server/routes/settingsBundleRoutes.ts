@@ -194,7 +194,15 @@ function computePublicInstitutionStats(
       const meta = m?.metaPayload || {};
       const examId = String(m?.exam_id || m?.examId || meta.exam_id || '');
       if (!examId || !latestExamKeys.has(examId)) continue;
-      const sid = String(m?.student_id || m?.studentId || meta.student_id || meta.studentId || '');
+      const sid = String(
+        m?.student_id ||
+          m?.studentId ||
+          meta.student_id ||
+          meta.studentId ||
+          m?.student_record_id ||
+          meta.student_record_id ||
+          ''
+      );
       if (!sid || (validStudentKeys.size > 0 && !validStudentKeys.has(sid))) continue;
       const list = marksByStudent.get(sid) || [];
       list.push({ ...meta, ...m });
@@ -211,8 +219,13 @@ function computePublicInstitutionStats(
       const gpa = Number(m.gpa ?? meta.gpa ?? 0);
       const grade = String(m.grade ?? meta.grade ?? '');
       const totalMarks = Number(m.total_marks ?? meta.total_marks ?? m.obtained_marks ?? meta.obtained_marks ?? m.marks ?? 0);
-      const maxMarks = Number(m.max_marks ?? meta.max_marks ?? 100);
-      return !isAbsent && gpa > 0 && grade !== 'F' && totalMarks >= Math.ceil(maxMarks * 0.33);
+      const maxMarks = Number(m.full_marks ?? meta.full_marks ?? m.max_marks ?? meta.max_marks ?? 100);
+      const rawPass = m.pass_marks ?? meta.pass_marks;
+      const passThreshold =
+        rawPass !== undefined && rawPass !== null && Number(rawPass) > 0
+          ? Number(rawPass)
+          : Math.ceil(maxMarks * 0.33);
+      return !isAbsent && gpa > 0 && grade !== 'F' && totalMarks >= passThreshold;
     });
     if (allPassed) passedStudentsCount++;
   });
@@ -564,7 +577,7 @@ export function registerSettingsBundleRoutes(app: Express) {
         const tenantMsgSummary = getTenantMessagingSummary(tenantId);
         safeBundle.messagingSummary = isAdminViewer
           ? tenantMsgSummary
-          : { ...tenantMsgSummary, ledger: [] };
+          : { ...tenantMsgSummary, ledger: [], pack_requests: [] };
 
         if (!isAdminViewer) {
           delete safeBundle.smsGateways;
@@ -816,7 +829,8 @@ export function registerSettingsBundleRoutes(app: Express) {
             const examId = String(m.exam_id || m.examId || m.metaPayload?.exam_id || '');
             if (!publishedExamIds.has(examId)) return false;
             const sid = String(m.student_id || m.studentId || m.metaPayload?.student_id || m.metaPayload?.studentId || '');
-            return callerAllowedIds.has(sid);
+            const recId = String(m.student_record_id || m.metaPayload?.student_record_id || '');
+            return (sid && callerAllowedIds.has(sid)) || (recId && callerAllowedIds.has(recId));
           });
 
           const scopedExamRemarks: Record<string, string> = {};

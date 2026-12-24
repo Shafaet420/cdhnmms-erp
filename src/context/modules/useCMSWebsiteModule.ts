@@ -1,6 +1,6 @@
-import { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { fetchSettingsBundle, fetchWithAuthRetry } from '../../utils/safeStorage';
-import { Institution, UserRole, PortalNotification } from '../../types';
+import { Institution, UserRole, PortalNotification, OfflineSyncQueueItem } from '../../types';
 import { AddAuditLogFn } from './types';
 import { getInitialWebsiteConfigForInstitution } from './cms-website/cmsWebsiteHelpers';
 import { useWebsiteConfigSubModule } from './cms-website/useWebsiteConfigSubModule';
@@ -14,6 +14,7 @@ interface CMSWebsiteDeps {
   activeInstitutionId: string;
   institution: Institution;
   institutions: Institution[];
+  isOnline?: boolean;
   currentUserRole: UserRole;
   currentUserRoles: UserRole[];
   addAuditLog: AddAuditLogFn;
@@ -21,12 +22,14 @@ interface CMSWebsiteDeps {
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addPortalNotification: (notif: Omit<PortalNotification, 'id' | 'timestamp' | 'is_read'>) => PortalNotification;
   sendSMSNotification: (recipientMobile: string, nameOrMessage: string, templateType?: any, message?: string) => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useCMSWebsiteModule({
   activeInstitutionId,
   institution,
   institutions,
+  isOnline,
   currentUserRole,
   currentUserRoles,
   addAuditLog,
@@ -34,6 +37,7 @@ export function useCMSWebsiteModule({
   showToast,
   addPortalNotification,
   sendSMSNotification,
+  setOfflineSyncQueue,
 }: CMSWebsiteDeps) {
   const websiteConfigMod = useWebsiteConfigSubModule({
     activeInstitutionId,
@@ -48,6 +52,7 @@ export function useCMSWebsiteModule({
   const noticesMod = useCMSNoticesSubModule({
     activeInstitutionId,
     institution,
+    isOnline,
     currentUserRole,
     currentUserRoles,
     addAuditLog,
@@ -55,24 +60,29 @@ export function useCMSWebsiteModule({
     showToast,
     addPortalNotification,
     sendSMSNotification,
+    setOfflineSyncQueue,
   });
 
   const eventsMod = useCMSEventsSubModule({
     activeInstitutionId,
     institution,
+    isOnline,
     currentUserRole,
     currentUserRoles,
     addAuditLog,
     showToast,
+    setOfflineSyncQueue,
   });
 
   const mediaMod = useCMSMediaSubModule({
     activeInstitutionId,
     institution,
+    isOnline,
     currentUserRole,
     currentUserRoles,
     addAuditLog,
     showToast,
+    setOfflineSyncQueue,
   });
 
   const { setAllNotices } = noticesMod;
@@ -101,68 +111,76 @@ export function useCMSWebsiteModule({
     let isMounted = true;
     const currentInstId = activeInstitutionId || institution.id || 'inst-001';
 
-    fetchSettingsBundle(currentInstId)
-      .then((bundleJson) => {
-        if (!isMounted || !bundleJson?.success || !bundleJson?.data) return;
-        const bundle = bundleJson.data;
+    const loadCmsBundle = () =>
+      fetchSettingsBundle(currentInstId)
+        .then((bundleJson) => {
+          if (!isMounted || !bundleJson?.success || !bundleJson?.data) return;
+          const bundle = bundleJson.data;
 
-        if (bundle.publicStats && typeof bundle.publicStats === 'object') {
-          setPublicStatsByTenant((prev) => ({
-            ...prev,
-            [currentInstId]: {
-              totalStudents: Number(bundle.publicStats.totalStudents ?? 0),
-              activeTeachers: Number(bundle.publicStats.activeTeachers ?? 0),
-              publishedExamPassRate:
-                bundle.publicStats.publishedExamPassRate === null ||
-                bundle.publicStats.publishedExamPassRate === undefined
-                  ? null
-                  : Number(bundle.publicStats.publishedExamPassRate),
-              evaluatedStudentsCount: Number(bundle.publicStats.evaluatedStudentsCount ?? 0),
-            },
-          }));
-        }
+          if (bundle.publicStats && typeof bundle.publicStats === 'object') {
+            setPublicStatsByTenant((prev) => ({
+              ...prev,
+              [currentInstId]: {
+                totalStudents: Number(bundle.publicStats.totalStudents ?? 0),
+                activeTeachers: Number(bundle.publicStats.activeTeachers ?? 0),
+                publishedExamPassRate:
+                  bundle.publicStats.publishedExamPassRate === null ||
+                  bundle.publicStats.publishedExamPassRate === undefined
+                    ? null
+                    : Number(bundle.publicStats.publishedExamPassRate),
+                evaluatedStudentsCount: Number(bundle.publicStats.evaluatedStudentsCount ?? 0),
+              },
+            }));
+          }
 
-        if (Array.isArray(bundle.cmsNotices)) {
-          setAllNotices((prev) => {
-            const others = prev.filter((n) => (n.institution_id || 'inst-001') !== currentInstId);
-            return [...bundle.cmsNotices, ...others];
-          });
-        }
-
-        if (Array.isArray(bundle.cmsEvents)) {
-          setAllNewsEvents((prev) => {
-            const others = prev.filter((e) => (e.institution_id || 'inst-001') !== currentInstId);
-            return [...bundle.cmsEvents, ...others];
-          });
-        }
-
-        if (bundle.cmsMedia && typeof bundle.cmsMedia === 'object') {
-          if (Array.isArray(bundle.cmsMedia.gallery)) {
-            setAllGalleryAlbums((prev) => {
-              const others = prev.filter((g) => (g.institution_id || 'inst-001') !== currentInstId);
-              return [...bundle.cmsMedia.gallery, ...others];
+          if (Array.isArray(bundle.cmsNotices)) {
+            setAllNotices((prev) => {
+              const others = prev.filter((n) => (n.institution_id || 'inst-001') !== currentInstId);
+              return [...bundle.cmsNotices, ...others];
             });
           }
-          if (Array.isArray(bundle.cmsMedia.videos)) {
-            setAllVideoGallery((prev) => {
-              const others = prev.filter((v) => (v.institution_id || 'inst-001') !== currentInstId);
-              return [...bundle.cmsMedia.videos, ...others];
+
+          if (Array.isArray(bundle.cmsEvents)) {
+            setAllNewsEvents((prev) => {
+              const others = prev.filter((e) => (e.institution_id || 'inst-001') !== currentInstId);
+              return [...bundle.cmsEvents, ...others];
             });
           }
-          if (Array.isArray(bundle.cmsMedia.downloads)) {
-            setAllDownloads((prev) => {
-              const others = prev.filter((d) => (d.institution_id || 'inst-001') !== currentInstId);
-              return [...bundle.cmsMedia.downloads, ...others];
-            });
+
+          if (bundle.cmsMedia && typeof bundle.cmsMedia === 'object') {
+            if (Array.isArray(bundle.cmsMedia.gallery)) {
+              setAllGalleryAlbums((prev) => {
+                const others = prev.filter((a) => (a.institution_id || 'inst-001') !== currentInstId);
+                return [...bundle.cmsMedia.gallery, ...others];
+              });
+            }
+            if (Array.isArray(bundle.cmsMedia.videos)) {
+              setAllVideoGallery((prev) => {
+                const others = prev.filter((v) => (v.institution_id || 'inst-001') !== currentInstId);
+                return [...bundle.cmsMedia.videos, ...others];
+              });
+            }
+            if (Array.isArray(bundle.cmsMedia.downloads)) {
+              setAllDownloads((prev) => {
+                const others = prev.filter((d) => (d.institution_id || 'inst-001') !== currentInstId);
+                return [...bundle.cmsMedia.downloads, ...others];
+              });
+            }
           }
-        }
-      })
-      .catch((err) => {
-        console.warn('CMS bundle fetch fallback used:', err);
-      });
+        })
+        .catch((err) => {
+          console.warn('CMS bundle fetch fallback used:', err);
+        });
+
+    void loadCmsBundle();
+    const handleOfflineSynced = () => {
+      if (isMounted) void loadCmsBundle();
+    };
+    window.addEventListener('cdhnms_offline_synced', handleOfflineSynced);
 
     return () => {
       isMounted = false;
+      window.removeEventListener('cdhnms_offline_synced', handleOfflineSynced);
     };
   }, [activeInstitutionId, institution.id, setAllNotices, setAllNewsEvents, setAllGalleryAlbums, setAllVideoGallery, setAllDownloads]);
 

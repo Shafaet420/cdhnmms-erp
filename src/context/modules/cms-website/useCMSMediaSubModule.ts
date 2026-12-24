@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { safeStorage, getApiHeaders, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import {
   Institution,
@@ -6,6 +6,7 @@ import {
   CMSDownloadItem,
   CMSGalleryAlbum,
   CMSVideoItem,
+  OfflineSyncQueueItem,
 } from '../../../types';
 import {
   initialDownloads,
@@ -18,19 +19,23 @@ import { loadMultiTenantCmsList } from './cmsWebsiteHelpers';
 interface UseCMSMediaSubModuleParams {
   activeInstitutionId: string;
   institution: Institution;
+  isOnline?: boolean;
   currentUserRole: UserRole;
   currentUserRoles: UserRole[];
   addAuditLog: AddAuditLogFn;
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useCMSMediaSubModule({
   activeInstitutionId,
   institution,
+  isOnline,
   currentUserRole,
   currentUserRoles,
   addAuditLog,
   showToast,
+  setOfflineSyncQueue,
 }: UseCMSMediaSubModuleParams) {
   const [allDownloads, setAllDownloads] = useState<CMSDownloadItem[]>(() =>
     loadMultiTenantCmsList('cdhnms_all_downloads', null, initialDownloads)
@@ -91,6 +96,36 @@ export function useCMSMediaSubModule({
       }
     ) => {
       const tenantItems = allItems.filter((i) => (i.institution_id || 'inst-001') === instId);
+      const queueMediaOffline = () => {
+        if (setOfflineSyncQueue) {
+          const typeLabel =
+            type === 'gallery' ? 'ফটো গ্যালারি' : type === 'videos' ? 'ভিডিও গ্যালারি' : 'ডাউনলোড তালিকা';
+          setOfflineSyncQueue((prev) => [
+            ...prev,
+            {
+              id: `q-med-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+              entity_type: 'cms_media',
+              action: 'UPDATE',
+              endpoint: '/api/cms/media',
+              method: 'PUT',
+              institution_id: instId,
+              summary_bn: `${typeLabel} আপডেট (${tenantItems.length}টি)`,
+              payload: { type, items: tenantItems, institution_id: instId },
+              created_at: new Date().toISOString(),
+              synced: false,
+              retry_count: 0,
+            },
+          ]);
+        }
+        showToast('অফলাইন মোডে মিডিয়া সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      };
+
+      const online = isOnline !== false && (typeof navigator === 'undefined' || navigator.onLine);
+      if (!online) {
+        queueMediaOffline();
+        return;
+      }
+
       fetchWithAuthRetry(
         '/api/cms/media',
         {
@@ -110,16 +145,16 @@ export function useCMSMediaSubModule({
               opts.onRollback();
               showToast(errJson?.error || errJson?.message || 'মিডিয়া সংরক্ষণে সার্ভার অনুমোদন পাওয়া যায়নি।', 'error');
             } else {
-              showToast('সার্ভারে সিঙ্ক হয়নি; পরিবর্তনটি সাময়িকভাবে লোকাল স্টোরেজে সংরক্ষিত রয়েছে।', 'warning');
+              queueMediaOffline();
             }
           }
         })
         .catch((err) => {
-          console.warn('CMS media sync fallback:', err);
-          showToast('সার্ভার সংযোগ না থাকায় পরিবর্তনটি লোকাল স্টোরেজে সংরক্ষিত রয়েছে।', 'warning');
+          console.warn('CMS media sync queued offline:', err);
+          queueMediaOffline();
         });
     },
-    [showToast]
+    [isOnline, setOfflineSyncQueue, showToast]
   );
 
   const addGalleryAlbum = useCallback(

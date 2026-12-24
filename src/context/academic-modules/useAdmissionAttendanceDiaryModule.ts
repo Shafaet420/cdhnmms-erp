@@ -87,6 +87,7 @@ export function useAdmissionAttendanceDiaryModule({
     currentInstId,
     institution,
     isMadrasa,
+    isOnline,
     students,
     tenantStudents,
     teachers,
@@ -100,6 +101,7 @@ export function useAdmissionAttendanceDiaryModule({
 
   const diaryMod = useDailyDiarySubModule({
     currentInstId,
+    isOnline,
     students,
     tenantStudents,
     selectedStudentId,
@@ -107,14 +109,17 @@ export function useAdmissionAttendanceDiaryModule({
     checkTenantAccess,
     showToast,
     addAuditLog,
+    setOfflineSyncQueue,
   });
 
   const performancesMod = usePerformancesSubModule({
     currentInstId,
+    isOnline,
     currentUserDetails,
     checkTenantAccess,
     showToast,
     addAuditLog,
+    setOfflineSyncQueue,
   });
 
   const { setAdmissions } = admissionsMod;

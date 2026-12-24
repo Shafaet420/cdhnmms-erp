@@ -15,7 +15,12 @@ import {
   History,
   AlertTriangle,
   ExternalLink,
+  PlusCircle,
+  Clock,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
+import { InstitutionPackRequestModal } from './InstitutionPackRequestModal';
 
 interface SMSGatewaysSectionProps {
   selectedInstitution: Institution;
@@ -61,6 +66,7 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
     `আসসালামু আলাইকুম, এটি ${selectedInstitution.name_bn}-এর পরীক্ষামূলক এসএমএস বার্তা।`
   );
   const [isSendingTestSms, setIsSendingTestSms] = useState(false);
+  const [isPackModalOpen, setIsPackModalOpen] = useState(false);
 
   useEffect(() => {
     setTestSmsMobile(selectedInstitution.phone || '');
@@ -89,6 +95,10 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
     if (channelFilter === 'all') return items;
     return items.filter((entry) => entry.channel === channelFilter);
   }, [messagingSummary?.ledger, channelFilter]);
+
+  const packRequests = messagingSummary?.pack_requests || [];
+  const defaultSmsRate = Number(messagingSummary?.sms_default_rate_bdt ?? 0.35);
+  const defaultWaRate = Number(messagingSummary?.whatsapp_default_rate_bdt ?? 0.65);
 
   const canSendTestNow = canManage && smsEnabled && smsRemaining > 0;
 
@@ -152,12 +162,9 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
         institution_id: effectiveInstId,
       });
       if (res.success) {
-        const usedUnits = Number(res.units_used ?? 0);
-        const isSandbox = res.mode === 'central_sandbox' || usedUnits === 0;
+        const usedUnits = Math.max(1, Number(res.units_used ?? 1));
         showToast(
-          isSandbox
-            ? `${cleanMobile} নম্বরে টেস্ট এসএমএস প্রেরিত হয়েছে (স্যান্ডবক্স মোড — ০ ক্রেডিট কাটা হয়েছে)।`
-            : `${cleanMobile} নম্বরে টেস্ট এসএমএস পাঠানো হয়েছে (${usedUnits} ক্রেডিট ব্যবহৃত)।`,
+          `${cleanMobile} নম্বরে টেস্ট এসএমএস পাঠানো হয়েছে (${usedUnits} ক্রেডিট ব্যবহৃত)।`,
           'success'
         );
       }
@@ -184,7 +191,7 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => void onRefreshQuota(effectiveInstId)}
@@ -194,6 +201,16 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isQuotaLoading ? 'animate-spin' : ''}`} />
             ব্যালেন্স রিফ্রেশ
           </button>
+          {canManage && !isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setIsPackModalOpen(true)}
+              className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              নতুন প্যাক রিকোয়েস্ট
+            </button>
+          )}
           {isSuperAdmin && onOpenSuperAdminConsole && (
             <button
               type="button"
@@ -281,6 +298,68 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Institution Pack Recharge Requests Status */}
+      {packRequests.length > 0 && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              আমার প্যাক রিচার্জ রিকোয়েস্টসমূহ ({packRequests.length})
+            </h3>
+            {canManage && !isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setIsPackModalOpen(true)}
+                className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                + নতুন রিকোয়েস্ট
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+            {packRequests.slice(0, 10).map((req) => (
+              <div key={req.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold uppercase text-slate-800 dark:text-slate-200">{req.channel}</span>
+                    <span className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                      {req.quantity.toLocaleString('en-US')} টি
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      (৳ {req.total_price_bdt.toLocaleString('en-US', { minimumFractionDigits: 2 })})
+                    </span>
+                    <span className="text-slate-500">
+                      • {req.payment_method} <code className="font-mono">{req.trx_id}</code>
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    তারিখ: {formatDateBn(req.requested_at)}
+                    {req.review_note ? ` • মন্তব্য: ${req.review_note}` : ''}
+                  </div>
+                </div>
+                <span
+                  className={`self-start sm:self-center px-2.5 py-1 rounded-md text-[11px] font-bold inline-flex items-center gap-1 ${
+                    req.status === 'pending'
+                      ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                      : req.status === 'approved'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                  }`}
+                >
+                  {req.status === 'pending' ? (
+                    <Clock className="w-3 h-3" />
+                  ) : req.status === 'approved' ? (
+                    <CheckCircle2 className="w-3 h-3" />
+                  ) : (
+                    <XCircle className="w-3 h-3" />
+                  )}
+                  {req.status === 'pending' ? 'অপেক্ষমাণ' : req.status === 'approved' ? 'অনুমোদিত' : 'বাতিল'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Purchase & Allocation History Table (Own Institution Only) */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
@@ -445,6 +524,17 @@ export const SMSGatewaysSection: React.FC<SMSGatewaysSectionProps> = ({
           </div>
         </form>
       </div>
+
+      <InstitutionPackRequestModal
+        isOpen={isPackModalOpen}
+        institutionId={effectiveInstId}
+        institutionName={selectedInstitution.name_bn}
+        defaultSmsRate={defaultSmsRate}
+        defaultWaRate={defaultWaRate}
+        onClose={() => setIsPackModalOpen(false)}
+        onSuccess={() => void onRefreshQuota(effectiveInstId)}
+        showToast={showToast}
+      />
     </div>
   );
 };

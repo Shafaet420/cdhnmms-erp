@@ -14,16 +14,20 @@ import {
   resolveCallerStudentIds,
   resolveEffectiveLearnerRole,
 } from '../serverHelpers.ts';
-import { getInstitutions } from '../../db/institutions.ts';
+import { findInstitutionByIdExact, getInstitutions } from '../../db/institutions.ts';
 import {
   adjustInstitutionMessagingQuota,
+  approveMessagingPackRequest,
   calculateSmsUnits,
   consumeInstitutionMessagingQuotaAtomic,
+  createMessagingPackRequest,
   ensureMessagingControlHydrated,
   getAllInstitutionQuotas,
   getAllMessagingLedger,
+  getAllMessagingPackRequests,
   getGlobalMessagingConfigMasked,
   getGlobalMessagingConfigRaw,
+  getTenantMessagingPackRequests,
   getTenantMessagingSummary,
   getTenantSmsLogs,
   getTenantWhatsAppLogs,
@@ -31,6 +35,7 @@ import {
   recordSmsDispatchLog,
   recordSmsDispatchLogsBatch,
   refundInstitutionMessagingQuotaAtomic,
+  rejectMessagingPackRequest,
   toggleInstitutionMessagingStatus,
   updateGlobalMessagingConfig,
 } from '../../db/messagingControl.ts';
@@ -56,6 +61,8 @@ import {
   dispatchLiveMasterSmsOneToMany,
   dispatchLiveWhatsAppCloud,
   formatSmsTimestamp,
+  isSafeJsonString,
+  isValidCustomHeaderName,
   normalizeBdSmsPhone,
   normalizeWhatsAppE164,
   probeMasterSmsGateway,
@@ -93,6 +100,8 @@ const ALLOWED_LEDGER_TYPES = new Set<MessagingLedgerType>([
   'adjustment',
 ]);
 
+const ALLOWED_PACK_PAYMENT_METHODS = new Set(['bKash', 'Nagad', 'Rocket', 'Bank', 'Cash']);
+
 export function registerMessagingControlRoutes(app: Express) {
   // -------------------------------------------------------------
   // SUPER ADMIN ONLY: Master SMS & WhatsApp API + Tenant Quotas
@@ -101,14 +110,16 @@ export function registerMessagingControlRoutes(app: Express) {
     '/api/super-admin/messaging/overview',
     verifyTenantGuard,
     requireRoles(['super_admin']),
-    async (_req: AuthRequest, res) => {
+    async (req: AuthRequest, res) => {
       try {
         await ensureMessagingControlHydrated();
         const institutions = await getInstitutions();
         const instIds = institutions.map((i) => String(i.id || '')).filter(Boolean);
         const quotas = getAllInstitutionQuotas(instIds);
         const config = getGlobalMessagingConfigMasked();
-        const ledger = getAllMessagingLedger(300);
+        const requestedLedgerLimit = Number(req.query.ledger_limit) || 1000;
+        const ledger = getAllMessagingLedger(requestedLedgerLimit);
+        const packRequests = getAllMessagingPackRequests(300);
 
         res.json({
           success: true,
@@ -116,6 +127,7 @@ export function registerMessagingControlRoutes(app: Express) {
             config,
             quotas,
             ledger,
+            pack_requests: packRequests,
             institutions: institutions.map((i) => ({
               id: i.id,
               name_bn: i.name_bn,
@@ -154,6 +166,36 @@ export function registerMessagingControlRoutes(app: Express) {
           return res.status(400).json({
             success: false,
             error: 'অবৈধ SMS API Endpoint। কেবল পাবলিক https:// লিংক অনুমোদিত।',
+          });
+        }
+        if (smsPatch?.bulk_endpoint !== undefined && !isSafeExternalGatewayUrl(smsPatch.bulk_endpoint)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ Bulk SMS Endpoint। কেবল পাবলিক https:// লিংক অনুমোদিত।',
+          });
+        }
+        if (smsPatch?.balance_endpoint !== undefined && !isSafeExternalGatewayUrl(smsPatch.balance_endpoint)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ Balance Check Endpoint। কেবল পাবলিক https:// লিংক অনুমোদিত।',
+          });
+        }
+        if (smsPatch?.auth_header_name !== undefined && !isValidCustomHeaderName(smsPatch.auth_header_name)) {
+          return res.status(400).json({
+            success: false,
+            error: 'অবৈধ Auth Header নাম। কেবল নিরাপদ HTTP Header (যেমন X-API-Key) অনুমোদিত।',
+          });
+        }
+        if (smsPatch?.payload_template !== undefined && !isSafeJsonString(smsPatch.payload_template, true)) {
+          return res.status(400).json({
+            success: false,
+            error: 'কাস্টম JSON Payload Template টি বৈধ JSON অবজেক্ট হতে হবে।',
+          });
+        }
+        if (smsPatch?.extra_params !== undefined && !isSafeJsonString(smsPatch.extra_params, true)) {
+          return res.status(400).json({
+            success: false,
+            error: 'Extra Params অবশ্যই বৈধ JSON অবজেক্ট (যেমন {"type":"text"}) হতে হবে।',
           });
         }
 
@@ -272,6 +314,7 @@ export function registerMessagingControlRoutes(app: Express) {
             provider: raw.sms.provider,
             endpoint: raw.sms.api_endpoint,
             apiKey: raw.sms.api_key,
+            profile: raw.sms,
           });
           const config = await updateGlobalMessagingConfig(
             {
@@ -428,6 +471,7 @@ export function registerMessagingControlRoutes(app: Express) {
             senderId: raw.sms.sender_id,
             to: normalizedTo,
             message,
+            profile: raw.sms,
           });
 
           const statusMsg = live.ok
@@ -564,6 +608,10 @@ export function registerMessagingControlRoutes(app: Express) {
         if (!isValidInstitutionId(instId)) {
           return res.status(400).json({ success: false, error: 'বৈধ প্রতিষ্ঠানের আইডি প্রদান করুন।' });
         }
+        const existingInst = await findInstitutionByIdExact(instId);
+        if (!existingInst) {
+          return res.status(404).json({ success: false, error: 'প্রতিষ্ঠানটি ডাটাবেজে পাওয়া যায়নি।' });
+        }
         const patch: { sms_enabled?: boolean; whatsapp_enabled?: boolean } = {};
         if (typeof req.body?.sms_enabled === 'boolean') patch.sms_enabled = req.body.sms_enabled;
         if (typeof req.body?.whatsapp_enabled === 'boolean') patch.whatsapp_enabled = req.body.whatsapp_enabled;
@@ -605,16 +653,17 @@ export function registerMessagingControlRoutes(app: Express) {
         const channel = String(req.body?.channel || '').trim() as MessagingChannel;
         const type = String(req.body?.type || 'purchase').trim() as MessagingLedgerType;
         const quantity = Math.floor(Number(req.body?.quantity));
-        const unitPrice = req.body?.unit_price_bdt !== undefined && req.body?.unit_price_bdt !== ''
-          ? Number(req.body.unit_price_bdt)
-          : undefined;
-        const totalPrice = req.body?.total_price_bdt !== undefined && req.body?.total_price_bdt !== ''
-          ? Number(req.body.total_price_bdt)
-          : undefined;
+        const hasUnitPrice = req.body?.unit_price_bdt !== undefined && req.body?.unit_price_bdt !== '';
+        const unitPrice = hasUnitPrice ? Number(req.body.unit_price_bdt) : undefined;
+        const autoEnable = Boolean(req.body?.auto_enable);
         const note = String(req.body?.note || '').trim().slice(0, 300);
 
         if (!isValidInstitutionId(instId)) {
           return res.status(400).json({ success: false, error: 'বৈধ প্রতিষ্ঠানের আইডি প্রদান করুন।' });
+        }
+        const existingInst = await findInstitutionByIdExact(instId);
+        if (!existingInst) {
+          return res.status(404).json({ success: false, error: 'প্রতিষ্ঠানটি ডাটাবেজে পাওয়া যায়নি।' });
         }
         if (!ALLOWED_CHANNELS.has(channel)) {
           return res.status(400).json({ success: false, error: 'অবৈধ মেসেজিং চ্যানেল (sms/whatsapp)।' });
@@ -628,6 +677,12 @@ export function registerMessagingControlRoutes(app: Express) {
             error: 'পরিমাণ অবশ্যই ১ থেকে ১,০০,০০,০০০ এর মধ্যে ধনাত্মক সংখ্যা হতে হবে।',
           });
         }
+        if (type === 'purchase' && unitPrice !== undefined && (!Number.isFinite(unitPrice) || unitPrice < 0 || unitPrice > 100)) {
+          return res.status(400).json({
+            success: false,
+            error: 'প্রতি মেসেজের দর অবশ্যই ০ থেকে ১০০ টাকার মধ্যে হতে হবে।',
+          });
+        }
 
         const actor = String((req.user as any)?.name || req.user?.uid || 'Super Admin');
         const result = await adjustInstitutionMessagingQuota({
@@ -635,8 +690,8 @@ export function registerMessagingControlRoutes(app: Express) {
           channel,
           type,
           quantity,
-          unit_price_bdt: unitPrice,
-          total_price_bdt: totalPrice,
+          ...(type === 'purchase' && unitPrice !== undefined ? { unit_price_bdt: unitPrice } : {}),
+          auto_enable: type !== 'deduction' && autoEnable,
           note: note || (type === 'deduction' ? 'সুপার এডমিন কর্তৃক কোটা কর্তন' : 'সুপার এডমিন কর্তৃক প্যাক বরাদ্দ'),
           actor,
         });
@@ -664,8 +719,131 @@ export function registerMessagingControlRoutes(app: Express) {
     }
   );
 
+  app.post(
+    '/api/super-admin/messaging/pack-requests/:requestId/approve',
+    verifyTenantGuard,
+    requireRoles(['super_admin']),
+    async (req: AuthRequest, res) => {
+      try {
+        const requestId = String(req.params.requestId || '').trim().slice(0, 64);
+        if (!requestId) {
+          return res.status(400).json({ success: false, error: 'বৈধ রিকোয়েস্ট আইডি প্রদান করুন।' });
+        }
+        const hasRate = req.body?.unit_price_bdt !== undefined && req.body?.unit_price_bdt !== '';
+        const unitPrice = hasRate ? Number(req.body.unit_price_bdt) : undefined;
+        if (unitPrice !== undefined && (!Number.isFinite(unitPrice) || unitPrice < 0 || unitPrice > 100)) {
+          return res.status(400).json({
+            success: false,
+            error: 'প্রতি মেসেজের দর অবশ্যই ০ থেকে ১০০ টাকার মধ্যে হতে হবে।',
+          });
+        }
+        const autoEnable = req.body?.auto_enable !== false;
+        const reviewNote = String(req.body?.review_note || '').trim().slice(0, 220);
+        const actor = String((req.user as any)?.name || req.user?.uid || 'Super Admin');
+
+        const result = await approveMessagingPackRequest({
+          request_id: requestId,
+          unit_price_bdt: unitPrice,
+          auto_enable: autoEnable,
+          review_note: reviewNote,
+          actor,
+        });
+
+        await appendServerAuditLog(req, {
+          institution_id: result.request.institution_id,
+          action_type: 'APPROVE',
+          module: 'Institution Messaging Pack Request',
+          target_id: result.request.id,
+          severity: 'medium',
+          compliance_tag: 'INSTITUTION_PACK_REQUEST_APPROVED',
+          details: `${result.request.channel.toUpperCase()} প্যাক রিকোয়েস্ট অনুমোদিত: ${result.request.quantity} টি (৳${result.request.total_price_bdt}, TrxID: ${result.request.trx_id})`,
+        });
+
+        try {
+          createServerPortalNotification(result.request.institution_id, {
+            institution_id: result.request.institution_id,
+            target_portal: 'admin',
+            title: `${result.request.channel === 'sms' ? 'SMS' : 'WhatsApp'} প্যাক অনুমোদিত হয়েছে`,
+            message: `আপনার ${result.request.quantity.toLocaleString('en-US')} টি ${
+              result.request.channel === 'sms' ? 'SMS' : 'WhatsApp'
+            } ক্রেডিট রিকোয়েস্ট (TrxID: ${result.request.trx_id}) অনুমোদিত হয়েছে। নতুন অবশিষ্ট ব্যালেন্স: ${
+              result.entry.balance_after.toLocaleString('en-US')
+            } টি।`,
+            type: 'system',
+            category: 'messaging_pack',
+          });
+        } catch {}
+
+        res.json({ success: true, data: result });
+      } catch (error: any) {
+        const classified = classifyClientError(error, 'প্যাক রিকোয়েস্ট অনুমোদন করা যায়নি।');
+        const statusCode = Number(error?.statusCode) || (classified.code === 'SERVER_ERR' ? 400 : classified.statusCode);
+        return res.status(statusCode).json({
+          success: false,
+          code: classified.code,
+          error: classified.message,
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/super-admin/messaging/pack-requests/:requestId/reject',
+    verifyTenantGuard,
+    requireRoles(['super_admin']),
+    async (req: AuthRequest, res) => {
+      try {
+        const requestId = String(req.params.requestId || '').trim().slice(0, 64);
+        if (!requestId) {
+          return res.status(400).json({ success: false, error: 'বৈধ রিকোয়েস্ট আইডি প্রদান করুন।' });
+        }
+        const reviewNote = String(req.body?.review_note || '').trim().slice(0, 240);
+        const actor = String((req.user as any)?.name || req.user?.uid || 'Super Admin');
+
+        const rejected = await rejectMessagingPackRequest({
+          request_id: requestId,
+          review_note: reviewNote,
+          actor,
+        });
+
+        await appendServerAuditLog(req, {
+          institution_id: rejected.institution_id,
+          action_type: 'REJECT',
+          module: 'Institution Messaging Pack Request',
+          target_id: rejected.id,
+          severity: 'medium',
+          compliance_tag: 'INSTITUTION_PACK_REQUEST_REJECTED',
+          details: `${rejected.channel.toUpperCase()} প্যাক রিকোয়েস্ট বাতিল (TrxID: ${rejected.trx_id}): ${rejected.review_note || ''}`,
+        });
+
+        try {
+          createServerPortalNotification(rejected.institution_id, {
+            institution_id: rejected.institution_id,
+            target_portal: 'admin',
+            title: `${rejected.channel === 'sms' ? 'SMS' : 'WhatsApp'} প্যাক রিকোয়েস্ট বাতিল`,
+            message: `আপনার ${rejected.quantity.toLocaleString('en-US')} টি ${
+              rejected.channel === 'sms' ? 'SMS' : 'WhatsApp'
+            } প্যাক রিকোয়েস্ট (TrxID: ${rejected.trx_id}) বাতিল করা হয়েছে। কারণ: ${rejected.review_note || 'পেমেন্ট যাচাই করা যায়নি'}।`,
+            type: 'system',
+            category: 'messaging_pack',
+          });
+        } catch {}
+
+        res.json({ success: true, data: rejected });
+      } catch (error: any) {
+        const classified = classifyClientError(error, 'প্যাক রিকোয়েস্ট বাতিল করা যায়নি।');
+        const statusCode = Number(error?.statusCode) || (classified.code === 'SERVER_ERR' ? 400 : classified.statusCode);
+        return res.status(statusCode).json({
+          success: false,
+          code: classified.code,
+          error: classified.message,
+        });
+      }
+    }
+  );
+
   // -------------------------------------------------------------
-  // TENANT READ-ONLY QUOTA & LEDGER (NO MASTER API SECRETS)
+  // TENANT READ-ONLY QUOTA, LEDGER & PACK REQUESTS (NO MASTER SECRETS)
   // -------------------------------------------------------------
   app.get(
     '/api/messaging/quota',
@@ -676,16 +854,115 @@ export function registerMessagingControlRoutes(app: Express) {
         await ensureMessagingControlHydrated();
         const tenantId = resolveAuthorizedTenantId(req);
         const summary = getTenantMessagingSummary(tenantId);
+        const callerRoles = Array.isArray((req.user as any)?.roles)
+          ? (req.user as any).roles.map((r: any) => String(r || '').trim().toLowerCase())
+          : [];
         const activeRole = String(req.user?.role || '').trim().toLowerCase();
+        if (activeRole) callerRoles.push(activeRole);
         const isAdminViewer = Boolean(
-          req.user?.is_super_admin || ADMIN_INSTITUTION_ROLES.includes(activeRole)
+          req.user?.is_super_admin || callerRoles.some((r: string) => ADMIN_INSTITUTION_ROLES.includes(r))
         );
         res.json({
           success: true,
-          data: isAdminViewer ? summary : { ...summary, ledger: [] },
+          data: isAdminViewer ? summary : { ...summary, ledger: [], pack_requests: [] },
         });
       } catch (error: any) {
         return sendSafeErrorResponse(res, error, 'SMS ও WhatsApp ব্যালেন্স তথ্য লোড করা যায়নি।');
+      }
+    }
+  );
+
+  app.get(
+    '/api/messaging/pack-requests',
+    verifyTenantGuard,
+    requireRoles(ADMIN_INSTITUTION_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        await ensureMessagingControlHydrated();
+        const tenantId = resolveAuthorizedTenantId(req);
+        const requests = getTenantMessagingPackRequests(tenantId, 100);
+        res.json({ success: true, data: requests });
+      } catch (error: any) {
+        return sendSafeErrorResponse(res, error, 'প্যাক রিকোয়েস্ট তালিকা লোড করা যায়নি।');
+      }
+    }
+  );
+
+  app.post(
+    '/api/messaging/pack-requests',
+    rateLimiter(60000, 10, 'msg_pack_request'),
+    verifyTenantGuard,
+    requireRoles(ADMIN_INSTITUTION_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        await ensureMessagingControlHydrated();
+        const tenantId = resolveAuthorizedTenantId(req);
+        const existingInst = await findInstitutionByIdExact(tenantId);
+        if (!existingInst) {
+          return res.status(404).json({ success: false, error: 'প্রতিষ্ঠানটি ডাটাবেজে পাওয়া যায়নি।' });
+        }
+
+        const channel = String(req.body?.channel || '').trim() as MessagingChannel;
+        const quantity = Math.floor(Number(req.body?.quantity));
+        const paymentMethod = String(req.body?.payment_method || 'bKash').trim();
+        const trxId = String(req.body?.trx_id || '').trim().slice(0, 80);
+        const senderNumber = String(req.body?.sender_number || '').trim().slice(0, 30);
+        const note = String(req.body?.note || '').trim().slice(0, 260);
+
+        if (!ALLOWED_CHANNELS.has(channel)) {
+          return res.status(400).json({ success: false, error: 'বৈধ চ্যানেল নির্বাচন করুন (SMS বা WhatsApp)।' });
+        }
+        if (!Number.isFinite(quantity) || quantity < 10 || quantity > 10_000_000) {
+          return res.status(400).json({
+            success: false,
+            error: 'প্যাকের পরিমাণ অবশ্যই ১০ থেকে ১,০০,০০,০০০ এর মধ্যে হতে হবে।',
+          });
+        }
+        if (!ALLOWED_PACK_PAYMENT_METHODS.has(paymentMethod)) {
+          return res.status(400).json({
+            success: false,
+            error: 'বৈধ পেমেন্ট মাধ্যম নির্বাচন করুন (bKash, Nagad, Rocket, Bank বা Cash)।',
+          });
+        }
+        if (trxId.length < 3) {
+          return res.status(400).json({
+            success: false,
+            error: 'পেমেন্টের বৈধ ট্রানজেকশন আইডি (TrxID / রেফারেন্স নম্বর) প্রদান করুন।',
+          });
+        }
+
+        const actor = String((req.user as any)?.name || req.user?.uid || 'Institution Admin');
+        const created = await createMessagingPackRequest({
+          institution_id: tenantId,
+          institution_name: existingInst.name_bn || existingInst.name_en || tenantId,
+          channel,
+          quantity,
+          payment_method: paymentMethod,
+          trx_id: trxId,
+          sender_number: senderNumber || undefined,
+          note: note || undefined,
+          requested_by: actor,
+        });
+
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'CREATE',
+          module: 'Institution Messaging Pack Request',
+          target_id: created.id,
+          severity: 'info',
+          compliance_tag: 'INSTITUTION_PACK_REQUEST_SUBMITTED',
+          details: `${channel.toUpperCase()} প্যাক রিকোয়েস্ট জমা: ${quantity} টি (${paymentMethod}, TrxID: ${trxId}, আনুমানিক ৳${created.total_price_bdt})`,
+        });
+
+        res.status(201).json({ success: true, data: created });
+      } catch (error: any) {
+        const classified = classifyClientError(error, 'প্যাক রিকোয়েস্ট জমা দেওয়া যায়নি।');
+        const statusCode = classified.code === 'SERVER_ERR' ? 400 : classified.statusCode;
+        return res.status(statusCode).json({
+          success: false,
+          code: classified.code,
+          error: classified.message,
+        });
       }
     }
   );
@@ -798,6 +1075,7 @@ export function registerMessagingControlRoutes(app: Express) {
           senderId: raw.sms.sender_id,
           to: normalizedTo,
           message,
+          profile: raw.sms,
         });
 
         if (!live.ok) {
@@ -975,7 +1253,7 @@ export function registerMessagingControlRoutes(app: Express) {
         const useNativeOneToMany =
           raw.sms.batch_mode !== 'one_to_one' &&
           allSameMessage &&
-          supportsNativeOneToMany(raw.sms.provider, raw.sms.api_endpoint);
+          supportsNativeOneToMany(raw.sms.provider, raw.sms.api_endpoint, raw.sms);
 
         let failedUnits = 0;
         const pendingLogs: Array<Omit<SMSQueueItem, 'id'>> = [];
@@ -1008,6 +1286,7 @@ export function registerMessagingControlRoutes(app: Express) {
               senderId: raw.sms.sender_id,
               recipients: chunk.map((c) => c.normalizedTo),
               message: chunk[0].message,
+              profile: raw.sms,
             });
             const ts = formatSmsTimestamp();
             for (const it of chunk) {
@@ -1066,6 +1345,7 @@ export function registerMessagingControlRoutes(app: Express) {
                   senderId: raw.sms.sender_id,
                   to: it.normalizedTo,
                   message: it.message,
+                  profile: raw.sms,
                 });
                 return { it, live };
               })

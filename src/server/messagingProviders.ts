@@ -7,6 +7,58 @@ import {
   recordSmsDispatchLog,
   refundInstitutionMessagingQuotaAtomic,
 } from '../db/messagingControl.ts';
+import type { SmsDynamicProfile, SmsPhoneFormat } from '../types/securityAndComms.ts';
+import {
+  detectPresetByEndpoint,
+  findSmsProviderPreset,
+  hasExplicitDynamicProfile,
+} from '../utils/smsProviderPresets.ts';
+
+const FORBIDDEN_HEADER_NAMES = new Set([
+  'host',
+  'cookie',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'x-forwarded-for',
+  'x-real-ip',
+]);
+const SAFE_HEADER_NAME_REGEX = /^[A-Za-z0-9-]{2,64}$/;
+const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isValidCustomHeaderName(name: unknown): boolean {
+  if (name === undefined || name === null || name === '') return true;
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  return SAFE_HEADER_NAME_REGEX.test(trimmed) && !FORBIDDEN_HEADER_NAMES.has(trimmed.toLowerCase());
+}
+
+export function isSafeJsonString(raw: unknown, requireObject = false): boolean {
+  if (raw === undefined || raw === null || raw === '') return true;
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (requireObject && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+      return false;
+    }
+    const checkKeys = (node: any): boolean => {
+      if (!node || typeof node !== 'object') return true;
+      if (Array.isArray(node)) return node.every(checkKeys);
+      for (const k of Object.keys(node)) {
+        if (DANGEROUS_JSON_KEYS.has(k)) return false;
+        if (!checkKeys(node[k])) return false;
+      }
+      return true;
+    };
+    return checkKeys(parsed);
+  } catch {
+    return false;
+  }
+}
 
 const BN_DIGITS: Record<string, string> = {
   '০': '0',
@@ -58,10 +110,285 @@ export function formatSmsTimestamp(date = new Date()): string {
   ).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-function evaluateProviderBody(provider: string, status: number, rawBody: string): { ok: boolean; statusText: string } {
+function formatPhoneForProfile(raw: unknown, phoneFormat: SmsPhoneFormat = '880'): string {
+  const normalized = normalizeBdSmsPhone(raw);
+  if (!normalized) return '';
+  if (phoneFormat === '01' && /^8801[3-9]\d{8}$/.test(normalized)) {
+    return normalized.slice(2);
+  }
+  if (phoneFormat === '+880') {
+    return normalized.startsWith('+') ? normalized : `+${normalized}`;
+  }
+  return normalized;
+}
+
+function isHtmlResponse(body: string, contentType?: string | null): boolean {
+  if (contentType && contentType.toLowerCase().includes('text/html')) return true;
+  return /^\s*(<!doctype\s+html\b|<html[\s>]|<head[\s>])/i.test(body);
+}
+
+function getNestedValue(obj: any, dotPath: string): unknown {
+  if (!obj || typeof obj !== 'object' || !dotPath) return undefined;
+  const parts = dotPath.split('.').map((p) => p.trim()).filter(Boolean);
+  let cur: any = obj;
+  for (const part of parts) {
+    if (DANGEROUS_JSON_KEYS.has(part)) return undefined;
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function getRootDomain(hostname: string): string {
+  const parts = hostname.toLowerCase().split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const lastTwo = parts.slice(-2).join('.');
+  if (['com.bd', 'net.bd', 'org.bd', 'co.uk', 'com.au'].includes(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
+}
+
+async function safeGatewayFetch(
+  targetUrl: string,
+  init: Omit<RequestInit, 'redirect'>,
+  authHeaderKey?: string
+): Promise<Response> {
+  const initialSafe = await isSafeExternalGatewayUrlResolved(targetUrl);
+  if (!initialSafe) {
+    throw new Error('UNSAFE_GATEWAY_URL');
+  }
+
+  const res = await fetch(targetUrl, { ...init, redirect: 'manual' });
+  if (res.status >= 300 && res.status < 400) {
+    const location = res.headers.get('location');
+    if (location) {
+      const originUrl = new URL(targetUrl);
+      const nextUrl = new URL(location, originUrl);
+      const nextStr = nextUrl.toString();
+      const nextSafe = await isSafeExternalGatewayUrlResolved(nextStr);
+      if (!nextSafe) {
+        throw new Error('UNSAFE_GATEWAY_REDIRECT');
+      }
+      const sameRoot = getRootDomain(originUrl.hostname) === getRootDomain(nextUrl.hostname);
+      const nextHeaders: Record<string, string> = {};
+      if (init.headers && typeof init.headers === 'object' && !Array.isArray(init.headers)) {
+        for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+          const kl = k.toLowerCase();
+          if (!sameRoot && (kl === 'authorization' || (authHeaderKey && kl === authHeaderKey.toLowerCase()))) {
+            continue;
+          }
+          nextHeaders[k] = v;
+        }
+      }
+      const nextMethod = res.status === 303 ? 'GET' : init.method;
+      const nextBody = nextMethod === 'GET' || nextMethod === 'HEAD' ? undefined : init.body;
+      return fetch(nextStr, {
+        ...init,
+        method: nextMethod,
+        body: nextBody,
+        headers: nextHeaders,
+        redirect: 'error',
+      });
+    }
+  }
+  return res;
+}
+
+function resolveEffectiveProfile(
+  provider: string,
+  endpoint: string,
+  profile?: SmsDynamicProfile
+): Required<
+  Pick<
+    SmsDynamicProfile,
+    | 'http_method'
+    | 'request_format'
+    | 'auth_mode'
+    | 'auth_header_name'
+    | 'auth_param_name'
+    | 'to_field'
+    | 'message_field'
+    | 'sender_field'
+    | 'phone_format'
+    | 'bulk_mode'
+    | 'bulk_endpoint'
+    | 'balance_endpoint'
+    | 'payload_template'
+    | 'extra_params'
+    | 'success_key'
+    | 'success_value'
+  >
+> {
+  const endpointPreset = detectPresetByEndpoint(endpoint);
+  const providerPreset = findSmsProviderPreset(provider);
+  const explicit = hasExplicitDynamicProfile(profile);
+  // If user pasted a known vendor domain (e.g. bulksmsdhaka.net) without custom dynamic overrides, honor endpoint preset
+  const basePreset = !explicit && endpointPreset ? endpointPreset : providerPreset || endpointPreset;
+
+  const isDynamicPath = String(endpoint || '').toLowerCase().includes('/sms/dynamic');
+  const http_method = profile?.http_method || basePreset?.http_method || 'POST';
+  const request_format = profile?.request_format || basePreset?.request_format || 'form';
+  const auth_mode = profile?.auth_mode || basePreset?.auth_mode || 'body';
+  const auth_header_name = profile?.auth_header_name || basePreset?.auth_header_name || 'X-API-Key';
+  const auth_param_name = profile?.auth_param_name || basePreset?.auth_param_name || 'api_key';
+  const to_field = profile?.to_field || basePreset?.to_field || 'to';
+  const message_field = profile?.message_field || basePreset?.message_field || 'message';
+  const sender_field = profile?.sender_field || basePreset?.sender_field || 'sender_id';
+  const phone_format = profile?.phone_format || basePreset?.phone_format || '880';
+  const bulk_mode =
+    profile?.bulk_mode || (isDynamicPath ? 'json_messages' : basePreset?.bulk_mode || 'none');
+
+  // Avoid using a mismatched provider's hardcoded balance URL on a different domain
+  let balance_endpoint = String(profile?.balance_endpoint || '').trim();
+  if (!balance_endpoint && basePreset?.balance_endpoint) {
+    try {
+      const epHost = new URL(endpoint).hostname;
+      const presetHost = new URL(basePreset.balance_endpoint).hostname;
+      if (getRootDomain(epHost) === getRootDomain(presetHost)) {
+        balance_endpoint = basePreset.balance_endpoint;
+      }
+    } catch {
+      balance_endpoint = '';
+    }
+  }
+
+  let bulk_endpoint = String(profile?.bulk_endpoint || '').trim();
+  if (!bulk_endpoint && basePreset?.bulk_endpoint && !isDynamicPath) {
+    try {
+      const epHost = new URL(endpoint).hostname;
+      const presetHost = new URL(basePreset.bulk_endpoint).hostname;
+      if (getRootDomain(epHost) === getRootDomain(presetHost)) {
+        bulk_endpoint = basePreset.bulk_endpoint;
+      }
+    } catch {
+      bulk_endpoint = '';
+    }
+  }
+
+  return {
+    http_method,
+    request_format,
+    auth_mode,
+    auth_header_name,
+    auth_param_name,
+    to_field,
+    message_field,
+    sender_field,
+    phone_format,
+    bulk_mode,
+    bulk_endpoint,
+    balance_endpoint,
+    payload_template: String(profile?.payload_template || basePreset?.payload_template || '').trim(),
+    extra_params: String(profile?.extra_params || basePreset?.extra_params || '').trim(),
+    success_key: String(profile?.success_key || basePreset?.success_key || '').trim(),
+    success_value: String(profile?.success_value || basePreset?.success_value || '').trim(),
+  };
+}
+
+function parseExtraParamsObject(raw?: string): Record<string, any> {
+  if (!raw || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw.trim());
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const safe: Record<string, any> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!DANGEROUS_JSON_KEYS.has(k)) safe[k] = v;
+    }
+    return safe;
+  } catch {
+    return {};
+  }
+}
+
+function renderSafeJsonTemplate(
+  templateStr: string,
+  vars: {
+    to: string;
+    message: string;
+    sender_id: string;
+    api_key: string;
+    type: string;
+    recipients?: string[];
+    messages?: Array<{ to: string; message: string }>;
+  }
+): Record<string, any> | null {
+  try {
+    const ast = JSON.parse(templateStr);
+    if (!ast || typeof ast !== 'object') return null;
+    const replaceStr = (str: string): any => {
+      if (str === '{{recipients_array}}' && Array.isArray(vars.recipients)) return vars.recipients;
+      if (str === '{{messages_array}}' && Array.isArray(vars.messages)) return vars.messages;
+      return str
+        .replace(/\{\{to\}\}/g, vars.to)
+        .replace(/\{\{message\}\}/g, vars.message)
+        .replace(/\{\{sender_id\}\}/g, vars.sender_id)
+        .replace(/\{\{api_key\}\}/g, vars.api_key)
+        .replace(/\{\{type\}\}/g, vars.type)
+        .replace(/\{\{recipients_csv\}\}/g, (vars.recipients || [vars.to]).join(','));
+    };
+    const walk = (node: any): any => {
+      if (typeof node === 'string') return replaceStr(node);
+      if (Array.isArray(node)) return node.map(walk);
+      if (node && typeof node === 'object') {
+        const out: Record<string, any> = {};
+        for (const [k, v] of Object.entries(node)) {
+          if (DANGEROUS_JSON_KEYS.has(k)) continue;
+          out[k] = walk(v);
+        }
+        return out;
+      }
+      return node;
+    };
+    return walk(ast);
+  } catch {
+    return null;
+  }
+}
+
+function applyDynamicAuth(
+  url: URL,
+  headers: Record<string, string>,
+  payloadObj: Record<string, any>,
+  apiKey: string,
+  profile: ReturnType<typeof resolveEffectiveProfile>
+): string | undefined {
+  if (profile.auth_mode === 'bearer') {
+    headers['Authorization'] = `Bearer ${apiKey}`;
+    return 'Authorization';
+  }
+  if (profile.auth_mode === 'header') {
+    const headerName = isValidCustomHeaderName(profile.auth_header_name)
+      ? profile.auth_header_name.trim() || 'X-API-Key'
+      : 'X-API-Key';
+    headers[headerName] = apiKey;
+    return headerName;
+  }
+  if (profile.auth_mode === 'query' || profile.http_method === 'GET' || profile.request_format === 'query') {
+    url.searchParams.set(profile.auth_param_name || 'api_key', apiKey);
+    return undefined;
+  }
+  payloadObj[profile.auth_param_name || 'api_key'] = apiKey;
+  return undefined;
+}
+
+function evaluateProviderBody(
+  provider: string,
+  status: number,
+  rawBody: string,
+  contentType?: string | null,
+  profile?: { success_key?: string; success_value?: string }
+): { ok: boolean; statusText: string } {
   const body = String(rawBody || '').trim();
   const lower = body.toLowerCase();
   const prov = String(provider || '').toLowerCase();
+
+  if (isHtmlResponse(body, contentType)) {
+    return {
+      ok: false,
+      statusText: `গেটওয়ে JSON-এর বদলে HTML ওয়েবপেজ দিয়েছে (HTTP ${status})। প্রোভাইডার ও Endpoint URL যাচাই করুন।`,
+    };
+  }
 
   let parsedJson: any = null;
   if (body.startsWith('{') || body.startsWith('[')) {
@@ -69,6 +396,25 @@ function evaluateProviderBody(provider: string, status: number, rawBody: string)
       parsedJson = JSON.parse(body);
     } catch {
       parsedJson = null;
+    }
+  }
+
+  // Dynamic configured success_key / success_value rule (works for any provider)
+  if (parsedJson && !Array.isArray(parsedJson) && profile?.success_key) {
+    const actualVal = getNestedValue(parsedJson, profile.success_key);
+    if (actualVal !== undefined) {
+      const expected = String(profile.success_value || '').trim();
+      const matched = expected
+        ? String(actualVal).toLowerCase() === expected.toLowerCase()
+        : Boolean(actualVal) && String(actualVal).toLowerCase() !== 'false' && String(actualVal) !== '0';
+      if (matched) return { ok: true, statusText: 'Delivered' };
+      const errDetail =
+        parsedJson.error_message ||
+        parsedJson.message ||
+        (typeof parsedJson.error === 'string' ? parsedJson.error : parsedJson.error?.message) ||
+        parsedJson.status ||
+        `Gateway rejected (${profile.success_key}=${String(actualVal)})`;
+      return { ok: false, statusText: String(errDetail).slice(0, 110) };
     }
   }
 
@@ -128,17 +474,22 @@ function evaluateProviderBody(provider: string, status: number, rawBody: string)
     }
   }
 
-  // Generic JSON failure detection for Elitbuzz / Custom HTTPS
+  // Generic JSON failure detection for BulkSMSDhaka / Alpha SMS / Elitbuzz / Custom HTTPS
   if (parsedJson && !Array.isArray(parsedJson)) {
     if (
       parsedJson.success === false ||
       String(parsedJson.status || '').toLowerCase() === 'failed' ||
       String(parsedJson.status || '').toLowerCase() === 'error' ||
-      (parsedJson.error && typeof parsedJson.error === 'string')
+      (parsedJson.error && typeof parsedJson.error === 'string') ||
+      (typeof parsedJson.error === 'number' && parsedJson.error !== 0)
     ) {
       return {
         ok: false,
-        statusText: String(parsedJson.error || parsedJson.message || 'Provider Rejected').slice(0, 90),
+        statusText: String(
+          parsedJson.error_message ||
+            parsedJson.message ||
+            (typeof parsedJson.error === 'string' ? parsedJson.error : 'Provider Rejected')
+        ).slice(0, 110),
       };
     }
   }
@@ -165,101 +516,125 @@ export async function dispatchLiveMasterSms(params: {
   senderId: string;
   to: string;
   message: string;
+  profile?: SmsDynamicProfile;
 }): Promise<{ ok: boolean; statusText: string }> {
   const safeEndpoint = await isSafeExternalGatewayUrlResolved(params.endpoint);
   if (!safeEndpoint) {
     return { ok: false, statusText: 'Blocked unsafe or unreachable gateway URL' };
   }
 
-  const normalizedPhone = normalizeBdSmsPhone(params.to);
-  if (!normalizedPhone || normalizedPhone.length < 8) {
+  const profile = resolveEffectiveProfile(params.provider, params.endpoint, params.profile);
+  const formattedPhone = formatPhoneForProfile(params.to, profile.phone_format);
+  if (!formattedPhone || formattedPhone.replace(/^\+/, '').length < 8) {
     return { ok: false, statusText: 'Invalid recipient phone number' };
   }
 
   const prov = String(params.provider || '').toLowerCase();
+  const isUnicode = /[^\x00-\x7F]/.test(params.message);
+  const msgType = isUnicode ? 'unicode' : 'text';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
 
   try {
     const url = new URL(params.endpoint);
-    let headers: Record<string, string> = {
+    const headers: Record<string, string> = {
       Accept: 'application/json, text/plain, */*',
     };
-    let body: string;
+    const isDynamicMessagesEndpoint = url.pathname.toLowerCase().includes('/dynamic');
 
-    if (prov.includes('ssl')) {
-      headers['Content-Type'] = 'application/json';
-      body = JSON.stringify({
-        api_token: params.apiKey,
-        sid: params.senderId || '',
-        msisdn: normalizedPhone,
-        sms: params.message,
-        csms_id: `cdh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      });
-    } else if (prov.includes('reve')) {
-      headers['Content-Type'] = 'application/json';
-      body = JSON.stringify({
-        apikey: params.apiKey,
-        callerID: params.senderId || '',
-        messageContent: params.message,
-        toUser: normalizedPhone,
-      });
-    } else if (prov.includes('bulksmsbd')) {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      body = new URLSearchParams({
-        api_key: params.apiKey,
-        type: /[^\x00-\x7F]/.test(params.message) ? 'unicode' : 'text',
-        number: normalizedPhone,
-        senderid: params.senderId || '',
+    let payloadObj: Record<string, any> = parseExtraParamsObject(profile.extra_params);
+    if (profile.payload_template && profile.request_format === 'json') {
+      const rendered = renderSafeJsonTemplate(profile.payload_template, {
+        to: formattedPhone,
         message: params.message,
-      }).toString();
-    } else if (prov.includes('elitbuzz')) {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      body = new URLSearchParams({
+        sender_id: params.senderId || '',
         api_key: params.apiKey,
-        type: /[^\x00-\x7F]/.test(params.message) ? 'unicode' : 'text',
-        contacts: normalizedPhone,
-        senderid: params.senderId || '',
-        msg: params.message,
-      }).toString();
+        type: msgType,
+        recipients: [formattedPhone],
+        messages: [{ to: formattedPhone, message: params.message }],
+      });
+      if (rendered) {
+        payloadObj = { ...payloadObj, ...rendered };
+      }
+    } else if (isDynamicMessagesEndpoint) {
+      payloadObj[profile.sender_field || 'sender_id'] = params.senderId || '';
+      payloadObj.messages = [{ [profile.to_field || 'to']: formattedPhone, [profile.message_field || 'message']: params.message }];
     } else {
-      // GreenwebBD & Custom HTTPS default
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      body = new URLSearchParams({
-        token: params.apiKey,
-        api_key: params.apiKey,
-        senderid: params.senderId || '',
-        to: normalizedPhone,
-        number: normalizedPhone,
-        message: params.message,
-      }).toString();
+      payloadObj[profile.to_field] = formattedPhone;
+      payloadObj[profile.message_field] = params.message;
+      if (profile.sender_field) {
+        payloadObj[profile.sender_field] = params.senderId || '';
+      }
+      if (prov.includes('ssl') && !payloadObj.csms_id) {
+        payloadObj.csms_id = `cdh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      if ((prov.includes('bulksmsbd') || prov.includes('elitbuzz')) && !payloadObj.type) {
+        payloadObj.type = msgType;
+      }
     }
 
-    const res = await fetch(url.toString(), {
-      method: 'POST',
-      redirect: 'error',
-      headers,
-      body,
-      signal: controller.signal,
-    });
-    const text = await res.text().catch(() => '');
-    if (!res.ok) {
-      return { ok: false, statusText: `Provider HTTP ${res.status}` };
+    const authHeaderKey = applyDynamicAuth(url, headers, payloadObj, params.apiKey, profile);
+
+    let body: string | undefined;
+    if (profile.http_method === 'GET' || profile.request_format === 'query') {
+      for (const [k, v] of Object.entries(payloadObj)) {
+        if (v !== undefined && v !== null) {
+          url.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+        }
+      }
+    } else if (profile.request_format === 'json') {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(payloadObj);
+    } else {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      const formParams = new URLSearchParams();
+      for (const [k, v] of Object.entries(payloadObj)) {
+        if (v !== undefined && v !== null) {
+          formParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+        }
+      }
+      body = formParams.toString();
     }
-    return evaluateProviderBody(params.provider, res.status, text);
+
+    const res = await safeGatewayFetch(
+      url.toString(),
+      {
+        method: profile.http_method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal: controller.signal,
+      },
+      authHeaderKey
+    );
+    const contentType = res.headers.get('content-type');
+    const text = await res.text().catch(() => '');
+    const evaluated = evaluateProviderBody(params.provider, res.status, text, contentType, profile);
+    if (!res.ok) {
+      return {
+        ok: false,
+        statusText: evaluated.ok ? `Provider HTTP ${res.status}` : evaluated.statusText,
+      };
+    }
+    return evaluated;
   } catch (err: any) {
+    if (err?.message === 'UNSAFE_GATEWAY_URL' || err?.message === 'UNSAFE_GATEWAY_REDIRECT') {
+      return { ok: false, statusText: 'Blocked unsafe gateway URL or redirect' };
+    }
     return { ok: false, statusText: err?.name === 'AbortError' ? 'Timeout' : 'Network Error' };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export function supportsNativeOneToMany(provider: string, endpoint?: string): boolean {
+export function supportsNativeOneToMany(
+  provider: string,
+  endpoint?: string,
+  profile?: SmsDynamicProfile
+): boolean {
+  const resolved = resolveEffectiveProfile(provider, endpoint || '', profile);
+  if (resolved.bulk_mode !== 'none') return true;
   const prov = String(provider || '').toLowerCase();
-  if (prov.includes('greenweb') || prov.includes('bulksmsbd') || prov.includes('elitbuzz')) {
-    return true;
-  }
-  if (prov.includes('ssl') && String(endpoint || '').toLowerCase().includes('/bulk')) {
+  if (prov.includes('ssl') && String(resolved.bulk_endpoint || endpoint || '').toLowerCase().includes('/bulk')) {
     return true;
   }
   return false;
@@ -292,7 +667,6 @@ function evaluateGreenwebBatchBody(
     }
   }
 
-  // Case 1: JSON array of per-number statuses ([{ to, status, statusmsg }, ...])
   if (Array.isArray(parsedJson) && parsedJson.length > 0) {
     const perRecipientResults: Record<string, OneToManyRecipientOutcome> = {};
     let sentCount = 0;
@@ -326,7 +700,6 @@ function evaluateGreenwebBatchBody(
     }
   }
 
-  // Case 2: Multi-line plain-text response (one line per recipient)
   const lines = body
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -377,7 +750,7 @@ function evaluateGreenwebBatchBody(
 }
 
 /**
- * Native One-to-Many SMS dispatch (1 HTTP POST for up to 50 recipients sharing the exact same message).
+ * Native One-to-Many SMS dispatch (1 HTTP call for up to 50 recipients sharing the exact same message).
  * Never auto-retries on timeout to prevent duplicate SMS charges.
  */
 export async function dispatchLiveMasterSmsOneToMany(params: {
@@ -387,12 +760,15 @@ export async function dispatchLiveMasterSmsOneToMany(params: {
   senderId: string;
   recipients: string[];
   message: string;
+  profile?: SmsDynamicProfile;
 }): Promise<{
   ok: boolean;
   statusText: string;
   perRecipientResults?: Record<string, OneToManyRecipientOutcome>;
 }> {
-  const safeEndpoint = await isSafeExternalGatewayUrlResolved(params.endpoint);
+  const profile = resolveEffectiveProfile(params.provider, params.endpoint, params.profile);
+  const targetEndpoint = profile.bulk_endpoint || params.endpoint;
+  const safeEndpoint = await isSafeExternalGatewayUrlResolved(targetEndpoint);
   if (!safeEndpoint) {
     return { ok: false, statusText: 'Blocked unsafe or unreachable gateway URL' };
   }
@@ -408,78 +784,114 @@ export async function dispatchLiveMasterSmsOneToMany(params: {
     return { ok: false, statusText: 'No valid recipient phone numbers' };
   }
 
+  const formattedList = normalizedList.map((p) => formatPhoneForProfile(p, profile.phone_format));
   const prov = String(params.provider || '').toLowerCase();
+  const isUnicode = /[^\x00-\x7F]/.test(params.message);
+  const msgType = isUnicode ? 'unicode' : 'text';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
 
   try {
-    const url = new URL(params.endpoint);
+    const url = new URL(targetEndpoint);
     const headers: Record<string, string> = {
       Accept: 'application/json, text/plain, */*',
     };
-    let body: string;
 
-    if (prov.includes('ssl')) {
-      headers['Content-Type'] = 'application/json';
-      body = JSON.stringify({
-        api_token: params.apiKey,
-        sid: params.senderId || '',
-        msisdn: normalizedList,
-        sms: params.message,
-        batch_csms_id: `cdh_b_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    let payloadObj: Record<string, any> = parseExtraParamsObject(profile.extra_params);
+    const effectiveBulkMode =
+      url.pathname.toLowerCase().includes('/dynamic') ? 'json_messages' : profile.bulk_mode;
+
+    if (profile.payload_template && profile.request_format === 'json') {
+      const rendered = renderSafeJsonTemplate(profile.payload_template, {
+        to: formattedList.join(','),
+        message: params.message,
+        sender_id: params.senderId || '',
+        api_key: params.apiKey,
+        type: msgType,
+        recipients: formattedList,
+        messages: formattedList.map((num) => ({ to: num, message: params.message })),
       });
-    } else if (prov.includes('bulksmsbd')) {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      body = new URLSearchParams({
-        api_key: params.apiKey,
-        type: /[^\x00-\x7F]/.test(params.message) ? 'unicode' : 'text',
-        number: normalizedList.join(','),
-        senderid: params.senderId || '',
-        message: params.message,
-      }).toString();
-    } else if (prov.includes('elitbuzz')) {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      // Legacy Elitbuzz /smsapi expects '+'-separated contacts; newer v2 gateways use commas
-      const elitSeparator = url.pathname.toLowerCase().includes('smsapi') ? '+' : ',';
-      body = new URLSearchParams({
-        api_key: params.apiKey,
-        type: /[^\x00-\x7F]/.test(params.message) ? 'unicode' : 'text',
-        contacts: normalizedList.join(elitSeparator),
-        senderid: params.senderId || '',
-        msg: params.message,
-      }).toString();
+      if (rendered) {
+        payloadObj = { ...payloadObj, ...rendered };
+      }
+    } else if (effectiveBulkMode === 'json_messages') {
+      payloadObj[profile.sender_field || 'sender_id'] = params.senderId || '';
+      payloadObj.messages = formattedList.map((num) => ({
+        [profile.to_field || 'to']: num,
+        [profile.message_field || 'message']: params.message,
+      }));
+    } else if (effectiveBulkMode === 'json_array') {
+      payloadObj[profile.to_field] = formattedList;
+      payloadObj[profile.message_field] = params.message;
+      if (profile.sender_field) payloadObj[profile.sender_field] = params.senderId || '';
+      if (prov.includes('ssl') && !payloadObj.batch_csms_id) {
+        payloadObj.batch_csms_id = `cdh_b_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      }
     } else {
-      // GreenwebBD comma-separated One-to-Many
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      body = new URLSearchParams({
-        token: params.apiKey,
-        api_key: params.apiKey,
-        senderid: params.senderId || '',
-        to: normalizedList.join(','),
-        number: normalizedList.join(','),
-        message: params.message,
-      }).toString();
+      const separator = effectiveBulkMode === 'plus' ? '+' : ',';
+      payloadObj[profile.to_field] = formattedList.join(separator);
+      payloadObj[profile.message_field] = params.message;
+      if (profile.sender_field) payloadObj[profile.sender_field] = params.senderId || '';
+      if ((prov.includes('bulksmsbd') || prov.includes('elitbuzz')) && !payloadObj.type) {
+        payloadObj.type = msgType;
+      }
     }
 
-    const res = await fetch(url.toString(), {
-      method: 'POST',
-      redirect: 'error',
-      headers,
-      body,
-      signal: controller.signal,
-    });
+    const authHeaderKey = applyDynamicAuth(url, headers, payloadObj, params.apiKey, profile);
+
+    let body: string | undefined;
+    const useJson =
+      profile.request_format === 'json' ||
+      effectiveBulkMode === 'json_array' ||
+      effectiveBulkMode === 'json_messages';
+
+    if (profile.http_method === 'GET' || profile.request_format === 'query') {
+      for (const [k, v] of Object.entries(payloadObj)) {
+        if (v !== undefined && v !== null) {
+          url.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+        }
+      }
+    } else if (useJson) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(payloadObj);
+    } else {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      const formParams = new URLSearchParams();
+      for (const [k, v] of Object.entries(payloadObj)) {
+        if (v !== undefined && v !== null) {
+          formParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+        }
+      }
+      body = formParams.toString();
+    }
+
+    const res = await safeGatewayFetch(
+      url.toString(),
+      {
+        method: profile.http_method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal: controller.signal,
+      },
+      authHeaderKey
+    );
+    const contentType = res.headers.get('content-type');
     const text = await res.text().catch(() => '');
     if (!res.ok) {
-      return { ok: false, statusText: `Provider HTTP ${res.status}` };
+      const errEval = evaluateProviderBody(params.provider, res.status, text, contentType, profile);
+      return { ok: false, statusText: errEval.ok ? `Provider HTTP ${res.status}` : errEval.statusText };
     }
     if (prov.includes('greenweb')) {
       return evaluateGreenwebBatchBody(text, normalizedList);
     }
-    const evaluated = evaluateProviderBody(params.provider, res.status, text);
+    const evaluated = evaluateProviderBody(params.provider, res.status, text, contentType, profile);
     return evaluated.ok
       ? { ok: true, statusText: 'Batch Delivered (One-to-Many)' }
       : evaluated;
   } catch (err: any) {
+    if (err?.message === 'UNSAFE_GATEWAY_URL' || err?.message === 'UNSAFE_GATEWAY_REDIRECT') {
+      return { ok: false, statusText: 'Blocked unsafe gateway URL or redirect' };
+    }
     return { ok: false, statusText: err?.name === 'AbortError' ? 'Timeout' : 'Network Error' };
   } finally {
     clearTimeout(timer);
@@ -490,6 +902,7 @@ export async function probeMasterSmsGateway(params: {
   provider: string;
   endpoint: string;
   apiKey: string;
+  profile?: SmsDynamicProfile;
 }): Promise<{ ok: boolean; message: string }> {
   const safeEndpoint = await isSafeExternalGatewayUrlResolved(params.endpoint);
   if (!safeEndpoint) {
@@ -499,73 +912,115 @@ export async function probeMasterSmsGateway(params: {
     };
   }
 
+  const profile = resolveEffectiveProfile(params.provider, params.endpoint, params.profile);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7000);
+
   try {
-    const prov = String(params.provider || '').toLowerCase();
-    let probeUrl = params.endpoint;
-    let method: 'GET' | 'HEAD' = 'HEAD';
-
-    // GreenwebBD supports read-only balance probe with ?token=...&balance
-    if (prov.includes('greenweb')) {
-      const u = new URL(params.endpoint);
-      u.searchParams.set('token', params.apiKey);
-      u.searchParams.set('balance', '');
-      probeUrl = u.toString();
-      method = 'GET';
-    } else if (prov.includes('bulksmsbd')) {
-      const u = new URL(params.endpoint);
-      u.pathname = '/api/getBalanceApi';
-      u.search = '';
-      u.searchParams.set('api_key', params.apiKey);
-      const balanceSafe = await isSafeExternalGatewayUrlResolved(u.toString());
-      if (balanceSafe) {
-        probeUrl = u.toString();
-        method = 'GET';
-      }
-    }
-
-    const res = await fetch(probeUrl, {
-      method,
-      redirect: 'error',
-      signal: controller.signal,
-    });
-
-    if (prov.includes('greenweb')) {
-      const body = (await res.text().catch(() => '')).trim();
-      if (!res.ok || /invalid|error|unauthorized/i.test(body)) {
+    const balanceUrlStr = profile.balance_endpoint;
+    if (balanceUrlStr) {
+      const balanceSafe = await isSafeExternalGatewayUrlResolved(balanceUrlStr);
+      if (!balanceSafe) {
         return {
           ok: false,
-          message: `GreenwebBD টোকেন যাচাই ব্যর্থ: ${body.slice(0, 100) || `HTTP ${res.status}`}`,
+          message: 'ব্যালেন্স এন্ডপয়েন্টটি পাবলিক নিরাপদ HTTPS ডোমেইন হিসেবে যাচাই করা যায়নি।',
         };
       }
-      return {
-        ok: true,
-        message: `GreenwebBD লাইভ সংযোগ ও ব্যালেন্স যাচাই সফল (রেসপন্স: ${body.slice(0, 60) || 'OK'})।`,
-      };
-    }
+      const u = new URL(balanceUrlStr);
+      const headers: Record<string, string> = { Accept: 'application/json, text/plain, */*' };
+      let authHeaderKey: string | undefined;
+      if (profile.auth_mode === 'bearer') {
+        headers['Authorization'] = `Bearer ${params.apiKey}`;
+        authHeaderKey = 'Authorization';
+      } else if (profile.auth_mode === 'header') {
+        const hdr = isValidCustomHeaderName(profile.auth_header_name)
+          ? profile.auth_header_name.trim() || 'X-API-Key'
+          : 'X-API-Key';
+        headers[hdr] = params.apiKey;
+        authHeaderKey = hdr;
+      } else {
+        u.searchParams.set(profile.auth_param_name || 'api_key', params.apiKey);
+      }
 
-    if (prov.includes('bulksmsbd') && method === 'GET') {
+      const res = await safeGatewayFetch(
+        u.toString(),
+        { method: 'GET', headers, signal: controller.signal },
+        authHeaderKey
+      );
+      const contentType = res.headers.get('content-type');
       const body = (await res.text().catch(() => '')).trim();
+
+      if (isHtmlResponse(body, contentType)) {
+        return {
+          ok: false,
+          message: `${params.provider} ব্যালেন্স এন্ডপয়েন্ট JSON-এর বদলে HTML ওয়েবপেজ দিয়েছে (HTTP ${res.status})। প্রোভাইডার ও Balance URL যাচাই করুন।`,
+        };
+      }
+
       let parsed: any = null;
-      try {
-        parsed = JSON.parse(body);
-      } catch {
-        parsed = null;
+      if (body.startsWith('{') || body.startsWith('[')) {
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          parsed = null;
+        }
       }
+
       const code = Number(parsed?.response_code);
-      if (!res.ok || (parsed && code && code !== 202) || /invalid|error|unauthorized/i.test(body)) {
+      const failedJson =
+        parsed &&
+        !Array.isArray(parsed) &&
+        (parsed.success === false ||
+          (Number.isFinite(code) && code !== 0 && code !== 200 && code !== 202) ||
+          (typeof parsed.error === 'number' && parsed.error !== 0) ||
+          (typeof parsed.error === 'string' && parsed.error.length > 0));
+
+      if (!res.ok || failedJson || (!parsed && /invalid|error|unauthorized|forbidden/i.test(body))) {
+        const errText =
+          parsed?.error_message ||
+          parsed?.message ||
+          (typeof parsed?.error === 'string' ? parsed.error : '') ||
+          body.slice(0, 100) ||
+          `HTTP ${res.status}`;
         return {
           ok: false,
-          message: `BulkSMSBD API Key যাচাই ব্যর্থ: ${String(parsed?.error_message || body || `HTTP ${res.status}`).slice(0, 100)}`,
+          message: `${params.provider} API Key যাচাই ব্যর্থ: ${String(errText).slice(0, 120)}`,
         };
       }
-      const balanceVal = parsed?.balance !== undefined ? `ব্যালেন্স: ${parsed.balance}` : 'OK';
+
+      const balanceCandidate =
+        parsed?.data?.balance ?? parsed?.balance ?? parsed?.data?.credit ?? parsed?.credit;
+      const currency = parsed?.data?.currency || parsed?.currency || '';
+      const balanceLabel =
+        balanceCandidate !== undefined
+          ? `ব্যালেন্স: ${balanceCandidate}${currency ? ` ${currency}` : ''}`
+          : body.slice(0, 60) || 'OK';
+
       return {
         ok: true,
-        message: `BulkSMSBD লাইভ API Key যাচাই সফল (${balanceVal})।`,
+        message: `${params.provider} লাইভ সংযোগ ও ব্যালেন্স যাচাই সফল (${balanceLabel})।`,
       };
     }
+
+    // No dedicated balance endpoint: perform safe HEAD probe on Send Endpoint
+    const headers: Record<string, string> = {};
+    let authHeaderKey: string | undefined;
+    if (profile.auth_mode === 'bearer') {
+      headers['Authorization'] = `Bearer ${params.apiKey}`;
+      authHeaderKey = 'Authorization';
+    } else if (profile.auth_mode === 'header') {
+      const hdr = isValidCustomHeaderName(profile.auth_header_name)
+        ? profile.auth_header_name.trim() || 'X-API-Key'
+        : 'X-API-Key';
+      headers[hdr] = params.apiKey;
+      authHeaderKey = hdr;
+    }
+
+    const res = await safeGatewayFetch(
+      params.endpoint,
+      { method: 'HEAD', headers, signal: controller.signal },
+      authHeaderKey
+    );
 
     if (res.status === 401 || res.status === 403) {
       return {
@@ -586,6 +1041,12 @@ export async function probeMasterSmsGateway(params: {
       message: `${params.provider} এন্ডপয়েন্ট সক্রিয় আছে (HTTP ${res.status})। সম্পূর্ণ API Key যাচাইয়ের জন্য নিচে ১টি লাইভ টেস্ট SMS পাঠান।`,
     };
   } catch (err: any) {
+    if (err?.message === 'UNSAFE_GATEWAY_URL' || err?.message === 'UNSAFE_GATEWAY_REDIRECT') {
+      return {
+        ok: false,
+        message: 'গেটওয়ে URL বা রিডাইরেক্ট নিরাপদ পাবলিক HTTPS ডোমেইন হিসেবে যাচাই করা যায়নি।',
+      };
+    }
     return {
       ok: false,
       message:
@@ -735,6 +1196,7 @@ export async function sendServerSideTenantSms(params: {
       senderId: raw.sms.sender_id,
       to: normalizedPhone,
       message: params.message,
+      profile: raw.sms,
     });
 
     if (!live.ok) {

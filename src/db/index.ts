@@ -520,17 +520,18 @@ export async function ensureDecimalFinanceColumns(): Promise<void> {
          AND (
            (table_name = 'accounting_transactions' AND column_name = 'amount')
            OR (table_name = 'fee_invoices' AND column_name IN ('total_amount', 'paid_amount', 'due_amount'))
+           OR (table_name = 'exam_marks' AND column_name = 'marks')
          )`
     );
+    const ALLOWED_TABLES = new Set(['accounting_transactions', 'fee_invoices', 'exam_marks']);
+    const ALLOWED_COLUMNS = new Set(['amount', 'total_amount', 'paid_amount', 'due_amount', 'marks']);
     const toUpgrade = (res.rows || []).filter(
       (r: any) => String(r.data_type || '').toLowerCase() === 'integer'
     );
     for (const col of toUpgrade) {
-      const tbl = col.table_name === 'accounting_transactions' ? 'accounting_transactions' : 'fee_invoices';
-      const cname = ['amount', 'total_amount', 'paid_amount', 'due_amount'].includes(col.column_name)
-        ? col.column_name
-        : null;
-      if (!cname) continue;
+      const tbl = ALLOWED_TABLES.has(col.table_name) ? col.table_name : null;
+      const cname = ALLOWED_COLUMNS.has(col.column_name) ? col.column_name : null;
+      if (!tbl || !cname) continue;
       await activePool.query(
         `ALTER TABLE "${tbl}" ALTER COLUMN "${cname}" TYPE DOUBLE PRECISION USING "${cname}"::double precision`
       );
@@ -538,7 +539,7 @@ export async function ensureDecimalFinanceColumns(): Promise<void> {
     decimalFinanceChecked = true;
   } catch (err: any) {
     const info = extractSqlErrorInfo(err);
-    console.warn('[DB:schema] Decimal finance column check/upgrade skipped:', info.primaryCode || info.primaryMessage);
+    console.warn('[DB:schema] Decimal column check/upgrade skipped:', info.primaryCode || info.primaryMessage);
   }
 }
 

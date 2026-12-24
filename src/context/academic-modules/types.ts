@@ -129,7 +129,7 @@ export interface AcademicExamPromotionModuleType {
     data: any,
     options?: { silentToast?: boolean }
   ) => Promise<{ success: boolean; synced: boolean; count: number; error?: string }>;
-  addExam: (data: Omit<Exam, 'id'>) => Exam;
+  addExam: (data: Omit<Exam, 'id'>) => Promise<Exam | null> | Exam;
   updateExam: (id: string, updated: Partial<Exam>) => Promise<boolean> | void;
   deleteExam: (id: string) => Promise<boolean> | void;
   syncExamsForSemesterMode: (mode: '2-semester' | '3-semester' | '4-semester', sessionYear?: string) => Exam[];

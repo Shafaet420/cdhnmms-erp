@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { calculateGradeAndPoint, MarkEntryRowState } from './examResultHelpers';
 import { toBengaliDigits } from '../../../utils/numberValidation';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
+import { StudentSortMode } from '../../../utils/studentSort';
 
 interface ExamMarksEntryTabProps {
   exams: any[];
@@ -35,6 +37,8 @@ interface ExamMarksEntryTabProps {
   setMarksPage: React.Dispatch<React.SetStateAction<number>>;
   marksPageSize: 25 | 50 | 100;
   setMarksPageSize: (size: 25 | 50 | 100) => void;
+  studentSortBy: StudentSortMode;
+  setStudentSortBy: (mode: StudentSortMode) => void;
   unlockExamResults: (examId: string) => void;
   handleScoreChange: (studentId: string, field: 'written' | 'mcq' | 'viva', rawInput: string) => void;
   handleToggleAbsent: (studentId: string, isAbsent: boolean) => void;
@@ -71,6 +75,8 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
   setMarksPage,
   marksPageSize,
   setMarksPageSize,
+  studentSortBy,
+  setStudentSortBy,
   unlockExamResults,
   handleScoreChange,
   handleToggleAbsent,
@@ -181,6 +187,18 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
               ))}
             </select>
           </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-slate-400 mb-1">শিক্ষার্থীর ক্রম</label>
+            <select
+              value={studentSortBy}
+              onChange={(e) => setStudentSortBy(e.target.value as StudentSortMode)}
+              className="px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+            >
+              <option value="roll">রোল নং অনুযায়ী</option>
+              <option value="id">আইডি নং অনুযায়ী</option>
+            </select>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -190,7 +208,7 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
             </span>
           )}
 
-          {canPublishUnlockDeletePromote && (
+          {canPublishUnlockDeletePromote && isDemoSeedEnabled() && (
             <button
               type="button"
               onClick={handleAutoFillSampleMarks}
@@ -240,7 +258,8 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
               এই শ্রেণিতে বর্তমানে কোনো শিক্ষার্থী নিবন্ধিত নেই। শিক্ষার্থী ব্যবস্থাপনা থেকে শিক্ষার্থী যুক্ত করুন।
             </div>
           ) : (
-            paginatedStudents.map((std) => {
+            paginatedStudents.map((std, idx) => {
+              const serialNo = toBengaliDigits((safePage - 1) * marksPageSize + idx + 1);
               const row = marksState[std.id];
               const isAbsent = Boolean(row?.is_absent);
               const writtenText = row?.writtenText ?? '';
@@ -269,6 +288,9 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <p className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1 rounded-md bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 text-[10px] font-extrabold shrink-0">
+                          {serialNo}
+                        </span>
                         <span>{std.name_bn}</span>
                         {isDirty && (
                           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" title="অসংরক্ষিত পরিবর্তন" />
@@ -370,6 +392,7 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
         <table className="hidden sm:table w-full text-xs text-left">
           <thead className="bg-purple-900 text-white font-bold border-b border-purple-950">
             <tr>
+              <th className="p-3.5 text-center w-14">ক্রমিক</th>
               <th className="p-3.5 text-center w-16">রোল</th>
               <th className="p-3.5">শিক্ষার্থীর নাম</th>
               <th className="p-3.5 text-center w-24">অনুপস্থিত?</th>
@@ -385,12 +408,13 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
           <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
             {classStudents.length === 0 ? (
               <tr>
-                <td colSpan={10} className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs">
+                <td colSpan={11} className="p-8 text-center text-slate-400 dark:text-slate-500 text-xs">
                   এই শ্রেণিতে বর্তমানে কোনো শিক্ষার্থী নিবন্ধিত নেই। শিক্ষার্থী ব্যবস্থাপনা থেকে শিক্ষার্থী যুক্ত করুন।
                 </td>
               </tr>
             ) : (
-              paginatedStudents.map((std) => {
+              paginatedStudents.map((std, idx) => {
+                const serialNo = toBengaliDigits((safePage - 1) * marksPageSize + idx + 1);
                 const row = marksState[std.id];
                 const isAbsent = Boolean(row?.is_absent);
                 const writtenText = row?.writtenText ?? '';
@@ -416,6 +440,7 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                         : ''
                     }`}
                   >
+                    <td className="p-3.5 text-center font-bold text-slate-500 dark:text-slate-400">{serialNo}</td>
                     <td className="p-3.5 text-center font-bold font-mono text-slate-800 dark:text-slate-200">{std.roll_no}</td>
                     <td className="p-3.5 font-bold text-slate-900 dark:text-white">
                       <span className="inline-flex items-center gap-1.5">

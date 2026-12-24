@@ -23,6 +23,7 @@ import {
 } from '../../utils/tenantRouting';
 import { createTenantQuery } from '../../lib/firebase-client';
 import { AddAuditLogFn } from './types';
+import { isDemoSeedEnabled } from '../../utils/seedPolicy';
 
 export const useTenantState = ({
   showToast,
@@ -30,11 +31,15 @@ export const useTenantState = ({
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }) => {
   const initialInstitutionsList = useMemo<Institution[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_institutions');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          if (!allowSeed) {
+            return parsed.filter((item: any) => item && item.id);
+          }
           const savedMap = new Map<string, Institution>(parsed.map((item: any) => [item.id, item]));
           const merged: Institution[] = initialInstitutions.map((base) => {
             const savedItem = savedMap.get(base.id);
@@ -54,7 +59,7 @@ export const useTenantState = ({
         console.error('Failed to parse saved institutions:', e);
       }
     }
-    return initialInstitutions;
+    return allowSeed ? initialInstitutions : [];
   }, []);
 
   const [institutions, setInstitutions] = useState<Institution[]>(() => initialInstitutionsList);
@@ -102,7 +107,10 @@ export const useTenantState = ({
       if (matched) return matched.id;
     }
     const savedActiveId = safeStorage.getItem('cdhnms_active_institution_id');
-    if (savedActiveId && initialInstitutionsList.some((i) => i.id === savedActiveId)) {
+    if (
+      savedActiveId &&
+      (initialInstitutionsList.length === 0 || initialInstitutionsList.some((i) => i.id === savedActiveId))
+    ) {
       return savedActiveId;
     }
     if (hostCheck.identifier) {

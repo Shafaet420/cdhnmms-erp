@@ -24,7 +24,7 @@ export const ExamResultManagement: React.FC = () => {
       <ExamPortalHeader
         isMadrasa={s.isMadrasa}
         activeTab={s.activeTab}
-        setActiveTab={s.setActiveTab}
+        setActiveTab={(tab) => s.requestScopeChange('tab', tab)}
         examsCount={s.exams.length}
       />
 
@@ -54,6 +54,11 @@ export const ExamResultManagement: React.FC = () => {
           setMarksPage={s.setMarksPage}
           marksPageSize={s.marksPageSize}
           setMarksPageSize={s.setMarksPageSize}
+          studentSortBy={s.studentSortBy}
+          setStudentSortBy={(mode) => {
+            s.setStudentSortBy(mode);
+            s.setMarksPage(1);
+          }}
           unlockExamResults={s.requestUnlockExam}
           handleScoreChange={s.handleScoreChange}
           handleToggleAbsent={s.handleToggleAbsent}
@@ -74,9 +79,9 @@ export const ExamResultManagement: React.FC = () => {
           classes={s.classes}
           classSubjects={s.classSubjects}
           selectedExamId={s.selectedExamId}
-          setSelectedExamId={s.setSelectedExamId}
+          setSelectedExamId={(id) => s.requestScopeChange('exam', id)}
           selectedClassId={s.selectedClassId}
-          setSelectedClassId={s.setSelectedClassId}
+          setSelectedClassId={(id) => s.requestScopeChange('class', id)}
           tabulationData={s.tabulationData}
           handleOpenMarksheet={s.handleOpenMarksheet}
           showToast={s.showToast}
@@ -111,9 +116,9 @@ export const ExamResultManagement: React.FC = () => {
           exams={s.exams}
           classes={s.classes}
           selectedExamId={s.selectedExamId}
-          setSelectedExamId={s.setSelectedExamId}
+          setSelectedExamId={(id) => s.requestScopeChange('exam', id)}
           selectedClassId={s.selectedClassId}
-          setSelectedClassId={s.setSelectedClassId}
+          setSelectedClassId={(id) => s.requestScopeChange('class', id)}
           isMadrasa={s.isMadrasa}
           isExamLocked={s.isExamLocked}
           canEnterMarks={s.canEnterRemarksForCurrentClass}

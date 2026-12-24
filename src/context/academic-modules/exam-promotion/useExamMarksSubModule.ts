@@ -1,5 +1,5 @@
 import React from 'react';
-import { Exam, ExamMarkItem } from '../../../types';
+import { Exam, ExamMarkItem, OfflineSyncQueueItem } from '../../../types';
 import {
   safeStorage,
   fetchWithAuthRetry,
@@ -8,23 +8,73 @@ import {
 
 interface UseExamMarksSubModuleParams {
   currentInstId: string;
+  isOnline?: boolean;
   exams: Exam[];
   examMarks: ExamMarkItem[];
   setExamMarks: React.Dispatch<React.SetStateAction<ExamMarkItem[]>>;
   checkTenantAccess: (targetInstId?: string, actionName?: string) => boolean;
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useExamMarksSubModule({
   currentInstId,
+  isOnline,
   exams,
   examMarks,
   setExamMarks,
   checkTenantAccess,
   showToast,
   addAuditLog,
+  setOfflineSyncQueue,
 }: UseExamMarksSubModuleParams) {
+  const isDeviceOnline = () =>
+    isOnline !== false && (typeof navigator === 'undefined' || navigator.onLine);
+
+  const enqueueMarksOffline = (items: ExamMarkItem[], targetInstId: string, summaryBn: string) => {
+    if (!setOfflineSyncQueue) return;
+    setOfflineSyncQueue((prev) => [
+      ...prev,
+      {
+        id: `q-mrk-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        entity_type: 'mark',
+        action: 'CREATE',
+        endpoint: '/api/exams/marks/bulk',
+        method: 'POST',
+        institution_id: targetInstId,
+        summary_bn: summaryBn,
+        payload: items,
+        created_at: new Date().toISOString(),
+        synced: false,
+        retry_count: 0,
+      },
+    ]);
+  };
+
+  const marksRef = React.useRef<ExamMarkItem[]>(examMarks);
+  marksRef.current = examMarks;
+
+  const getMarkCandidateIds = (m: any): string[] =>
+    [m?.student_id, m?.student_record_id, m?.alt_student_id]
+      .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+      .map((v) => String(v).trim());
+
+  const doesMarkRowMatchTarget = (m: any, target: any, fallbackInst: string): boolean => {
+    if ((m?.institution_id || 'inst-001') !== (target?.institution_id || fallbackInst)) return false;
+    if (String(m?.exam_id || '') !== String(target?.exam_id || '')) return false;
+    if (String(m?.subject_id || '') !== String(target?.subject_id || '')) return false;
+    const targetIds = new Set(getMarkCandidateIds(target));
+    const mIds = getMarkCandidateIds(m);
+    if (mIds.some((mid) => targetIds.has(mid))) return true;
+    return Boolean(
+      targetIds.size === 0 &&
+        target?.class_id &&
+        m?.class_id === target.class_id &&
+        m?.roll_no === target.roll_no
+    );
+  };
+
   const saveMarks = async (
     newMarksList: Omit<ExamMarkItem, 'id'>[],
     options?: { silentToast?: boolean }
@@ -51,44 +101,40 @@ export function useExamMarksSubModule({
 
     const processed = newMarksList.map((item) => ({
       ...item,
-      id: (item as any).id || `mrk-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+      id: (item as any).id || `mrk-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       institution_id: item.institution_id || currentInstId || 'inst-001',
+      is_locked: false,
     }));
 
-    // Keep previous snapshot in case server rejects validation (4xx)
-    let previousSnapshot: ExamMarkItem[] | null = null;
+    // Capture only pre-existing rows touched by THIS batch so rollback never clobbers concurrent saves of other subjects
+    const touchedPreviousRows = (marksRef.current || []).filter((existing) =>
+      processed.some((item) => doesMarkRowMatchTarget(existing, item, targetInstId))
+    );
+
+    const rollbackTouchedRows = () => {
+      setExamMarks((prev) => {
+        const untouched = prev.filter(
+          (m) => !processed.some((item) => doesMarkRowMatchTarget(m, item, targetInstId))
+        );
+        const restored = [...untouched, ...touchedPreviousRows];
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(restored));
+        return restored;
+      });
+    };
 
     setExamMarks((prev) => {
-      previousSnapshot = prev;
       const updated = [...prev];
       processed.forEach((item: any) => {
-        const itemInst = item.institution_id || currentInstId || 'inst-001';
-        const candidateIds = new Set(
-          [item.student_id, item.student_record_id, item.alt_student_id].filter(Boolean).map(String)
-        );
         const matchIndices: number[] = [];
         updated.forEach((m: any, idx) => {
-          if ((m.institution_id || 'inst-001') !== itemInst) return;
-          if (m.exam_id !== item.exam_id || m.subject_id !== item.subject_id) return;
-          const mIds = [m.student_id, m.student_record_id, m.alt_student_id].filter(Boolean).map(String);
-          const idMatched = mIds.some((mid) => candidateIds.has(mid));
-          const rollMatched = Boolean(
-            !idMatched &&
-            candidateIds.size === 0 &&
-            item.class_id &&
-            m.class_id === item.class_id &&
-            m.roll_no === item.roll_no
-          );
-          if (idMatched || rollMatched) {
+          if (doesMarkRowMatchTarget(m, item, targetInstId)) {
             matchIndices.push(idx);
           }
         });
 
         if (matchIndices.length > 0) {
           const primaryIdx = matchIndices[0];
-          if (updated[primaryIdx].is_locked) return;
-          updated[primaryIdx] = { ...updated[primaryIdx], ...item };
-          // Remove any legacy duplicate entries for the same student+exam+subject
+          updated[primaryIdx] = { ...updated[primaryIdx], ...item, is_locked: false };
           for (let i = matchIndices.length - 1; i >= 1; i--) {
             updated.splice(matchIndices[i], 1);
           }
@@ -99,6 +145,25 @@ export function useExamMarksSubModule({
       safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(updated));
       return updated;
     });
+
+    const queueBulkMarks = () => {
+      enqueueMarksOffline(
+        processed as ExamMarkItem[],
+        targetInstId,
+        `পরীক্ষার নম্বর (${processed.length} জন)`
+      );
+      if (!options?.silentToast) {
+        showToast(
+          `অফলাইন মোডে ${processed.length} জন শিক্ষার্থীর নম্বর ডিভাইসে সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।`,
+          'info'
+        );
+      }
+      return { success: true, synced: false, count: processed.length };
+    };
+
+    if (!isDeviceOnline()) {
+      return queueBulkMarks();
+    }
 
     try {
       const res = await fetchWithAuthRetry(
@@ -112,6 +177,9 @@ export function useExamMarksSubModule({
       );
 
       if (!res.ok) {
+        if (res.status >= 500) {
+          return queueBulkMarks();
+        }
         const errJson = await res.json().catch(() => null);
         const errMsg =
           errJson?.error ||
@@ -119,12 +187,7 @@ export function useExamMarksSubModule({
             ? 'নম্বর সংরক্ষণের অনুমতি নেই বা সেশন মেয়াদোত্তীর্ণ হয়েছে।'
             : 'সার্ভারে নম্বর সংরক্ষণ ব্যর্থ হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
 
-        // Rollback optimistic local state on any server error (4xx or 5xx)
-        if (previousSnapshot) {
-          const rollback = previousSnapshot;
-          setExamMarks(rollback);
-          safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(rollback));
-        }
+        rollbackTouchedRows();
 
         if (!options?.silentToast) {
           showToast(errMsg, 'error');
@@ -138,16 +201,18 @@ export function useExamMarksSubModule({
         setExamMarks((prev) => {
           const updated = [...prev];
           serverRecalc.forEach((srv: any) => {
-            const idx = updated.findIndex(
-              (m: any) =>
-                (m.institution_id || 'inst-001') === (srv.institution_id || targetInstId) &&
-                m.exam_id === srv.exam_id &&
-                m.subject_id === srv.subject_id &&
-                (m.student_id === srv.student_id ||
-                  (srv.student_record_id && (m as any).student_record_id === srv.student_record_id))
+            const normalizedSrv = {
+              ...srv,
+              institution_id: srv.institution_id || targetInstId,
+              is_locked: Boolean(srv.is_locked ?? false),
+            };
+            const idx = updated.findIndex((m: any) =>
+              doesMarkRowMatchTarget(m, normalizedSrv, targetInstId)
             );
             if (idx >= 0) {
-              updated[idx] = { ...updated[idx], ...srv };
+              updated[idx] = { ...updated[idx], ...normalizedSrv };
+            } else {
+              updated.push(normalizedSrv as ExamMarkItem);
             }
           });
           safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(updated));
@@ -167,30 +232,23 @@ export function useExamMarksSubModule({
       }
       return { success: true, synced: true, count: processed.length };
     } catch (err: any) {
-      console.warn('Exam marks API sync failed:', err);
-      if (previousSnapshot) {
-        const rollback = previousSnapshot;
-        setExamMarks(rollback);
-        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(rollback));
-      }
-      const errMsg = 'সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় নম্বর সংরক্ষিত হয়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।';
-      if (!options?.silentToast) {
-        showToast(errMsg, 'error');
-      }
-      return { success: false, synced: false, count: 0, error: errMsg };
+      console.warn('Exam marks API sync queued offline:', err);
+      return queueBulkMarks();
     }
   };
 
   const updateMarksheetRecord = async (record: Partial<ExamMarkItem> & { id?: string }): Promise<boolean> => {
     if (!record.id) return false;
-    const target = examMarks.find((m) => m.id === record.id);
+    const target = (marksRef.current || []).find((m) => m.id === record.id);
     if (!target) return false;
     if (!checkTenantAccess(target.institution_id, 'সম্পাদনা')) return false;
     const targetInst = target.institution_id || record.institution_id || currentInstId || 'inst-001';
     const parentExam = exams.find(
       (e) => e.id === target.exam_id && (e.institution_id || 'inst-001') === targetInst
     );
-    if (target.is_locked || parentExam?.status === 'Marks Locked' || parentExam?.status === 'Published') {
+    const isParentExamLocked =
+      parentExam?.status === 'Marks Locked' || parentExam?.status === 'Published';
+    if (isParentExamLocked || (!parentExam && target.is_locked)) {
       showToast('এই পরীক্ষার ফলাফল লকড বা প্রকাশিত আছে। নম্বর সম্পাদনা করতে আগে আনলক করুন।', 'warning');
       return false;
     }
@@ -198,13 +256,30 @@ export function useExamMarksSubModule({
       ...target,
       ...record,
       institution_id: targetInst,
+      is_locked: false,
     };
-    const prevSnapshot = examMarks;
+    const rollbackSingle = () => {
+      setExamMarks((prev) => {
+        const restored = prev.map((m) => (m.id === record.id ? target : m));
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(restored));
+        return restored;
+      });
+    };
     setExamMarks((prev) => {
       const updated = prev.map((m) => (m.id === record.id ? mergedItem : m));
       safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(updated));
       return updated;
     });
+    const queueSingleMark = () => {
+      enqueueMarksOffline([mergedItem], targetInst, `নম্বরপত্র আপডেট (${mergedItem.student_id || record.id})`);
+      showToast('অফলাইন মোডে নম্বরপত্র ডিভাইসে সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      return true;
+    };
+
+    if (!isDeviceOnline()) {
+      return queueSingleMark();
+    }
+
     try {
       const res = await fetchWithAuthRetry(
         '/api/exams/marks/bulk',
@@ -216,9 +291,11 @@ export function useExamMarksSubModule({
         targetInst
       );
       if (!res.ok) {
+        if (res.status >= 500) {
+          return queueSingleMark();
+        }
         const errJson = await res.json().catch(() => null);
-        setExamMarks(prevSnapshot);
-        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevSnapshot));
+        rollbackSingle();
         showToast(errJson?.error || 'নম্বরপত্র হালনাগাদ করা যায়নি।', 'error');
         return false;
       }
@@ -226,7 +303,7 @@ export function useExamMarksSubModule({
       if (Array.isArray(okJson?.data) && okJson.data.length > 0) {
         const srv = okJson.data[0];
         setExamMarks((prev) => {
-          const updated = prev.map((m) => (m.id === record.id ? { ...m, ...srv } : m));
+          const updated = prev.map((m) => (m.id === record.id ? { ...m, ...srv, is_locked: false } : m));
           safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(updated));
           return updated;
         });
@@ -235,11 +312,8 @@ export function useExamMarksSubModule({
       showToast('নম্বরপত্র সফলভাবে হালনাগাদ করা হয়েছে।', 'success');
       return true;
     } catch (err) {
-      console.warn('Marksheet update sync failed:', err);
-      setExamMarks(prevSnapshot);
-      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevSnapshot));
-      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরিবর্তন রোলব্যাক করা হয়েছে।', 'error');
-      return false;
+      console.warn('Marksheet update queued offline:', err);
+      return queueSingleMark();
     }
   };
 

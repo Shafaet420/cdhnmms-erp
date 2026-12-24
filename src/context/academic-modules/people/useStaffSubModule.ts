@@ -3,6 +3,7 @@ import { Staff } from '../../../types';
 import { safeStorage, fetchWithAuthRetry } from '../../../utils/safeStorage';
 import { initialStaff } from '../../../mock/initialData';
 import { generateDynamicStaffId } from '../../../utils/studentIdGenerator';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 import { canDeleteTarget } from '../../../utils/deletePermissions';
 import { generateRandom6DigitPin } from '../../../utils/securityCrypto';
 import {
@@ -29,16 +30,19 @@ export function useStaffSubModule({
   setOfflineSyncQueue,
 }: UsePeopleAcademicParams) {
   const [staffList, setStaffList] = useState<Staff[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const deletedStaffIds = readDeletedSet(DELETED_STAFF_IDS_KEY);
     const rawSaved = safeStorage.getItem('cdhnms_staff');
     const saved = rawSaved ? safeStorage.getJSON<Staff[]>('cdhnms_staff', []) : null;
     if (Array.isArray(saved)) {
       const upgradedSaved = saved.map((s) => {
-        const seedMatch = initialStaff.find(
-          (initS) =>
-            initS.id === s.id ||
-            (initS.legacy_employee_id && initS.legacy_employee_id === s.employee_id)
-        );
+        const seedMatch = allowSeed
+          ? initialStaff.find(
+              (initS) =>
+                initS.id === s.id ||
+                (initS.legacy_employee_id && initS.legacy_employee_id === s.employee_id)
+            )
+          : undefined;
         if (seedMatch?.legacy_employee_id && s.employee_id === seedMatch.legacy_employee_id) {
           return {
             ...s,
@@ -49,6 +53,7 @@ export function useStaffSubModule({
         }
         return s;
       });
+      if (!allowSeed) return upgradedSaved;
       const savedInsts = new Set(upgradedSaved.map((s) => s.institution_id || 'inst-001'));
       const missing = initialStaff.filter(
         (s) =>
@@ -58,9 +63,11 @@ export function useStaffSubModule({
       );
       return missing.length > 0 ? [...upgradedSaved, ...missing] : upgradedSaved;
     }
-    return initialStaff.filter(
-      (s) => !deletedStaffIds.has(s.id) && !deletedStaffIds.has(s.employee_id)
-    );
+    return allowSeed
+      ? initialStaff.filter(
+          (s) => !deletedStaffIds.has(s.id) && !deletedStaffIds.has(s.employee_id)
+        )
+      : [];
   });
 
   useEffect(() => {

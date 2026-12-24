@@ -1,14 +1,16 @@
-import { useState, useEffect } from 'react';
-import { DailyDiaryItem, Student } from '../../../types';
+import React, { useState, useEffect } from 'react';
+import { DailyDiaryItem, OfflineSyncQueueItem, Student } from '../../../types';
 import {
   safeStorage,
   fetchWithAuthRetry,
   invalidateSettingsBundleCache,
 } from '../../../utils/safeStorage';
 import { initialDailyDiaries } from '../../../mock/initialData';
+import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 
 interface UseDailyDiarySubModuleParams {
   currentInstId: string;
+  isOnline?: boolean;
   students: Student[];
   tenantStudents: Student[];
   selectedStudentId?: string;
@@ -16,10 +18,12 @@ interface UseDailyDiarySubModuleParams {
   checkTenantAccess: (targetInstId?: string, actionName?: string) => boolean;
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useDailyDiarySubModule({
   currentInstId,
+  isOnline,
   students,
   tenantStudents,
   selectedStudentId,
@@ -27,13 +31,33 @@ export function useDailyDiarySubModule({
   checkTenantAccess,
   showToast,
   addAuditLog,
+  setOfflineSyncQueue,
 }: UseDailyDiarySubModuleParams) {
+  const isDeviceOnline = () =>
+    isOnline !== false && (typeof navigator === 'undefined' || navigator.onLine);
+
+  const enqueueDiaryOffline = (item: Omit<OfflineSyncQueueItem, 'id' | 'created_at' | 'synced' | 'retry_count'>) => {
+    if (!setOfflineSyncQueue) return;
+    setOfflineSyncQueue((prev) => [
+      ...prev,
+      {
+        ...item,
+        id: `q-dry-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        created_at: new Date().toISOString(),
+        synced: false,
+        retry_count: 0,
+      },
+    ]);
+  };
+
   const [dailyDiaries, setDailyDiaries] = useState<DailyDiaryItem[]>(() => {
+    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_daily_diaries');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          if (!allowSeed) return parsed;
           const savedInsts = new Set(
             parsed.map((d: DailyDiaryItem) => d.institution_id || 'inst-001')
           );
@@ -46,7 +70,7 @@ export function useDailyDiarySubModule({
         console.error('Failed to parse cdhnms_daily_diaries', e);
       }
     }
-    return initialDailyDiaries;
+    return allowSeed ? initialDailyDiaries : [];
   });
 
   useEffect(() => {
@@ -70,6 +94,31 @@ export function useDailyDiarySubModule({
       institution_id: targetInst,
     };
     setDailyDiaries((prev) => [newEntry, ...prev]);
+
+    const queueCreate = () => {
+      enqueueDiaryOffline({
+        entity_type: 'diary',
+        action: 'CREATE',
+        endpoint: '/api/settings/daily-diaries',
+        method: 'POST',
+        institution_id: targetInst,
+        summary_bn: `নতুন ডাইরী: ${entry.subject_name || 'পাঠ'}`,
+        payload: newEntry,
+      });
+      addAuditLog(
+        'CREATE',
+        'DAILY_DIARY',
+        newEntry.id,
+        `${entry.subject_name} এর জন্য দৈনিক পাঠ অফলাইনে যুক্ত করা হয়েছে (অটো-সিঙ্ক বাকি)।`
+      );
+      showToast('অফলাইন মোডে ডাইরী ডিভাইসে সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isDeviceOnline()) {
+      queueCreate();
+      return newEntry;
+    }
+
     fetchWithAuthRetry(
       '/api/settings/daily-diaries',
       {
@@ -82,6 +131,10 @@ export function useDailyDiarySubModule({
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok) {
+          if (res.status >= 500) {
+            queueCreate();
+            return;
+          }
           setDailyDiaries((prev) => prev.filter((d) => d.id !== newEntry.id));
           showToast(
             json?.error || 'সার্ভারে ডাইরী সংরক্ষণ করা যায়নি। পরিবর্তনটি বাতিল করা হয়েছে।',
@@ -102,9 +155,8 @@ export function useDailyDiarySubModule({
         showToast('দৈনিক পাঠ (ডাইরী) সফলভাবে প্রকাশ করা হয়েছে।', 'success');
       })
       .catch((err) => {
-        console.warn('Atomic daily diary create fallback:', err);
-        setDailyDiaries((prev) => prev.filter((d) => d.id !== newEntry.id));
-        showToast('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন। ডাইরী সংরক্ষণ করা যায়নি।', 'error');
+        console.warn('Atomic daily diary create queued offline:', err);
+        queueCreate();
       });
     return newEntry;
   };
@@ -116,6 +168,25 @@ export function useDailyDiarySubModule({
     const targetInst = target.institution_id || currentInstId || 'inst-001';
     const previousEntry = { ...target };
     setDailyDiaries((prev) => prev.map((d) => (d.id === id ? { ...d, ...updated } : d)));
+
+    const queueUpdate = () => {
+      enqueueDiaryOffline({
+        entity_type: 'diary',
+        action: 'UPDATE',
+        endpoint: `/api/settings/daily-diaries/${encodeURIComponent(id)}`,
+        method: 'PUT',
+        institution_id: targetInst,
+        summary_bn: `ডাইরী আপডেট: ${updated.subject_name || target.subject_name || id}`,
+        payload: { ...updated, id, institution_id: targetInst },
+      });
+      showToast('অফলাইন মোডে ডাইরী আপডেট সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isDeviceOnline()) {
+      queueUpdate();
+      return;
+    }
+
     fetchWithAuthRetry(
       `/api/settings/daily-diaries/${encodeURIComponent(id)}`,
       {
@@ -128,6 +199,10 @@ export function useDailyDiarySubModule({
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok) {
+          if (res.status >= 500) {
+            queueUpdate();
+            return;
+          }
           setDailyDiaries((prev) => prev.map((d) => (d.id === id ? previousEntry : d)));
           showToast(
             json?.error || 'ডাইরী আপডেট অনুমোদিত হয়নি। পূর্বের তথ্য পুনরুদ্ধার করা হয়েছে।',
@@ -142,9 +217,8 @@ export function useDailyDiarySubModule({
         showToast('ডাইরী তথ্য সফলভাবে আপডেট করা হয়েছে।', 'success');
       })
       .catch((err) => {
-        console.warn('Atomic daily diary update fallback:', err);
-        setDailyDiaries((prev) => prev.map((d) => (d.id === id ? previousEntry : d)));
-        showToast('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন। ডাইরী আপডেট বাতিল করা হয়েছে।', 'error');
+        console.warn('Atomic daily diary update queued offline:', err);
+        queueUpdate();
       });
   };
 
@@ -155,6 +229,25 @@ export function useDailyDiarySubModule({
     const targetInst = target.institution_id || currentInstId || 'inst-001';
     const previousEntry = { ...target };
     setDailyDiaries((prev) => prev.filter((d) => d.id !== id));
+
+    const queueDelete = () => {
+      enqueueDiaryOffline({
+        entity_type: 'diary',
+        action: 'DELETE',
+        endpoint: `/api/settings/daily-diaries/${encodeURIComponent(id)}`,
+        method: 'DELETE',
+        institution_id: targetInst,
+        summary_bn: `ডাইরী মুছে ফেলা: ${target.subject_name || id}`,
+        payload: { id, institution_id: targetInst },
+      });
+      showToast('অফলাইন মোডে ডাইরী মুছে ফেলা হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isDeviceOnline()) {
+      queueDelete();
+      return;
+    }
+
     fetchWithAuthRetry(
       `/api/settings/daily-diaries/${encodeURIComponent(id)}`,
       {
@@ -165,6 +258,10 @@ export function useDailyDiarySubModule({
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok) {
+          if (res.status >= 500) {
+            queueDelete();
+            return;
+          }
           setDailyDiaries((prev) =>
             prev.some((d) => d.id === id) ? prev : [previousEntry, ...prev]
           );
@@ -181,11 +278,8 @@ export function useDailyDiarySubModule({
         showToast('ডাইরী এন্ট্রি মুছে ফেলা হয়েছে।', 'info');
       })
       .catch((err) => {
-        console.warn('Atomic daily diary delete fallback:', err);
-        setDailyDiaries((prev) =>
-          prev.some((d) => d.id === id) ? prev : [previousEntry, ...prev]
-        );
-        showToast('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন। ডাইরী মুছে ফেলা যায়নি।', 'error');
+        console.warn('Atomic daily diary delete queued offline:', err);
+        queueDelete();
       });
   };
 
@@ -216,6 +310,30 @@ export function useDailyDiarySubModule({
     rollbackState: () => void,
     onSuccess?: () => void
   ) => {
+    const queueInteraction = () => {
+      const actionLabel =
+        payload.action === 'homework'
+          ? 'হোমওয়ার্ক স্ট্যাটাস'
+          : payload.action === 'batch_sign'
+          ? 'সকল ডাইরী স্বাক্ষর'
+          : 'অভিভাবক ডাইরী স্বাক্ষর';
+      enqueueDiaryOffline({
+        entity_type: 'diary_interaction',
+        action: 'PATCH',
+        endpoint: '/api/settings/diary-interaction',
+        method: 'PATCH',
+        institution_id: targetInstId,
+        summary_bn: `${actionLabel} (${payload.studentId || payload.classId || 'ডাইরী'})`,
+        payload: { ...payload, institution_id: targetInstId },
+      });
+      showToast('অফলাইন মোডে ডাইরী স্ট্যাটাস ডিভাইসে সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+    };
+
+    if (!isDeviceOnline()) {
+      queueInteraction();
+      return;
+    }
+
     fetchWithAuthRetry(
       '/api/settings/diary-interaction',
       {
@@ -228,6 +346,10 @@ export function useDailyDiarySubModule({
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok) {
+          if (res.status >= 500) {
+            queueInteraction();
+            return;
+          }
           rollbackState();
           showToast(
             json?.error || 'ডাইরী স্ট্যাটাস সার্ভারে সংরক্ষণ অনুমোদিত হয়নি। পরিবর্তন বাতিল করা হয়েছে।',
@@ -242,9 +364,8 @@ export function useDailyDiarySubModule({
         onSuccess?.();
       })
       .catch((err) => {
-        console.warn('Diary interaction sync fallback:', err);
-        rollbackState();
-        showToast('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন। ডাইরী স্ট্যাটাস সংরক্ষণ করা যায়নি।', 'error');
+        console.warn('Diary interaction queued offline:', err);
+        queueInteraction();
       });
   };
 

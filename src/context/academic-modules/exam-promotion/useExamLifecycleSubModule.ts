@@ -4,6 +4,7 @@ import {
   ExamMarkItem,
   ExamSeatingPlan,
   Institution,
+  OfflineSyncQueueItem,
 } from '../../../types';
 import {
   safeStorage,
@@ -16,6 +17,7 @@ import { isMadrasaCategory } from '../../../utils/institutionCategory';
 interface UseExamLifecycleSubModuleParams {
   currentInstId: string;
   institution: Institution;
+  isOnline?: boolean;
   exams: Exam[];
   setExams: React.Dispatch<React.SetStateAction<Exam[]>>;
   examMarks: ExamMarkItem[];
@@ -28,11 +30,13 @@ interface UseExamLifecycleSubModuleParams {
   showToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   addAuditLog: (action: any, moduleName: string, targetId: string, details: string) => void;
   moveToRecycleBin?: (item: any) => void;
+  setOfflineSyncQueue?: React.Dispatch<React.SetStateAction<OfflineSyncQueueItem[]>>;
 }
 
 export function useExamLifecycleSubModule({
   currentInstId,
   institution,
+  isOnline,
   exams,
   setExams,
   examMarks,
@@ -45,16 +49,31 @@ export function useExamLifecycleSubModule({
   showToast,
   addAuditLog,
   moveToRecycleBin,
+  setOfflineSyncQueue,
 }: UseExamLifecycleSubModuleParams) {
-  const addExam = (data: Omit<Exam, 'id'>): Exam => {
+  const isDeviceOnline = () =>
+    isOnline !== false && (typeof navigator === 'undefined' || navigator.onLine);
+
+  const enqueueExamOffline = (
+    item: Omit<OfflineSyncQueueItem, 'id' | 'created_at' | 'synced' | 'retry_count'>
+  ) => {
+    if (!setOfflineSyncQueue) return;
+    setOfflineSyncQueue((prev) => [
+      ...prev,
+      {
+        ...item,
+        id: `q-exm-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        created_at: new Date().toISOString(),
+        synced: false,
+        retry_count: 0,
+      },
+    ]);
+  };
+
+  const addExam = async (data: Omit<Exam, 'id'>): Promise<Exam | null> => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
     if (!checkTenantAccess(targetInst, 'তৈরি')) {
-      return {
-        ...data,
-        id: '',
-        institution_id: targetInst,
-        title_bn: data.title_bn || data.title,
-      };
+      return null;
     }
     const newExam: Exam = {
       ...data,
@@ -62,45 +81,69 @@ export function useExamLifecycleSubModule({
       institution_id: targetInst,
       title_bn: data.title_bn || data.title,
     };
-    const prevSnapshot = exams;
+    const removeOptimisticExam = () => {
+      setExams((prev) => {
+        const next = prev.filter((e) => e.id !== newExam.id);
+        safeStorage.setItem('cdhnms_exams', JSON.stringify(next));
+        return next;
+      });
+    };
     setExams((prev) => {
       const next = [...prev, newExam];
       safeStorage.setItem('cdhnms_exams', JSON.stringify(next));
       return next;
     });
-    fetchWithAuthRetry(
-      '/api/exams',
-      {
+
+    const queueCreate = () => {
+      enqueueExamOffline({
+        entity_type: 'exam',
+        action: 'CREATE',
+        endpoint: '/api/exams',
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newExam),
-      },
-      newExam.institution_id
-    )
-      .then(async (res) => {
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => null);
-          setExams(prevSnapshot);
-          safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
-          showToast(errJson?.error || 'নতুন পরীক্ষা তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।', 'error');
-          return;
-        }
-        invalidateSettingsBundleCache(newExam.institution_id);
-        addAuditLog(
-          'CREATE',
-          'EXAM_MANAGEMENT',
-          newExam.id,
-          `নতুন পরীক্ষা ${newExam.title_bn || newExam.title} যোগ করা হয়েছে।`
-        );
-        showToast('নতুন পরীক্ষা সফলভাবে তৈরি হয়েছে।', 'success');
-      })
-      .catch((err) => {
-        console.warn('API sync failed:', err);
-        setExams(prevSnapshot);
-        safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
-        showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরীক্ষা সংরক্ষিত হয়নি। আবার চেষ্টা করুন।', 'error');
+        institution_id: targetInst,
+        summary_bn: `নতুন পরীক্ষা: ${newExam.title_bn || newExam.title}`,
+        payload: newExam,
       });
-    return newExam;
+      showToast('অফলাইন মোডে পরীক্ষা ডিভাইসে সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      return newExam;
+    };
+
+    if (!isDeviceOnline()) {
+      return queueCreate();
+    }
+
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/exams',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newExam),
+        },
+        newExam.institution_id
+      );
+      if (!res.ok) {
+        if (res.status >= 500) {
+          return queueCreate();
+        }
+        const errJson = await res.json().catch(() => null);
+        removeOptimisticExam();
+        showToast(errJson?.error || 'নতুন পরীক্ষা তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।', 'error');
+        return null;
+      }
+      invalidateSettingsBundleCache(newExam.institution_id);
+      addAuditLog(
+        'CREATE',
+        'EXAM_MANAGEMENT',
+        newExam.id,
+        `নতুন পরীক্ষা ${newExam.title_bn || newExam.title} যোগ করা হয়েছে।`
+      );
+      showToast('নতুন পরীক্ষা সফলভাবে তৈরি হয়েছে।', 'success');
+      return newExam;
+    } catch (err) {
+      console.warn('Exam create queued offline:', err);
+      return queueCreate();
+    }
   };
 
   const updateExam = async (id: string, updated: Partial<Exam>): Promise<boolean> => {
@@ -119,6 +162,25 @@ export function useExamLifecycleSubModule({
       safeStorage.setItem('cdhnms_exams', JSON.stringify(next));
       return next;
     });
+
+    const queueUpdate = () => {
+      enqueueExamOffline({
+        entity_type: 'exam',
+        action: 'UPDATE',
+        endpoint: `/api/exams/${encodeURIComponent(id)}`,
+        method: 'PUT',
+        institution_id: targetInstId,
+        summary_bn: `পরীক্ষা আপডেট: ${mergedExam.title_bn || mergedExam.title || id}`,
+        payload: mergedExam,
+      });
+      showToast('অফলাইন মোডে পরীক্ষার তথ্য সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
+      return true;
+    };
+
+    if (!isDeviceOnline()) {
+      return queueUpdate();
+    }
+
     try {
       const res = await fetchWithAuthRetry(
         `/api/exams/${encodeURIComponent(id)}`,
@@ -130,6 +192,9 @@ export function useExamLifecycleSubModule({
         targetInstId
       );
       if (!res.ok) {
+        if (res.status >= 500) {
+          return queueUpdate();
+        }
         const errJson = await res.json().catch(() => null);
         setExams(prevSnapshot);
         safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
@@ -141,11 +206,8 @@ export function useExamLifecycleSubModule({
       showToast('পরীক্ষার তথ্য সফলভাবে সংরক্ষিত হয়েছে।', 'success');
       return true;
     } catch (err) {
-      console.warn('API sync failed:', err);
-      setExams(prevSnapshot);
-      safeStorage.setItem('cdhnms_exams', JSON.stringify(prevSnapshot));
-      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরিবর্তন রোলব্যাক করা হয়েছে।', 'error');
-      return false;
+      console.warn('Exam update queued offline:', err);
+      return queueUpdate();
     }
   };
 

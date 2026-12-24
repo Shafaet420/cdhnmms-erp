@@ -212,6 +212,32 @@ export function computeTabulationData(params: {
       };
     });
 
+    const mappedSubjectIds = new Set(classSubjects.map((sub) => sub.id));
+    const seenExtraSubjects = new Set<string>();
+    for (const extraMark of stdMarks) {
+      const extraSubId = String(extraMark?.subject_id || '');
+      if (!extraSubId || mappedSubjectIds.has(extraSubId) || seenExtraSubjects.has(extraSubId)) {
+        continue;
+      }
+      seenExtraSubjects.add(extraSubId);
+      const extraFull = resolveFullMarks(undefined, extraMark, 100);
+      const extraPass = resolvePassMarks(extraFull, undefined, extraMark?.pass_marks);
+      const isExtraAbsent = Boolean(extraMark?.is_absent);
+      const extraOb = resolveObtainedMarks(extraMark);
+      enteredCount += 1;
+      totalObtained += extraOb;
+      totalFull += extraFull;
+      const extraEval = calculateGradeAndPoint(extraOb, isExtraAbsent, extraFull, isMadrasa, extraPass);
+      if (isExtraAbsent) {
+        absentCount++;
+        failCount++;
+      } else if (extraEval.gpa === 0) {
+        failCount++;
+      } else {
+        totalGpaPoints += extraEval.gpa;
+      }
+    }
+
     totalObtained = Math.round(totalObtained * 100) / 100;
     const avgGpa =
       enteredCount > 0 ? (failCount > 0 ? 0.0 : Number((totalGpaPoints / enteredCount).toFixed(2))) : 0;
