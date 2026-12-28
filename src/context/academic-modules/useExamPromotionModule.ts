@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Exam,
   ExamMarkItem,
@@ -122,14 +122,18 @@ export function useExamPromotionModule({
     const scopedSubjects = (subjects || []).filter(
       (s: any) => !s?.institution_id || s.institution_id === currentInstId
     );
+    const scopedExams = exams.filter(
+      (e) => (e.institution_id || 'inst-001') === currentInstId
+    );
     return computeResultSummaries(
       scopedMarks,
       tenantStudents,
       scopedManual,
       scopedSubjects,
-      isMadrasa
+      isMadrasa,
+      scopedExams
     );
-  }, [examMarks, tenantStudents, manualResultSummaries, subjects, isMadrasa, currentInstId]);
+  }, [examMarks, tenantStudents, manualResultSummaries, subjects, isMadrasa, exams, currentInstId]);
 
   const remarksMod = useExamRemarksSubModule({
     currentInstId,
@@ -194,6 +198,16 @@ export function useExamPromotionModule({
 
   const { setSeatingPlans } = seatingMod;
   const { mergeExamRemarksLocally, removeExamRemarksLocally } = remarksMod;
+  const restoreCallbacksRef = useRef({
+    mergeExamRemarksLocally,
+    removeExamRemarksLocally,
+    showToast,
+  });
+  restoreCallbacksRef.current = {
+    mergeExamRemarksLocally,
+    removeExamRemarksLocally,
+    showToast,
+  };
 
   useEffect(() => {
     safeStorage.setItem('cdhnms_exams', JSON.stringify(exams));
@@ -240,7 +254,7 @@ export function useExamPromotionModule({
           });
         }
         if (Object.keys(remarksToRestore).length > 0) {
-          mergeExamRemarksLocally(remarksToRestore, targetInstId);
+          restoreCallbacksRef.current.mergeExamRemarksLocally(remarksToRestore, targetInstId);
         }
 
         const rollbackLocalRestore = () => {
@@ -252,7 +266,7 @@ export function useExamPromotionModule({
             setSeatingPlans((prev) => prev.filter((p) => !restoredPlanIds.has(p.id)));
           }
           if (examData.id) {
-            removeExamRemarksLocally(examData.id, targetInstId);
+            restoreCallbacksRef.current.removeExamRemarksLocally(examData.id, targetInstId);
           }
         };
 
@@ -274,14 +288,20 @@ export function useExamPromotionModule({
           if (!res.ok) {
             const errJson = await res.json().catch(() => null);
             rollbackLocalRestore();
-            showToast(errJson?.error || 'সার্ভারে পরীক্ষা পুনরুদ্ধার করতে সমস্যা হয়েছে।', 'error');
+            restoreCallbacksRef.current.showToast(
+              errJson?.error || 'সার্ভারে পরীক্ষা পুনরুদ্ধার করতে সমস্যা হয়েছে।',
+              'error'
+            );
             return;
           }
           invalidateSettingsBundleCache(targetInstId);
         } catch (err) {
           console.warn('Exam atomic restore sync failed:', err);
           rollbackLocalRestore();
-          showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরীক্ষা পুনরুদ্ধার বাতিল করা হয়েছে।', 'error');
+          restoreCallbacksRef.current.showToast(
+            'সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরীক্ষা পুনরুদ্ধার বাতিল করা হয়েছে।',
+            'error'
+          );
         }
       }
     };

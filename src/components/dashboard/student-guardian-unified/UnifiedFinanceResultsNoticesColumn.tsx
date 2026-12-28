@@ -3,8 +3,10 @@ import { ArrowUpRight, Eye, Heart, Lock } from 'lucide-react';
 import { UnifiedExamStats } from './unifiedDashboardHelpers';
 import {
   calculateCanonicalSubjectGrade,
+  findSubjectMetaForMark,
   resolveFullMarks,
   resolveObtainedMarks,
+  resolvePassMarks,
 } from '../../../utils/examGradingEngine';
 import {
   getInvoiceDueAmount,
@@ -16,6 +18,8 @@ interface UnifiedFinanceResultsNoticesColumnProps {
   activeWorkspaceFilter: 'all' | 'academic' | 'finance' | 'results' | 'notices';
   studentInvoices: any[];
   exams: any[];
+  latestExam?: any;
+  subjects?: any[];
   examStats: UnifiedExamStats;
   studentMarks: any[];
   studentAchievements: any[];
@@ -30,6 +34,8 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
   activeWorkspaceFilter,
   studentInvoices,
   exams,
+  latestExam,
+  subjects = [],
   examStats,
   studentMarks,
   studentAchievements,
@@ -39,6 +45,7 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
   onSelectNotice,
   navigateToStudentTab,
 }) => {
+  const displayExam = latestExam || (exams.length > 0 ? exams[exams.length - 1] : null);
   return (
     <div className="lg:col-span-5 space-y-6">
       {/* SECTION C: FEE INVOICES & INSTANT ONLINE PAYMENT */}
@@ -146,8 +153,8 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
                 বিষয়ভিত্তিক ফলাফল ও মূল্যায়ন
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {exams.length > 0
-                  ? `${(exams[0] as any)?.title_bn || (exams[0] as any)?.title || (exams[0] as any)?.exam_name || 'প্রকাশিত পরীক্ষা'} — GPA ${examStats.gpa} (${examStats.grade})`
+                {displayExam
+                  ? `${displayExam?.title_bn || displayExam?.title || displayExam?.exam_name || 'প্রকাশিত পরীক্ষা'} — GPA ${examStats.gpa} (${examStats.grade})`
                   : 'অপেক্ষমাণ — চূড়ান্ত ফলাফল প্রকাশের পর প্রদর্শিত হবে'}
               </p>
             </div>
@@ -164,20 +171,23 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
           {studentMarks.length > 0 ? (
             <div className="space-y-3">
               {studentMarks.slice(0, 5).map((mk, idx) => {
-                const fullMarks = resolveFullMarks(mk);
+                const subMeta = findSubjectMetaForMark(mk, subjects);
+                const fullMarks = resolveFullMarks(subMeta, mk, 100);
+                const passMarks = resolvePassMarks(fullMarks, subMeta?.pass_marks, mk.pass_marks);
                 const obtained = resolveObtainedMarks(mk);
                 const evaluated = calculateCanonicalSubjectGrade({
                   obtained,
                   fullMarks,
+                  passMarks,
                   isAbsent: Boolean(mk.is_absent),
                 });
-                const grade = mk.grade || evaluated.grade;
+                const grade = evaluated.letter || mk.grade || evaluated.grade;
                 const pctWidth = fullMarks > 0 ? Math.min(100, Math.max(0, Math.round((obtained / fullMarks) * 100))) : 0;
                 return (
                   <div key={mk.id || idx} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-slate-800 dark:text-slate-200">
-                        {mk.subject_name || `বিষয় #${idx + 1}`}
+                        {mk.subject_name || subMeta?.name_bn || subMeta?.name_en || `বিষয় #${idx + 1}`}
                       </span>
                       <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                         {mk.is_absent ? 'অনুপস্থিত (F)' : `${obtained}/${fullMarks} (${grade})`}
@@ -185,7 +195,7 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
                     </div>
                     <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                       <div
-                        className={`h-full rounded-full ${grade === 'F' ? 'bg-rose-500' : 'bg-indigo-600 dark:bg-indigo-500'}`}
+                        className={`h-full rounded-full ${!evaluated.isPassed ? 'bg-rose-500' : 'bg-indigo-600 dark:bg-indigo-500'}`}
                         style={{ width: `${pctWidth}%` }}
                       />
                     </div>

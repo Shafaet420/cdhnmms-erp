@@ -9,14 +9,11 @@ import {
   Sliders,
   Trash2,
 } from 'lucide-react';
-import { ExamResultTab } from './examResultHelpers';
-
 interface ExamScheduleTabProps {
   institution: any;
   exams: any[];
   setCurrentView: (view: any) => void;
-  setSelectedExamId: (id: string) => void;
-  setActiveTab: (tab: ExamResultTab) => void;
+  onOpenMarksEntry: (examId: string) => void;
   onOpenAddExamModal: () => void;
   onOpenEditExam: (exam: any) => void;
   lockExamResults: (id: string) => void;
@@ -31,8 +28,7 @@ export const ExamScheduleTab: React.FC<ExamScheduleTabProps> = ({
   institution,
   exams,
   setCurrentView,
-  setSelectedExamId,
-  setActiveTab,
+  onOpenMarksEntry,
   onOpenAddExamModal,
   onOpenEditExam,
   lockExamResults,
@@ -184,11 +180,8 @@ export const ExamScheduleTab: React.FC<ExamScheduleTabProps> = ({
                 <td className="p-3.5 text-right space-x-1.5 whitespace-nowrap">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedExamId(ex.id);
-                      setActiveTab('marks_entry');
-                    }}
-                    className="px-2.5 py-1 bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 hover:bg-purple-100 rounded-lg text-xs font-bold border border-purple-200"
+                    onClick={() => onOpenMarksEntry(ex.id)}
+                    className="px-2.5 py-1 bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 hover:bg-purple-100 rounded-lg text-xs font-bold border border-purple-200 cursor-pointer"
                     title="এই পরীক্ষার নম্বর এন্ট্রি করুন"
                   >
                     নম্বর এন্ট্রি

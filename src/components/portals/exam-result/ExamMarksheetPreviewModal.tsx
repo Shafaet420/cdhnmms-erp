@@ -7,20 +7,30 @@ import {
   formatMarksheetPositionBn,
   getOverallGradeFromGpa,
   MarkEntryRowState,
+  TabulationRowItem,
 } from './examResultHelpers';
-import { doesMarkMatchStudent, resolveObtainedMarks } from '../../../utils/examGradingEngine';
+import {
+  deduplicateStudentMarksBySubject,
+  doesMarkMatchStudent,
+  resolveFullMarks,
+  resolveHistoricalExamClassId,
+  resolveObtainedMarks,
+  resolvePassMarks,
+} from '../../../utils/examGradingEngine';
 
 interface ExamMarksheetPreviewModalProps {
   showMarksheetModal: boolean;
   onClose: () => void;
   selectedStudentForMarksheet: any;
   selectedExamId: string;
+  selectedClassId?: string;
   selectedSubjectId: string;
   exams: any[];
   classes: any[];
   subjects: any[];
   examMarks: any[];
   resultSummaries: any[];
+  tabulationData?: TabulationRowItem[];
   marksState: Record<string, MarkEntryRowState>;
   dirtyMarksMap: Record<string, boolean>;
   isMadrasa: boolean;
@@ -32,12 +42,14 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
   onClose,
   selectedStudentForMarksheet,
   selectedExamId,
+  selectedClassId,
   selectedSubjectId,
   exams,
   classes,
   subjects,
   examMarks,
   resultSummaries,
+  tabulationData,
   marksState,
   dirtyMarksMap,
   isMadrasa,
@@ -45,14 +57,31 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
 }) => {
   if (!showMarksheetModal || !selectedStudentForMarksheet) return null;
 
-  const stdMarks = examMarks.filter(
-    (m) => doesMarkMatchStudent(m, selectedStudentForMarksheet) && m.exam_id === selectedExamId
+  const selectedExam = exams.find((e) => e.id === selectedExamId);
+  const isExamLockedOrPublished = Boolean(
+    selectedExam &&
+      (selectedExam.status === 'Marks Locked' ||
+        selectedExam.status === 'Published' ||
+        selectedExam.approved_by_principal)
   );
 
-  const classSubs = subjects.filter(
-    (s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedStudentForMarksheet.class_id
+  const stdMarks = deduplicateStudentMarksBySubject(
+    examMarks.filter(
+      (m) =>
+        doesMarkMatchStudent(m, selectedStudentForMarksheet) &&
+        m.exam_id === selectedExamId &&
+        (!selectedClassId || !m.class_id || m.class_id === selectedClassId)
+    )
   );
-  const currentSubjs = classSubs.length > 0 ? classSubs : subjects;
+
+  const effectiveClassId =
+    selectedClassId ||
+    resolveHistoricalExamClassId(stdMarks, selectedStudentForMarksheet, selectedClassId);
+
+  const classSubs = subjects.filter(
+    (s) => !s.class_id || s.class_id === 'all' || s.class_id === effectiveClassId
+  );
+  const currentSubjs = effectiveClassId ? classSubs : subjects;
 
   let totalObtained = 0;
   let totalFull = 0;
@@ -63,26 +92,30 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
 
   const subjectsData = currentSubjs.map((sub) => {
     const found = stdMarks.find((m) => m.subject_id === sub.id);
-    const subFull = Number(sub.full_marks || found?.max_marks || 100) || 100;
-    const subPass =
-      sub.pass_marks !== undefined && Number(sub.pass_marks) > 0
-        ? Number(sub.pass_marks)
-        : found?.pass_marks !== undefined && Number(found.pass_marks) > 0
-        ? Number(found.pass_marks)
-        : undefined;
     const isDirtyLive =
       selectedSubjectId === sub.id && Boolean(dirtyMarksMap[selectedStudentForMarksheet.id]);
     const rawLiveEntry = isDirtyLive ? marksState[selectedStudentForMarksheet.id] : undefined;
+    const isLiveCleared = Boolean(
+      rawLiveEntry &&
+        !rawLiveEntry.is_absent &&
+        (rawLiveEntry.writtenText ?? '') === '' &&
+        (rawLiveEntry.mcqText ?? '') === '' &&
+        (rawLiveEntry.vivaText ?? '') === ''
+    );
     const liveHasValue = Boolean(
       rawLiveEntry &&
+        !isLiveCleared &&
         (rawLiveEntry.is_absent ||
           (rawLiveEntry.writtenText !== undefined ? rawLiveEntry.writtenText !== '' : true) ||
           (rawLiveEntry.mcqText !== undefined && rawLiveEntry.mcqText !== '') ||
           (rawLiveEntry.vivaText !== undefined ? rawLiveEntry.vivaText !== '' : true))
     );
     const liveEntry = liveHasValue ? rawLiveEntry : undefined;
+    const effectiveFound = isLiveCleared ? undefined : found;
+    const subFull = resolveFullMarks(sub, effectiveFound, 100);
+    const subPass = resolvePassMarks(subFull, sub.pass_marks, effectiveFound?.pass_marks);
 
-    if (!found && !liveEntry) {
+    if (!effectiveFound && !liveEntry) {
       return {
         subject_name: sub.name_bn || sub.name_en || 'বিষয়',
         full_marks: subFull,
@@ -105,9 +138,9 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
               (Number(liveEntry.viva) || 0)) *
               100
           ) / 100;
-    } else if (found) {
-      isSubAbsent = Boolean(found.is_absent);
-      ob = resolveObtainedMarks(found);
+    } else if (effectiveFound) {
+      isSubAbsent = Boolean(effectiveFound.is_absent);
+      ob = resolveObtainedMarks(effectiveFound);
     }
 
     enteredCount += 1;
@@ -136,6 +169,60 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
     };
   });
 
+  // Include extra/archived subject marks matching computeTabulationData & resultSummaryCalculator
+  const mappedSubjectIds = new Set(currentSubjs.map((s) => s.id));
+  const seenExtraSubjects = new Set<string>();
+  for (const extraMark of stdMarks) {
+    const extraSubId = String(extraMark?.subject_id || '');
+    if (!extraSubId || mappedSubjectIds.has(extraSubId) || seenExtraSubjects.has(extraSubId)) {
+      continue;
+    }
+    const matchedSubMeta = subjects.find((s) => s.id === extraSubId);
+    if (
+      matchedSubMeta &&
+      matchedSubMeta.class_id &&
+      matchedSubMeta.class_id !== 'all' &&
+      effectiveClassId &&
+      matchedSubMeta.class_id !== effectiveClassId
+    ) {
+      continue;
+    }
+    if (!matchedSubMeta && !isExamLockedOrPublished) {
+      continue;
+    }
+    seenExtraSubjects.add(extraSubId);
+    const extraFull = resolveFullMarks(matchedSubMeta, extraMark, 100);
+    const extraPass = resolvePassMarks(extraFull, matchedSubMeta?.pass_marks, extraMark?.pass_marks);
+    const isExtraAbsent = Boolean(extraMark?.is_absent);
+    const extraOb = resolveObtainedMarks(extraMark);
+    enteredCount += 1;
+    totalObtained += extraOb;
+    totalFull += extraFull;
+
+    const evalExtra = calculateGradeAndPoint(extraOb, isExtraAbsent, extraFull, isMadrasa, extraPass);
+    if (isExtraAbsent) {
+      absentCount++;
+      failCount++;
+    } else if (evalExtra.gpa === 0) {
+      failCount++;
+    } else {
+      totalGpaPoints += evalExtra.gpa;
+    }
+
+    subjectsData.push({
+      subject_name:
+        matchedSubMeta?.name_bn ||
+        matchedSubMeta?.name_en ||
+        extraMark?.subject_name ||
+        'অতিরিক্ত বিষয়',
+      full_marks: extraFull,
+      obtained_marks: isExtraAbsent ? 'অনুপস্থিত' : extraOb,
+      grade: evalExtra.letter,
+      gpa: evalExtra.gpa.toFixed(2),
+      is_unpublished: false,
+    });
+  }
+
   totalObtained = Math.round(totalObtained * 100) / 100;
   const avg = enteredCount > 0 && failCount === 0 ? Number((totalGpaPoints / enteredCount).toFixed(2)) : 0;
   const overallEval =
@@ -145,12 +232,19 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
   const finalGpa = enteredCount === 0 ? '-' : avg.toFixed(2);
   const finalGrade = overallEval.letter;
 
+  const liveTabRow = (tabulationData || []).find(
+    (row) =>
+      row.student?.id === selectedStudentForMarksheet.id ||
+      (selectedStudentForMarksheet.student_id &&
+        row.student?.student_id === selectedStudentForMarksheet.student_id)
+  );
   const summaryRecord = (resultSummaries || []).find(
     (r) =>
       r.exam_id === selectedExamId &&
       (r.student_id === selectedStudentForMarksheet.student_id ||
         r.student_id === selectedStudentForMarksheet.id)
   );
+  const hasAnyUnsavedLiveEdit = Object.values(dirtyMarksMap || {}).some(Boolean);
   const hasUnsavedLiveEdit = Boolean(dirtyMarksMap?.[selectedStudentForMarksheet.id]);
   const livePosition =
     enteredCount === 0
@@ -159,17 +253,20 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
       ? 'অনুত্তীর্ণ'
       : hasUnsavedLiveEdit
       ? 'অসংরক্ষিত'
+      : liveTabRow && liveTabRow.meritPosition > 0
+      ? hasAnyUnsavedLiveEdit
+        ? `${formatMarksheetPositionBn(liveTabRow.meritPosition)} (খসড়া)`
+        : formatMarksheetPositionBn(liveTabRow.meritPosition)
       : summaryRecord
       ? summaryRecord.passed
         ? formatMarksheetPositionBn(summaryRecord.merit_position)
         : 'অনুত্তীর্ণ'
       : '-';
 
-  const selectedExam = exams.find((e) => e.id === selectedExamId);
   const isDraftExam = Boolean(
     selectedExam && selectedExam.status !== 'Published' && !selectedExam.approved_by_principal
   );
-  const classObj = classes.find((c) => c.id === selectedStudentForMarksheet.class_id);
+  const classObj = classes.find((c) => c.id === effectiveClassId);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-xs animate-in fade-in">

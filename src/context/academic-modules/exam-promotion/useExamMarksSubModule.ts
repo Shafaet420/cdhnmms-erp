@@ -198,6 +198,7 @@ export function useExamMarksSubModule({
       const okJson = await res.json().catch(() => null);
       if (Array.isArray(okJson?.data) && okJson.data.length > 0) {
         const serverRecalc = okJson.data;
+        const sentExamIds = new Set(processed.map((p) => String(p.exam_id || '')).filter(Boolean));
         setExamMarks((prev) => {
           const updated = [...prev];
           serverRecalc.forEach((srv: any) => {
@@ -206,11 +207,27 @@ export function useExamMarksSubModule({
               institution_id: srv.institution_id || targetInstId,
               is_locked: Boolean(srv.is_locked ?? false),
             };
-            const idx = updated.findIndex((m: any) =>
-              doesMarkRowMatchTarget(m, normalizedSrv, targetInstId)
-            );
-            if (idx >= 0) {
-              updated[idx] = { ...updated[idx], ...normalizedSrv };
+            const matchIndices: number[] = [];
+            updated.forEach((m: any, idx) => {
+              const sameExact = doesMarkRowMatchTarget(m, normalizedSrv, targetInstId);
+              const sameViaSentExam =
+                !sameExact &&
+                sentExamIds.has(String(m?.exam_id || '')) &&
+                doesMarkRowMatchTarget(
+                  m,
+                  { ...normalizedSrv, exam_id: String(m?.exam_id || '') },
+                  targetInstId
+                );
+              if (sameExact || sameViaSentExam) {
+                matchIndices.push(idx);
+              }
+            });
+            if (matchIndices.length > 0) {
+              const primaryIdx = matchIndices[0];
+              updated[primaryIdx] = { ...updated[primaryIdx], ...normalizedSrv };
+              for (let i = matchIndices.length - 1; i >= 1; i--) {
+                updated.splice(matchIndices[i], 1);
+              }
             } else {
               updated.push(normalizedSrv as ExamMarkItem);
             }
@@ -317,8 +334,168 @@ export function useExamMarksSubModule({
     }
   };
 
+  const deleteMarks = async (
+    targets: Array<{
+      institution_id?: string;
+      exam_id: string;
+      subject_id: string;
+      student_id: string;
+      student_record_id?: string;
+      class_id?: string;
+      subject_name?: string;
+    }>,
+    options?: { silentToast?: boolean }
+  ): Promise<{ success: boolean; synced: boolean; count: number; error?: string }> => {
+    if (!Array.isArray(targets) || targets.length === 0) {
+      return { success: false, synced: false, count: 0, error: 'মুছে ফেলার জন্য কোনো নম্বর নেই।' };
+    }
+    const targetInstId = targets[0]?.institution_id || currentInstId || 'inst-001';
+    for (const item of targets) {
+      const itemInstId = item?.institution_id || targetInstId;
+      if (!checkTenantAccess(itemInstId, 'নম্বর মুছে ফেলা')) {
+        return { success: false, synced: false, count: 0, error: 'অনুমতি নেই।' };
+      }
+      const itemExam = exams.find(
+        (e) => e.id === item?.exam_id && (e.institution_id || 'inst-001') === itemInstId
+      );
+      if (itemExam?.status === 'Marks Locked' || itemExam?.status === 'Published') {
+        if (!options?.silentToast) {
+          showToast('এই পরীক্ষার ফলাফল লকড বা প্রকাশিত আছে। নম্বর মোছার আগে আনলক করুন।', 'warning');
+        }
+        return { success: false, synced: false, count: 0, error: 'পরীক্ষাটি লকড বা প্রকাশিত আছে।' };
+      }
+    }
+
+    const normalizedTargets = targets.map((t) => ({
+      ...t,
+      institution_id: t.institution_id || targetInstId,
+    }));
+
+    const examAliasMap = new Map<string, Set<string>>();
+    exams.forEach((ex: any) => {
+      if ((ex?.institution_id || 'inst-001') !== targetInstId) return;
+      const keys = [ex?.id, ex?.examId, ex?.metaPayload?.id]
+        .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+        .map((v) => String(v).trim());
+      const aliasSet = new Set(keys);
+      keys.forEach((k) => examAliasMap.set(k, aliasSet));
+    });
+
+    const matchesDeleteTarget = (m: any, t: (typeof normalizedTargets)[number]): boolean => {
+      if (doesMarkRowMatchTarget(m, t, targetInstId)) return true;
+      const aliases = examAliasMap.get(String(t.exam_id || '').trim());
+      if (!aliases || aliases.size <= 1) return false;
+      const mExamId = String(m?.exam_id || '').trim();
+      if (!aliases.has(mExamId)) return false;
+      return doesMarkRowMatchTarget(m, { ...t, exam_id: mExamId }, targetInstId);
+    };
+
+    const removedRows = (marksRef.current || []).filter((existing) =>
+      normalizedTargets.some((t) => matchesDeleteTarget(existing, t))
+    );
+
+    const rollbackRemovedRows = () => {
+      if (removedRows.length === 0) return;
+      setExamMarks((prev) => {
+        const restored = [...prev];
+        removedRows.forEach((row) => {
+          if (!restored.some((m) => m.id === row.id)) {
+            restored.push(row);
+          }
+        });
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(restored));
+        return restored;
+      });
+    };
+
+    setExamMarks((prev) => {
+      const remaining = prev.filter(
+        (m) => !normalizedTargets.some((t) => matchesDeleteTarget(m, t))
+      );
+      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(remaining));
+      return remaining;
+    });
+
+    const queueDeleteMarksOffline = () => {
+      if (setOfflineSyncQueue) {
+        setOfflineSyncQueue((prev) => [
+          ...prev,
+          {
+            id: `q-mrk-del-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            entity_type: 'mark',
+            action: 'DELETE',
+            endpoint: '/api/exams/marks/delete',
+            method: 'POST',
+            institution_id: targetInstId,
+            summary_bn: `পরীক্ষার নম্বর মোছা (${normalizedTargets.length} জন)`,
+            payload: normalizedTargets,
+            created_at: new Date().toISOString(),
+            synced: false,
+            retry_count: 0,
+          },
+        ]);
+      }
+      if (!options?.silentToast) {
+        showToast(
+          `অফলাইন মোডে ${normalizedTargets.length} জন শিক্ষার্থীর নম্বর মুছে ফেলা হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।`,
+          'info'
+        );
+      }
+      return { success: true, synced: false, count: normalizedTargets.length };
+    };
+
+    if (!isDeviceOnline()) {
+      return queueDeleteMarksOffline();
+    }
+
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/exams/marks/delete',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(normalizedTargets),
+        },
+        targetInstId
+      );
+
+      if (!res.ok) {
+        if (res.status >= 500) {
+          return queueDeleteMarksOffline();
+        }
+        const errJson = await res.json().catch(() => null);
+        const errMsg =
+          errJson?.error ||
+          (res.status === 401 || res.status === 403
+            ? 'নম্বর মুছে ফেলার অনুমতি নেই বা সেশন মেয়াদোত্তীর্ণ হয়েছে।'
+            : 'সার্ভার থেকে নম্বর মুছে ফেলা যায়নি।');
+        rollbackRemovedRows();
+        if (!options?.silentToast) {
+          showToast(errMsg, 'error');
+        }
+        return { success: false, synced: false, count: 0, error: errMsg };
+      }
+
+      invalidateSettingsBundleCache(targetInstId);
+      addAuditLog(
+        'DELETE',
+        'EXAM_MARKS',
+        'BULK_MARKS_DELETE',
+        `পরীক্ষার ${normalizedTargets.length}টি সংরক্ষিত নম্বর খালি করে মুছে ফেলা হয়েছে।`
+      );
+      if (!options?.silentToast) {
+        showToast(`${normalizedTargets.length} জন শিক্ষার্থীর সংরক্ষিত নম্বর মুছে ফেলা হয়েছে।`, 'info');
+      }
+      return { success: true, synced: true, count: normalizedTargets.length };
+    } catch (err) {
+      console.warn('Exam marks delete API sync queued offline:', err);
+      return queueDeleteMarksOffline();
+    }
+  };
+
   return {
     saveMarks,
+    deleteMarks,
     updateMarksheetRecord,
   };
 }

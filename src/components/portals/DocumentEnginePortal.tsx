@@ -221,6 +221,7 @@ export const DocumentEnginePortal: React.FC = () => {
         {
           institution,
           isMadrasa,
+          students,
           classes,
           subjects,
           guardians,
@@ -243,6 +244,7 @@ export const DocumentEnginePortal: React.FC = () => {
     [
       institution,
       isMadrasa,
+      students,
       classes,
       subjects,
       guardians,
@@ -350,12 +352,17 @@ export const DocumentEnginePortal: React.FC = () => {
       return;
     }
 
+    if (!institution?.id) {
+      showToast('প্রতিষ্ঠান শনাক্ত করা যায়নি। অনুগ্রহ করে পুনরায় প্রতিষ্ঠান নির্বাচন করুন।', 'error');
+      return;
+    }
+
     setIsIssuing(true);
     try {
       const classOrDesig = (liveDocumentData as any)?.designation || liveDocumentData?.class_name || '';
 
       const res = await issueDocument({
-        institution_id: institution?.id || 'inst-001',
+        institution_id: institution.id,
         document_type: selectedDocOption.rendererDocType as any,
         recipient_id: recipientId,
         recipient_name: recipientName,
@@ -617,6 +624,7 @@ export const DocumentEnginePortal: React.FC = () => {
           isOpen={isPreviewModalOpen}
           onClose={() => setIsPreviewModalOpen(false)}
           title={selectedDocOption.name_bn}
+          landscape={selectedDocOption.id === 'four-semester-result'}
         >
           <div className="p-4 flex justify-center bg-slate-100">
             <DocumentRenderer

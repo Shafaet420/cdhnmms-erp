@@ -151,7 +151,13 @@ export function useSeatingPlansSubModule({
     };
 
     const activeEligible = tenantStudents
-      .filter((s) => classIds.includes(s.class_id) && (!s.status || s.status.toLowerCase() === 'active'))
+      .filter(
+        (s) =>
+          classIds.includes(s.class_id) &&
+          (!s.status ||
+            String(s.status).trim().toLowerCase() === 'active' ||
+            String(s.status).trim() === 'সক্রিয়')
+      )
       .sort((a, b) => {
         if (a.class_id !== b.class_id) return a.class_id.localeCompare(b.class_id);
         return parseRollNum(a.roll_no) - parseRollNum(b.roll_no);
@@ -192,15 +198,20 @@ export function useSeatingPlansSubModule({
           if (studentIndex < eligibleStudents.length) {
             const std = eligibleStudents[studentIndex];
             const classObj = classes.find((c) => c.id === std.class_id);
+            const benchTag = `বেঞ্চ ${String(b).padStart(2, '0')}`;
             const posLabel =
-              p === 0
-                ? `বেঞ্চ ${String(b).padStart(2, '0')} - বাম (জানালা)`
-                : p === 1
-                ? `বেঞ্চ ${String(b).padStart(2, '0')} - ডান (করিডোর)`
-                : `বেঞ্চ ${String(b).padStart(2, '0')} - মাঝ`;
+              safePerBench === 1
+                ? `${benchTag} - একক আসন`
+                : p === 0
+                ? `${benchTag} - বাম (জানালা)`
+                : p === safePerBench - 1
+                ? `${benchTag} - ডান (করিডোর)`
+                : safePerBench === 3
+                ? `${benchTag} - মাঝ`
+                : `${benchTag} - আসন ${p + 1}`;
 
             allocated.push({
-              student_id: std.student_id,
+              student_id: std.student_id || std.id,
               roll_no: std.roll_no,
               student_name: std.name_bn,
               class_id: std.class_id,

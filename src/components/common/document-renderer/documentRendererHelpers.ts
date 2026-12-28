@@ -19,6 +19,7 @@ export const STANDARD_SPECIALIZED_TYPES = [
   'Staff ID Card',
   'Admit Card',
   'Marksheet',
+  '4-Semester Result Sheet',
   'Transfer Certificate',
   'Testimonial',
   'Character Certificate',

@@ -24,6 +24,15 @@ interface BulkDocumentTabProps {
   showToast: (msg: string, type?: 'success' | 'info' | 'error' | 'warning') => void;
 }
 
+const BULK_STUDENT_DOC_IDS = new Set([
+  'student-id',
+  'admit-card',
+  'marksheet',
+  'four-semester-result',
+  'testimonial',
+  'fee-receipt',
+]);
+
 const getDefaultGridModeForDoc = (docId: string): BulkGridMode => {
   if (docId === 'student-id') return 'grid_8card';
   if (docId === 'admit-card' || docId === 'fee-receipt') return 'admit_2per_page';
@@ -182,6 +191,11 @@ export const BulkDocumentTab: React.FC<BulkDocumentTabProps> = ({
     }
     if (isBulkArchiving || bulkSelectedStudentIds.length === 0) return;
 
+    if (!institution?.id) {
+      showToast('প্রতিষ্ঠান শনাক্ত করা যায়নি। অনুগ্রহ করে পুনরায় প্রতিষ্ঠান নির্বাচন করুন।', 'error');
+      return;
+    }
+
     const targetDoc = DOCUMENT_OPTIONS.find((d) => d.id === bulkDocId) || DOCUMENT_OPTIONS[0];
     const todayIso = getLocalIsoDate();
     const docsToArchive = bulkSelectedStudentIds
@@ -193,7 +207,7 @@ export const BulkDocumentTab: React.FC<BulkDocumentTabProps> = ({
         const recipientName = String(payload?.student_name_bn || payload?.recipient_name || raw.name_bn || '').trim();
         if (!recipientId || !recipientName) return null;
         return {
-          institution_id: institution.id || 'inst-001',
+          institution_id: institution.id,
           document_type: targetDoc.rendererDocType as any,
           recipient_id: recipientId,
           recipient_name: recipientName,
@@ -298,11 +312,13 @@ export const BulkDocumentTab: React.FC<BulkDocumentTabProps> = ({
               onChange={(e) => setBulkDocId(e.target.value)}
               className="text-xs font-bold p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl min-w-[200px]"
             >
-              <option value="student-id">শিক্ষার্থী পরিচয়পত্র (Student ID Card)</option>
-              <option value="admit-card">পরীক্ষার প্রবেশপত্র (Admit Card)</option>
-              <option value="marksheet">একাডেমিক নম্বরপত্র (Marksheet)</option>
-              <option value="testimonial">প্রশংসাপত্র (Testimonial)</option>
-              <option value="fee-receipt">বেতন ও ফি রসিদ (Fee Receipt)</option>
+              {DOCUMENT_OPTIONS.filter((doc) => BULK_STUDENT_DOC_IDS.has(doc.id)).map((doc) => (
+                <option key={doc.id} value={doc.id}>
+                  {doc.id === 'four-semester-result'
+                    ? `${doc.name_bn} (${doc.badge})`
+                    : doc.name_bn}
+                </option>
+              ))}
             </select>
           </div>
 

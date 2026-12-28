@@ -11,6 +11,10 @@ import {
   Users,
 } from 'lucide-react';
 import { LayoutTheme, PublicWebsiteTab } from '../types';
+import {
+  doesMarkMatchStudent,
+  evaluateStudentMarksAggregate,
+} from '../../../../utils/examGradingEngine';
 
 interface PublicHomeStatsStripProps {
   institution: any;
@@ -30,6 +34,7 @@ interface PublicHomeStatsStripProps {
   totalSeats: number;
   exams: any[];
   examMarks: any[];
+  subjects?: any[];
   setActiveTab: (tab: PublicWebsiteTab) => void;
   setSelectedPublicNotice: (notice: any) => void;
   onOpenVerifyModal: () => void;
@@ -48,6 +53,7 @@ export const PublicHomeStatsStrip: React.FC<PublicHomeStatsStripProps> = ({
   totalSeats,
   exams,
   examMarks,
+  subjects = [],
   setActiveTab,
   setSelectedPublicNotice,
   onOpenVerifyModal,
@@ -63,30 +69,28 @@ export const PublicHomeStatsStrip: React.FC<PublicHomeStatsStripProps> = ({
     const latestPublishedExamId = [...exams]
       .reverse()
       .find((e) => publishedExamIds.has(e.id))?.id;
-    const instExamMarks = latestPublishedExamId
-      ? examMarks.filter(
-          (m) =>
-            m.exam_id === latestPublishedExamId &&
-            students.some((s) => s.id === m.student_id || s.student_id === m.student_id)
-        )
-      : [];
-    const marksByStudent = new Map<string, typeof instExamMarks>();
-    instExamMarks.forEach((m) => {
-      const list = marksByStudent.get(m.student_id) || [];
-      list.push(m);
-      marksByStudent.set(m.student_id, list);
-    });
+    const marksByStudent = new Map<string, typeof examMarks>();
+    if (latestPublishedExamId) {
+      for (const m of examMarks) {
+        if (m.exam_id !== latestPublishedExamId) continue;
+        const matched = students.find((s) => doesMarkMatchStudent(m, s));
+        if (!matched) continue;
+        const canonicalId = String(matched.id || matched.student_id || m.student_id || '');
+        if (!canonicalId) continue;
+        const list = marksByStudent.get(canonicalId) || [];
+        list.push(m);
+        marksByStudent.set(canonicalId, list);
+      }
+    }
     const evaluatedStudentsCount = marksByStudent.size;
     let passedStudentsCount = 0;
     marksByStudent.forEach((sMarks) => {
-      const allPassed = sMarks.every(
-        (m) =>
-          !m.is_absent &&
-          Number(m.gpa ?? 0) > 0 &&
-          m.grade !== 'F' &&
-          (m.total_marks || 0) >= Math.ceil((m.max_marks || 100) * 0.33)
-      );
-      if (allPassed) passedStudentsCount++;
+      const agg = evaluateStudentMarksAggregate({
+        marks: sMarks,
+        subjects,
+        isMadrasa,
+      });
+      if (agg.enteredCount > 0 && agg.isPassed) passedStudentsCount++;
     });
     const localPassRateVal =
       evaluatedStudentsCount > 0

@@ -18,8 +18,8 @@ export function buildSemesterModeExams(
         exam_type: 'Term-1',
         start_date: `${yr}-06-10`,
         end_date: `${yr}-06-25`,
-        status: 'Published',
-        approved_by_principal: true,
+        status: 'Ongoing',
+        approved_by_principal: false,
       },
       {
         id: `${idPrefix}-sem2-${yr}`,
@@ -47,8 +47,8 @@ export function buildSemesterModeExams(
         exam_type: 'Term-1',
         start_date: `${yr}-04-10`,
         end_date: `${yr}-04-22`,
-        status: 'Published',
-        approved_by_principal: true,
+        status: 'Ongoing',
+        approved_by_principal: false,
       },
       {
         id: `${idPrefix}-sem2-${yr}`,
@@ -59,7 +59,7 @@ export function buildSemesterModeExams(
         exam_type: 'Term-2',
         start_date: `${yr}-08-10`,
         end_date: `${yr}-08-22`,
-        status: 'Ongoing',
+        status: 'Upcoming',
         approved_by_principal: false,
       },
       {
@@ -87,8 +87,8 @@ export function buildSemesterModeExams(
       exam_type: 'Term-1',
       start_date: `${yr}-03-10`,
       end_date: `${yr}-03-20`,
-      status: 'Published',
-      approved_by_principal: true,
+      status: 'Ongoing',
+      approved_by_principal: false,
     },
     {
       id: `${idPrefix}-sem2-${yr}`,
@@ -99,8 +99,8 @@ export function buildSemesterModeExams(
       exam_type: 'Term-2',
       start_date: `${yr}-06-15`,
       end_date: `${yr}-06-28`,
-      status: 'Published',
-      approved_by_principal: true,
+      status: 'Upcoming',
+      approved_by_principal: false,
     },
     {
       id: `${idPrefix}-sem3-${yr}`,

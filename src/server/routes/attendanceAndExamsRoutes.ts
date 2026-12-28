@@ -12,7 +12,7 @@ import {
 } from '../../db/attendance.ts';
 import { getStudents } from '../../db/students.ts';
 import { getTeachers, getStaff } from '../../db/teachers.ts';
-import { getExams, createExam, updateExamDb, deleteExamDb, getExamMarks, createExamMarks } from '../../db/exams.ts';
+import { getExams, createExam, updateExamDb, deleteExamDb, getExamMarks, createExamMarks, deleteExamMarksDb } from '../../db/exams.ts';
 import { getInstitutionRawById } from '../../db/institutions.ts';
 import { resolveTenantRecord } from '../../db/settings/settingsStore.ts';
 import { mutateTenantSettingsAtomic } from '../../db/settings.ts';
@@ -34,6 +34,7 @@ import {
   validateExamCreatePayload,
   validateExamUpdateTransition,
   validateAndRecalculateMarksBatch,
+  validateMarksDeleteBatch,
   resolveTeacherAssignmentScope,
   sanitizeSeatingPlanEntry,
 } from '../examValidators.ts';
@@ -611,6 +612,25 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
     }
   });
 
+  const buildExamLockKeys = (tenantId: string, items: any[]): string[] => {
+    const uniqueExamIds = Array.from(
+      new Set(
+        items
+          .map((it: any) => String(it?.exam_id || it?.examId || '').trim())
+          .filter(Boolean)
+      )
+    ).sort();
+    return uniqueExamIds.length > 0
+      ? uniqueExamIds.map((eid) => `exam:${tenantId}:${eid}`)
+      : [`exam:${tenantId}:batch`];
+  };
+
+  const runWithExamLocks = async <T>(keys: string[], fn: () => Promise<T>): Promise<T> => {
+    if (keys.length === 0) return fn();
+    const [head, ...rest] = keys;
+    return withKeyLock(head, () => runWithExamLocks(rest, fn));
+  };
+
   app.post(
     '/api/exams/marks/bulk',
     verifyTenantGuard,
@@ -626,30 +646,14 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
           });
         }
 
-        const uniqueExamIds = Array.from(
-          new Set(
-            rawItems
-              .map((it: any) => String(it?.exam_id || it?.examId || '').trim())
-              .filter(Boolean)
-          )
-        ).sort();
-        const lockKeys =
-          uniqueExamIds.length > 0
-            ? uniqueExamIds.map((eid) => `exam:${tenantId}:${eid}`)
-            : [`exam:${tenantId}:batch`];
-
-        const runWithExamLocks = async <T>(keys: string[], fn: () => Promise<T>): Promise<T> => {
-          if (keys.length === 0) return fn();
-          const [head, ...rest] = keys;
-          return withKeyLock(head, () => runWithExamLocks(rest, fn));
-        };
-
+        const lockKeys = buildExamLockKeys(tenantId, rawItems);
         const outcome = await runWithExamLocks(lockKeys, async () => {
-          const [tenantExams, tenantStudents, tenantTeachers, tenantSettings, instRaw] = await Promise.all([
+          const [tenantExams, tenantStudents, tenantTeachers, tenantSettings, existingMarks, instRaw] = await Promise.all([
             getExams(tenantId),
             getStudents(tenantId),
             getTeachers(tenantId),
             resolveTenantRecord(tenantId),
+            getExamMarks(tenantId),
             getInstitutionRawById(tenantId).catch(() => null),
           ]);
 
@@ -667,6 +671,7 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
             tenantStudents,
             tenantSubjects: tenantSettings?.subjects || [],
             tenantClasses: tenantSettings?.classes || [],
+            existingExamMarks: existingMarks || [],
             isMadrasa: isMadrasaCategory(instRaw?.category),
             actorUid: String(req.user?.uid || 'unknown'),
             actorRole: String(req.user?.role || 'teacher'),
@@ -703,6 +708,89 @@ export function registerAttendanceAndExamsRoutes(app: Express) {
         res.json({ success: true, data: outcome.recalculated });
       } catch (error: any) {
         return sendSafeErrorResponse(res, error, 'সার্ভারে নম্বর সংরক্ষণ করতে সমস্যা হয়েছে।');
+      }
+    }
+  );
+
+  app.post(
+    '/api/exams/marks/delete',
+    verifyTenantGuard,
+    requireRoles(EXAM_MARKS_WRITE_ROLES),
+    async (req: AuthRequest, res) => {
+      try {
+        const tenantId = resolveAuthorizedTenantId(req);
+        const rawItems = Array.isArray(req.body) ? req.body : req.body?.items;
+        if (!Array.isArray(rawItems) || rawItems.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: 'মুছে ফেলার জন্য অন্তত একটি নম্বর রেকর্ড নির্বাচন করুন।',
+          });
+        }
+        if (rawItems.length > 500) {
+          return res.status(400).json({
+            success: false,
+            error: 'একবারে সর্বোচ্চ ৫০০টি নম্বর রেকর্ড মোছা যাবে।',
+          });
+        }
+
+        const lockKeys = buildExamLockKeys(tenantId, rawItems);
+        const outcome = await runWithExamLocks(lockKeys, async () => {
+          const [tenantExams, tenantStudents, tenantTeachers, tenantSettings, existingMarks] = await Promise.all([
+            getExams(tenantId),
+            getStudents(tenantId),
+            getTeachers(tenantId),
+            resolveTenantRecord(tenantId),
+            getExamMarks(tenantId),
+          ]);
+
+          const tenantClasses = tenantSettings?.classes || [];
+          const tenantSubjects = tenantSettings?.subjects || [];
+          const teacherScope = resolveTeacherAssignmentScope({
+            user: req.user,
+            tenantTeachers: tenantTeachers || [],
+            tenantClasses,
+            tenantSubjects,
+          });
+
+          const validated = validateMarksDeleteBatch({
+            items: rawItems,
+            tenantExams: tenantExams || [],
+            tenantStudents: tenantStudents || [],
+            tenantSubjects,
+            tenantClasses,
+            existingExamMarks: existingMarks || [],
+            teacherScope,
+          });
+
+          if (validated.ok === false) {
+            return validated;
+          }
+
+          const deletedRes = await deleteExamMarksDb(validated.targets, tenantId);
+          return {
+            ok: true as const,
+            deletedCount: deletedRes.deletedCount,
+            examIds: validated.examIds,
+          };
+        });
+
+        if (outcome.ok === false) {
+          return res.status(outcome.status).json({ success: false, error: outcome.error });
+        }
+
+        await appendServerAuditLog(req, {
+          institution_id: tenantId,
+          action_type: 'DELETE',
+          module: 'ExamResultManagement',
+          target_id: outcome.examIds.join(','),
+          details: `পরীক্ষার ${outcome.deletedCount}টি সংরক্ষিত নম্বর খালি করে মুছে ফেলা হয়েছে (পরীক্ষা: ${outcome.examIds.join(', ')})।`,
+          severity: 'medium',
+          compliance_tag: 'EXAM_MARKS_DELETED',
+        });
+
+        res.json({ success: true, data: { deletedCount: outcome.deletedCount } });
+      } catch (error: any) {
+        return sendSafeErrorResponse(res, error, 'সার্ভার থেকে নম্বর মুছে ফেলতে সমস্যা হয়েছে।');
       }
     }
   );

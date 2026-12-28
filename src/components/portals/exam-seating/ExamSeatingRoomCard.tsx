@@ -131,27 +131,38 @@ export const ExamSeatingRoomCard: React.FC<ExamSeatingRoomCardProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  {benchStudents.map((st, sIdx) => (
-                    <div
-                      key={st.student_id}
-                      className="bg-white dark:bg-slate-800 p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs shadow-2xs"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-black text-emerald-700 dark:text-emerald-400 font-mono">
-                          রোল: {st.roll_no}
-                        </span>
-                        <span className="text-[10px] text-slate-400">
-                          {sIdx === 0 ? 'বাম পাশ' : 'ডান পাশ'}
-                        </span>
+                  {benchStudents.map((st, sIdx) => {
+                    const seatLabel = st.seat_position
+                      ? st.seat_position.includes(' - ')
+                        ? st.seat_position.split(' - ').slice(1).join(' - ')
+                        : st.seat_position
+                      : sIdx === 0
+                      ? 'বাম পাশ'
+                      : sIdx === benchStudents.length - 1
+                      ? 'ডান পাশ'
+                      : `আসন ${sIdx + 1}`;
+                    return (
+                      <div
+                        key={`${st.student_id || st.roll_no || 'std'}-${benchNo}-${sIdx}`}
+                        className="bg-white dark:bg-slate-800 p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs shadow-2xs"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-black text-emerald-700 dark:text-emerald-400 font-mono">
+                            রোল: {st.roll_no}
+                          </span>
+                          <span className="text-[10px] text-slate-400 truncate">
+                            {seatLabel}
+                          </span>
+                        </div>
+                        <div className="font-bold text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                          {st.student_name}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          {st.class_name}
+                        </div>
                       </div>
-                      <div className="font-bold text-slate-800 dark:text-slate-100 truncate mt-0.5">
-                        {st.student_name}
-                      </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                        {st.class_name}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {benchStudents.length === 0 && (
                     <div className="text-center py-3 text-[11px] text-slate-400 italic">খালি সিট</div>

@@ -39,6 +39,10 @@ export const printElement = (element: HTMLElement | null, title: string = 'Docum
     }
   }
 
+  const isLandscape =
+    targetSource.dataset?.printOrientation === 'landscape' ||
+    Boolean(targetSource.querySelector('[data-print-orientation="landscape"]'));
+
   // Clone element while preserving its exact native dimensions and layout
   const clone = targetSource.cloneNode(true) as HTMLElement;
   if (clone.id === 'ude-render-canvas') {
@@ -90,12 +94,31 @@ export const printElement = (element: HTMLElement | null, title: string = 'Docum
 
   const cleanupDirectPrint = () => {
     document.body.classList.remove('is-printing-element');
+    const dynStyle = document.getElementById('erp-dynamic-print-orientation');
+    if (dynStyle && dynStyle.parentNode) {
+      dynStyle.parentNode.removeChild(dynStyle);
+    }
     if (directRoot) {
       directRoot.style.display = 'none';
     }
   };
 
-  // 2. Prepare 1024px offscreen print iframe (using opacity: 0 instead of visibility: hidden so browser decodes all images)
+  if (isLandscape) {
+    let dynStyle = document.getElementById('erp-dynamic-print-orientation') as HTMLStyleElement | null;
+    if (!dynStyle) {
+      dynStyle = document.createElement('style');
+      dynStyle.id = 'erp-dynamic-print-orientation';
+      document.head.appendChild(dynStyle);
+    }
+    dynStyle.textContent = '@media print { @page { size: A4 landscape; margin: 4mm; } }';
+  } else {
+    const staleStyle = document.getElementById('erp-dynamic-print-orientation');
+    if (staleStyle && staleStyle.parentNode) {
+      staleStyle.parentNode.removeChild(staleStyle);
+    }
+  }
+
+  // 2. Prepare offscreen print iframe (using opacity: 0 instead of visibility: hidden so browser decodes all images)
   const existingIframe = document.getElementById('erp-print-iframe') as HTMLIFrameElement | null;
   if (existingIframe && existingIframe.parentNode) {
     existingIframe.parentNode.removeChild(existingIframe);
@@ -106,8 +129,8 @@ export const printElement = (element: HTMLElement | null, title: string = 'Docum
   iframe.style.position = 'fixed';
   iframe.style.left = '-10000px';
   iframe.style.top = '0';
-  iframe.style.width = '1024px';
-  iframe.style.height = '1400px';
+  iframe.style.width = isLandscape ? '1200px' : '1024px';
+  iframe.style.height = isLandscape ? '900px' : '1400px';
   iframe.style.border = '0';
   iframe.style.opacity = '0';
   iframe.style.pointerEvents = 'none';
@@ -159,7 +182,7 @@ export const printElement = (element: HTMLElement | null, title: string = 'Docum
         </style>
         <style id="erp-print-page-rules">
           @page {
-            size: A4 portrait;
+            size: ${isLandscape ? 'A4 landscape' : 'A4 portrait'};
             margin: 4mm;
           }
           html, body {

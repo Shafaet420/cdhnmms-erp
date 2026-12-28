@@ -34,7 +34,7 @@ export const SingleDocumentPreview: React.FC<SingleDocumentPreviewProps> = ({
             <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700">
               <button
                 type="button"
-                onClick={() => setZoomLevel((z) => Math.max(75, z - 10))}
+                onClick={() => setZoomLevel((z) => Math.max(65, z - 10))}
                 className="px-2 py-1 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded"
                 title="Zoom Out"
               >
@@ -68,10 +68,11 @@ export const SingleDocumentPreview: React.FC<SingleDocumentPreviewProps> = ({
             id="ude-render-canvas"
             style={{
               transform: zoomLevel !== 100 ? `scale(${zoomLevel / 100})` : undefined,
-              transformOrigin: zoomLevel > 100 ? 'top left' : 'top center',
+              transformOrigin:
+                zoomLevel > 100 || selectedDocOption.id === 'four-semester-result' ? 'top left' : 'top center',
               transition: 'transform 0.2s ease',
             }}
-            className="w-full max-w-4xl mx-auto min-w-0"
+            className={`w-full ${selectedDocOption.id === 'four-semester-result' ? 'max-w-none' : 'max-w-4xl'} mx-auto min-w-0`}
           >
             <DocumentRenderer
               documentType={selectedDocOption.rendererDocType as any}

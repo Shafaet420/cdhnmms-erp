@@ -79,6 +79,7 @@ export interface IssuedDocument {
     | 'Staff ID Card'
     | 'Admit Card'
     | 'Marksheet'
+    | '4-Semester Result Sheet'
     | 'Progress Report'
     | 'Transfer Certificate'
     | 'Testimonial'

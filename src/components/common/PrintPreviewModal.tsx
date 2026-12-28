@@ -5,10 +5,17 @@ interface PrintPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
+  landscape?: boolean;
   children: React.ReactNode;
 }
 
-export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({ isOpen, onClose, title, children }) => {
+export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
+  isOpen,
+  onClose,
+  title,
+  landscape = false,
+  children,
+}) => {
   const printRef = useRef<HTMLDivElement>(null);
 
   const handlePrint = () => {
@@ -21,7 +28,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({ isOpen, on
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 animate-in fade-in duration-200">
       <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={onClose} />
 
-      <div className="relative w-full max-w-5xl max-h-[94dvh] bg-slate-100 dark:bg-slate-900 rounded-2xl shadow-2xl flex flex-col border border-slate-200 dark:border-slate-700 overflow-hidden">
+      <div
+        className={`relative w-full ${
+          landscape ? 'max-w-[1200px]' : 'max-w-5xl'
+        } max-h-[94dvh] bg-slate-100 dark:bg-slate-900 rounded-2xl shadow-2xl flex flex-col border border-slate-200 dark:border-slate-700 overflow-hidden`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4 bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 shrink-0 no-print">
           <div className="min-w-0">
@@ -49,7 +60,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({ isOpen, on
 
         {/* Scrollable Preview Area */}
         <div className="flex-1 overflow-auto p-3 sm:p-6 bg-slate-100/50 dark:bg-slate-950">
-          <div className="mx-auto bg-white shadow-md border border-slate-200 transition-all w-full max-w-[215mm] min-w-0 overflow-x-auto">
+          <div
+            className={`mx-auto bg-white shadow-md border border-slate-200 transition-all w-full ${
+              landscape ? 'max-w-[305mm]' : 'max-w-[215mm]'
+            } min-w-0 overflow-x-auto`}
+          >
             {/* The ref container that gets printed */}
             <div ref={printRef} className="w-full min-w-0 h-full bg-white print:p-0 p-4 sm:p-6">
               {children}

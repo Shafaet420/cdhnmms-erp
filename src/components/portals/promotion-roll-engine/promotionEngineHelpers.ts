@@ -5,6 +5,7 @@ import {
   evaluateStudentMarksAggregate,
   toBnDigits,
 } from '../../../utils/examGradingEngine';
+import { normalizeBengaliDigits } from '../../../utils/numberValidation';
 
 export interface EvaluatedPromotionStudent {
   student: any;
@@ -22,6 +23,7 @@ export interface EvaluatedPromotionStudent {
   evaluatedGpa: number;
   grade: string;
   isPassed: boolean;
+  hasMarks?: boolean;
   basisText: string;
   meritPosition: number;
   meritPositionBn: string;
@@ -72,10 +74,35 @@ export function findDefaultTargetClass(classes: any[], sourceClass: any): any {
 
 const toBnNum = (n: number | string) => toBnDigits(n);
 
-const calcSemesterResult = (marksList: any[], isMadrasa: boolean) => {
+const calcSemesterResult = (marksList: any[], subjects: any[] | undefined, isMadrasa: boolean) => {
   if (marksList.length === 0) return { total: 0, gpa: 0, hasFailed: false };
-  const agg = evaluateStudentMarksAggregate({ marks: marksList, isMadrasa });
-  return { total: agg.totalObtained, gpa: agg.gpa, hasFailed: agg.failCount > 0 };
+  const marksByExam = new Map<string, any[]>();
+  for (const m of marksList) {
+    const eid = String(m?.exam_id || 'default');
+    const list = marksByExam.get(eid) || [];
+    list.push(m);
+    marksByExam.set(eid, list);
+  }
+  if (marksByExam.size <= 1) {
+    const agg = evaluateStudentMarksAggregate({ marks: marksList, subjects, isMadrasa });
+    return { total: agg.totalObtained, gpa: agg.gpa, hasFailed: agg.failCount > 0 };
+  }
+  let total = 0;
+  let gpaSum = 0;
+  let examCount = 0;
+  let hasFailed = false;
+  marksByExam.forEach((examMarksList) => {
+    const agg = evaluateStudentMarksAggregate({ marks: examMarksList, subjects, isMadrasa });
+    total += agg.totalObtained;
+    gpaSum += agg.gpa;
+    examCount += 1;
+    if (agg.failCount > 0) hasFailed = true;
+  });
+  return {
+    total: Math.round(total * 100) / 100,
+    gpa: hasFailed || examCount === 0 ? 0 : Number((gpaSum / examCount).toFixed(2)),
+    hasFailed,
+  };
 };
 
 export function evaluatePromotionStudents(params: {
@@ -84,6 +111,7 @@ export function evaluatePromotionStudents(params: {
   currentSession?: string;
   exams: any[];
   examMarks: any[];
+  subjects?: any[];
   minGpaPass: number;
   statusOverrides: Record<string, 'promoted' | 'retained' | 'conditional'>;
   targetClassOverrides: Record<string, string>;
@@ -98,6 +126,7 @@ export function evaluatePromotionStudents(params: {
     currentSession,
     exams,
     examMarks,
+    subjects,
     minGpaPass,
     statusOverrides,
     targetClassOverrides,
@@ -168,7 +197,7 @@ export function evaluatePromotionStudents(params: {
         m.exam_id === 'ex-kg-01'
       );
     });
-    const s1Res = calcSemesterResult(s1Marks, isMadrasa);
+    const s1Res = calcSemesterResult(s1Marks, subjects, isMadrasa);
     const s1Total = s1Res.total;
     const s1Gpa = s1Res.gpa;
 
@@ -187,7 +216,7 @@ export function evaluatePromotionStudents(params: {
         m.exam_id === 'ex-tec-02'
       );
     });
-    const s2Res = calcSemesterResult(s2Marks, isMadrasa);
+    const s2Res = calcSemesterResult(s2Marks, subjects, isMadrasa);
     const s2Total = s2Res.total;
     const s2Gpa = s2Res.gpa;
 
@@ -205,17 +234,21 @@ export function evaluatePromotionStudents(params: {
         m.exam_id === 'ex-tec-03'
       );
     });
-    const s3Res = calcSemesterResult(s3Marks, isMadrasa);
+    const s3Res = calcSemesterResult(s3Marks, subjects, isMadrasa);
     const s3Total = s3Res.total;
     const s3Gpa = s3Res.gpa;
 
     const s4Marks = stdMarks.filter((m) => {
+      const ex = examById.get(m.exam_id);
+      if (ex?.exam_type) {
+        return ex.exam_type === 'Term-4' || (currentMode === '4-semester' && ex.exam_type === 'Annual');
+      }
       return (
         m.exam_id?.includes('sem4') ||
         (currentMode === '4-semester' && (isAnnualMark(m) || m.exam_id === 'ex-tec-04'))
       );
     });
-    const s4Res = calcSemesterResult(s4Marks, isMadrasa);
+    const s4Res = calcSemesterResult(s4Marks, subjects, isMadrasa);
     const s4Total = s4Res.total;
     const s4Gpa = s4Res.gpa;
 
@@ -225,13 +258,17 @@ export function evaluatePromotionStudents(params: {
     let evaluatedTotal = 0;
     let evaluatedGpa = 0;
     let basisText = '';
+    let hasAnyFailure = false;
+
+    let hasMarks = false;
 
     if (is4Semester) {
-      evaluatedTotal = s1Total + s2Total + s3Total + s4Total;
-      const anySemesterFailed = s1Res.hasFailed || s2Res.hasFailed || s3Res.hasFailed || s4Res.hasFailed;
+      evaluatedTotal = Math.round((s1Total + s2Total + s3Total + s4Total) * 100) / 100;
+      hasAnyFailure = s1Res.hasFailed || s2Res.hasFailed || s3Res.hasFailed || s4Res.hasFailed;
       const completedSemestersCount = [s1Marks, s2Marks, s3Marks, s4Marks].filter((m) => m.length > 0).length;
+      hasMarks = completedSemestersCount > 0;
       evaluatedGpa =
-        anySemesterFailed || completedSemestersCount === 0
+        hasAnyFailure || completedSemestersCount === 0
           ? 0
           : Number(((s1Gpa + s2Gpa + s3Gpa + s4Gpa) / completedSemestersCount).toFixed(2));
       basisText =
@@ -239,7 +276,9 @@ export function evaluatePromotionStudents(params: {
           ? `${toBnNum(completedSemestersCount)}টি সম্পন্ন সেমিস্টারের প্রাপ্ত নম্বর ও গড় জিপিএ অনুযায়ী`
           : '৪টি সেমিস্টারের প্রাপ্ত নম্বর যোগ করে';
     } else {
-      evaluatedTotal = finalExamTotal;
+      hasAnyFailure = currentMode === '2-semester' ? s2Res.hasFailed : s3Res.hasFailed;
+      hasMarks = currentMode === '2-semester' ? s2Marks.length > 0 : s3Marks.length > 0;
+      evaluatedTotal = Math.round(finalExamTotal * 100) / 100;
       evaluatedGpa = Number(finalExamGpa.toFixed(2));
       basisText =
         currentMode === '2-semester'
@@ -247,7 +286,8 @@ export function evaluatePromotionStudents(params: {
           : '৩ সেমিস্টার মোড: শুধু বার্ষিক/ফাইনাল পরীক্ষার ভিত্তিতে (টার্ম-১ ও ২ বাদ)';
     }
 
-    const isPassed = evaluatedTotal > 0 && evaluatedGpa >= minGpaPass;
+    const effectiveMinGpa = Math.max(1.0, Number(minGpaPass) || 0);
+    const isPassed = evaluatedTotal > 0 && !hasAnyFailure && evaluatedGpa >= effectiveMinGpa;
 
     let grade = 'F';
     if (evaluatedGpa >= 5.0) grade = isMadrasa ? 'A+ (ممتاز)' : 'A+ (অতি উত্তম)';
@@ -274,6 +314,7 @@ export function evaluatePromotionStudents(params: {
       evaluatedGpa,
       grade,
       isPassed,
+      hasMarks,
       basisText,
     };
   });
@@ -318,8 +359,11 @@ export function calculatePromotionMetrics(evaluatedStudents: EvaluatedPromotionS
   const promotedCount = evaluatedStudents.filter((s) => s.status === 'promoted' || s.status === 'conditional').length;
   const retainedCount = evaluatedStudents.filter((s) => s.status === 'retained').length;
   const highestMarks = evaluatedStudents.reduce((max, s) => Math.max(max, Number(s.evaluatedTotal) || 0), 0);
+  const gradedStudents = evaluatedStudents.filter((s) => s.hasMarks ?? (s.evaluatedTotal > 0 || s.isPassed));
   const avgGpa =
-    total > 0 ? (evaluatedStudents.reduce((acc, cur) => acc + cur.evaluatedGpa, 0) / total).toFixed(2) : '0.00';
+    gradedStudents.length > 0
+      ? (gradedStudents.reduce((acc, cur) => acc + cur.evaluatedGpa, 0) / gradedStudents.length).toFixed(2)
+      : '0.00';
 
   return { total, promotedCount, retainedCount, highestMarks, avgGpa };
 }
@@ -416,13 +460,22 @@ export function exportPromotionPDF(params: {
   import('jspdf')
     .then(({ default: jsPDF }) =>
       import('jspdf-autotable').then(({ default: autoTable }) => {
+        const toPdfAscii = (raw: unknown, fallback: string = '-'): string => {
+          const normalized = normalizeBengaliDigits(String(raw ?? '')).trim();
+          const ascii = normalized.replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim();
+          return ascii || fallback;
+        };
+
         const doc = new jsPDF('landscape');
         const is4Semester = currentMode === '4-semester';
+        const safeCurrSess = toPdfAscii(currentSession, '');
+        const safeTargetSess = toPdfAscii(targetSession, '');
+        const safeClassLabel = toPdfAscii(sourceClass?.name_en || sourceClass?.name || sourceClass?.id, 'Class');
 
-        doc.text(`Promotion & Merit Register (${currentSession} - ${targetSession})`, 14, 15);
+        doc.text(`Promotion & Merit Register (${safeCurrSess} - ${safeTargetSess})`, 14, 15);
         doc.setFontSize(10);
         doc.text(
-          `Class: ${sourceClass?.name_bn || sourceClass?.name || 'Class'} | Evaluation Mode: ${
+          `Class: ${safeClassLabel} | Evaluation Mode: ${
             is4Semester ? '4-Semester Cumulative Evaluation' : 'Final/Annual Examination Only'
           }`,
           14,
@@ -452,14 +505,18 @@ export function exportPromotionPDF(params: {
         const tableBody = evaluatedStudents.map((item) => {
           const statusText =
             item.status === 'promoted' ? 'Promoted' : item.status === 'conditional' ? 'Conditional' : 'Retained';
-          const studentName = item.student.name_en || item.student.name_bn || 'Student';
-          const rankLabel = item.meritPosition > 0 ? item.meritPosition : '-';
+          const sidAscii = toPdfAscii(item.student?.student_id || item.student?.id, '-');
+          const oldRollAscii = toPdfAscii(item.student?.roll_no, '-');
+          const newRollAscii = toPdfAscii(item.proposedRoll, '-');
+          const studentName = toPdfAscii(item.student?.name_en, `ID ${sidAscii}`);
+          const gradeAscii = toPdfAscii(item.grade?.split(' ')[0], item.isPassed ? 'PASS' : 'F');
+          const rankLabel = item.meritPosition > 0 ? String(item.meritPosition) : '-';
           if (is4Semester) {
             return [
               rankLabel,
-              item.student.roll_no,
-              item.proposedRoll,
-              item.student.student_id,
+              oldRollAscii,
+              newRollAscii,
+              sidAscii,
               studentName,
               item.s1Total,
               item.s2Total,
@@ -467,19 +524,19 @@ export function exportPromotionPDF(params: {
               item.s4Total,
               item.evaluatedTotal,
               item.evaluatedGpa.toFixed(2),
-              item.grade.split(' ')[0],
+              gradeAscii,
               statusText,
             ];
           }
           return [
             rankLabel,
-            item.student.roll_no,
-            item.proposedRoll,
-            item.student.student_id,
+            oldRollAscii,
+            newRollAscii,
+            sidAscii,
             studentName,
             item.evaluatedTotal,
             item.evaluatedGpa.toFixed(2),
-            item.grade.split(' ')[0],
+            gradeAscii,
             statusText,
           ];
         });
@@ -491,7 +548,7 @@ export function exportPromotionPDF(params: {
           styles: { fontSize: 8 },
         });
 
-        doc.save(`promotion_merit_register_${selectedClassId}_${targetSession}.pdf`);
+        doc.save(`promotion_merit_register_${toPdfAscii(selectedClassId, 'class').replace(/[^a-zA-Z0-9_-]/g, '_')}_${safeTargetSess || 'next'}.pdf`);
         showToast('প্রমোশন ও রোল রেজিস্টার PDF এক্সপোর্ট সম্পন্ন হয়েছে।', 'success');
       })
     )

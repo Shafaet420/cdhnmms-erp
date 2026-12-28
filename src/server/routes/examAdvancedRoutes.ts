@@ -7,6 +7,7 @@ import {
 import { getStudents, updateStudent } from '../../db/students.ts';
 import { getTeachers } from '../../db/teachers.ts';
 import { getExams, getExamMarks } from '../../db/exams.ts';
+import { getInstitutionRawById } from '../../db/institutions.ts';
 import {
   getTenantSettingsBundle,
   mutateTenantSettingsAtomic,
@@ -19,13 +20,20 @@ import { getServerGeminiClient } from '../geminiClient.ts';
 import {
   EXAM_FINAL_AUTHORITY_ROLES,
   EXAM_MARKS_WRITE_ROLES,
+  isMadrasaCategory,
   isExamLockedOrPublishedRecord,
   isClassAllowedForTeacher,
   resolveTeacherAssignmentScope,
   sanitizeCustomQuestionItem,
   sanitizeSavedQuestionPaper,
 } from '../examValidators.ts';
-import { doesMarkMatchStudent, resolveFullMarks, resolveObtainedMarks } from '../../utils/examGradingEngine.ts';
+import {
+  doesMarkMatchStudent,
+  evaluateStudentMarksAggregate,
+  findSubjectMetaForMark,
+  resolveFullMarks,
+  resolveObtainedMarks,
+} from '../../utils/examGradingEngine.ts';
 
 function normalizeRollKey(raw: unknown): string {
   const ascii = String(raw || '')
@@ -65,11 +73,14 @@ export function registerExamAdvancedRoutes(app: Express) {
         }
 
         const outcome = await withKeyLock(`promotion:${tenantId}`, async () => {
-          const [tenantStudents, tenantBundle, tenantMarks] = await Promise.all([
+          const [tenantStudents, tenantBundle, tenantMarks, tenantExams, instRaw] = await Promise.all([
             getStudents(tenantId),
             getTenantSettingsBundle(tenantId),
             getExamMarks(tenantId),
+            getExams(tenantId),
+            getInstitutionRawById(tenantId).catch(() => null),
           ]);
+          const isMadrasa = isMadrasaCategory(instRaw?.category);
 
           const studentByKey = new Map<string, any>();
           (tenantStudents || []).forEach((st: any) => {
@@ -81,9 +92,19 @@ export function registerExamAdvancedRoutes(app: Express) {
           });
 
           const tenantClasses = Array.isArray(tenantBundle?.classes) ? tenantBundle.classes : [];
+          const tenantSubjects = Array.isArray(tenantBundle?.subjects) ? tenantBundle.subjects : [];
           const validClassIds = new Set(
             tenantClasses.map((c: any) => String(c?.id || '')).filter(Boolean)
           );
+          const examSessionById = new Map<string, string>();
+          (tenantExams || []).forEach((ex: any) => {
+            const exMeta = ex?.metaPayload || {};
+            const exSess = normalizeRollKey(ex?.academic_session || exMeta.academic_session || '');
+            [ex?.id, ex?.examId, exMeta.id]
+              .filter(Boolean)
+              .map(String)
+              .forEach((k) => examSessionById.set(k, exSess));
+          });
 
           const allowedStatuses = new Set(['promoted', 'retained', 'conditional']);
           const seenStudentCanonicalIds = new Set<string>();
@@ -207,19 +228,75 @@ export function registerExamAdvancedRoutes(app: Express) {
               };
             }
             const stdObj = { id: canonicalId, student_id: studentIdCode };
-            const studentStoredMarks = (tenantMarks || []).filter((m: any) => doesMarkMatchStudent(m, stdObj));
+            const allStudentMarks = (tenantMarks || [])
+              .map((m: any) => ({ ...(m?.metaPayload || {}), ...m }))
+              .filter((m: any) => doesMarkMatchStudent(m, stdObj));
+
+            // Scope marks to student's current source session (or non-target session) to avoid multi-year cross-contamination
+            const sourceSessionKey = normalizeRollKey(std.session_id || meta.session_id || '');
+            const targetSessionKey = normalizeRollKey(targetSession);
+            const sessionMatchedMarks = sourceSessionKey
+              ? allStudentMarks.filter((m: any) => {
+                  const exId = String(m.exam_id || m.examId || '');
+                  const exSess = examSessionById.get(exId);
+                  return Boolean(exSess && exSess === sourceSessionKey);
+                })
+              : [];
+            const scopedRawMarks =
+              sessionMatchedMarks.length > 0
+                ? sessionMatchedMarks
+                : allStudentMarks.filter((m: any) => {
+                    const exId = String(m.exam_id || m.examId || '');
+                    const exSess = examSessionById.get(exId);
+                    return !exSess || !targetSessionKey || exSess !== targetSessionKey;
+                  });
+
+            // Deduplicate per (exam_id, subject_id) so duplicate rows never inflate limits
+            const dedupMarkMap = new Map<string, any>();
+            scopedRawMarks.forEach((m: any, idx: number) => {
+              const exId = String(m.exam_id || m.examId || 'unknown');
+              const subId = String(m.subject_id || m.subjectId || m.subject_name || `s-${idx}`);
+              dedupMarkMap.set(`${exId}::${subId}`, m);
+            });
+            const studentStoredMarks = Array.from(dedupMarkMap.values());
+
             let safeTotalMarks = Number.isFinite(rawTotal) ? Math.round(rawTotal * 100) / 100 : undefined;
-            if (safeTotalMarks !== undefined && studentStoredMarks.length > 0) {
-              const maxPossibleSum = studentStoredMarks.reduce(
-                (acc: number, m: any) => acc + resolveFullMarks(undefined, m?.metaPayload || m, 100),
-                0
-              );
+            let safeGpa = Number.isFinite(rawGpa) ? Math.round(rawGpa * 100) / 100 : undefined;
+
+            if (studentStoredMarks.length > 0) {
+              const maxPossibleSum = studentStoredMarks.reduce((acc: number, m: any) => {
+                const subMeta = findSubjectMetaForMark(m, tenantSubjects);
+                return acc + resolveFullMarks(subMeta, m, 100);
+              }, 0);
               const actualSum = studentStoredMarks.reduce(
-                (acc: number, m: any) => acc + resolveObtainedMarks(m?.metaPayload || m),
+                (acc: number, m: any) => acc + resolveObtainedMarks(m),
                 0
               );
-              if (maxPossibleSum > 0 && safeTotalMarks > maxPossibleSum) {
+              if (safeTotalMarks !== undefined && maxPossibleSum > 0 && safeTotalMarks > maxPossibleSum) {
                 safeTotalMarks = Math.round(actualSum * 100) / 100;
+              }
+
+              // Compute per-exam canonical GPA to prevent GPA spoofing above earned exam results
+              const marksByExam = new Map<string, any[]>();
+              studentStoredMarks.forEach((m: any) => {
+                const exId = String(m.exam_id || m.examId || 'unknown');
+                const bucket = marksByExam.get(exId) || [];
+                bucket.push(m);
+                marksByExam.set(exId, bucket);
+              });
+              let maxEarnedExamGpa = 0;
+              marksByExam.forEach((examRows) => {
+                const agg = evaluateStudentMarksAggregate({
+                  marks: examRows,
+                  subjects: tenantSubjects,
+                  isMadrasa,
+                });
+                if (agg.gpa > maxEarnedExamGpa) {
+                  maxEarnedExamGpa = agg.gpa;
+                }
+              });
+              if (safeGpa !== undefined && safeGpa > maxEarnedExamGpa + 0.01) {
+                safeGpa = Math.round(maxEarnedExamGpa * 100) / 100;
               }
             }
 
@@ -234,7 +311,7 @@ export function registerExamAdvancedRoutes(app: Express) {
               meritPosition:
                 Number.isFinite(rawMerit) && rawMerit >= 0 ? Math.floor(rawMerit) : undefined,
               totalMarks: safeTotalMarks,
-              gpa: Number.isFinite(rawGpa) ? Math.round(rawGpa * 100) / 100 : undefined,
+              gpa: safeGpa,
               basis:
                 item.basis === '4-semester-cumulative'
                   ? '4-semester-cumulative'

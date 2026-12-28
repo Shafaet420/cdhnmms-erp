@@ -180,23 +180,35 @@ export function registerSettingsCollectionsAndAssetRoutes(app: Express) {
             error: 'মন্তব্য তালিকা সর্বোচ্চ ৫০০০টি এন্ট্রিতে সীমাবদ্ধ।',
           });
         }
-        sanitizedExamRemarks = {};
+        sanitizedExamRemarks = { ...prevRemarks };
         for (const [rawKey, rawVal] of incomingEntries) {
           if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') continue;
           const cleanKey = String(rawKey).trim().slice(0, 160);
           if (!cleanKey || typeof rawVal !== 'string') continue;
-          sanitizedExamRemarks[cleanKey] = rawVal.trim().slice(0, 600);
-        }
-        const allKeys = new Set([...Object.keys(prevRemarks), ...Object.keys(sanitizedExamRemarks)]);
-        for (const key of allKeys) {
-          const parts = key.split('::');
+          const cleanVal = rawVal.trim().slice(0, 600);
+          const parts = cleanKey.split('::');
           const examId = parts.length > 1 ? parts[0] : '';
-          if (examId && lockedExamIds.has(examId) && prevRemarks[key] !== sanitizedExamRemarks[key]) {
-            return res.status(409).json({
-              success: false,
-              error: 'লক বা প্রকাশিত পরীক্ষার মন্তব্য পরিবর্তন করা যাবে না।',
-            });
+          const prevVal = typeof prevRemarks[cleanKey] === 'string' ? prevRemarks[cleanKey].trim() : undefined;
+          if (examId && lockedExamIds.has(examId)) {
+            if (prevVal !== cleanVal) {
+              return res.status(409).json({
+                success: false,
+                error: 'লক বা প্রকাশিত পরীক্ষার মন্তব্য পরিবর্তন করা যাবে না।',
+              });
+            }
+            continue;
           }
+          if (cleanVal) {
+            sanitizedExamRemarks[cleanKey] = cleanVal;
+          } else {
+            delete sanitizedExamRemarks[cleanKey];
+          }
+        }
+        if (Object.keys(sanitizedExamRemarks).length > 5000) {
+          return res.status(400).json({
+            success: false,
+            error: 'মন্তব্য তালিকা সর্বোচ্চ ৫০০০টি এন্ট্রিতে সীমাবদ্ধ।',
+          });
         }
       }
 

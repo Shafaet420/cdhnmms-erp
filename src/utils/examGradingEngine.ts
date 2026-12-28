@@ -111,12 +111,86 @@ export function resolveObtainedMarks(mark: any): number {
 }
 
 export function resolveFullMarks(subject?: any, mark?: any, fallbackFull: number = 100): number {
-  const candidates = [subject?.full_marks, mark?.max_marks, mark?.full_marks, fallbackFull];
+  const candidates = [
+    subject?.full_marks,
+    subject?.total_marks,
+    mark?.max_marks,
+    mark?.full_marks,
+    fallbackFull,
+  ];
   for (const val of candidates) {
     const num = Number(val);
     if (Number.isFinite(num) && num > 0) return num;
   }
   return 100;
+}
+
+/**
+ * Deduplicates a student's marks for a single exam by subject key, keeping the latest entry.
+ * Shared across Tabulation, Marksheet, Student/Guardian, Document Engine & Public Portal so every view agrees.
+ */
+export function deduplicateStudentMarksBySubject<T = any>(marks: T[]): T[] {
+  const deduped: T[] = [];
+  const keyToIdx = new Map<string, number>();
+  (marks || []).forEach((m: any, idx) => {
+    if (!m) return;
+    const key = String(m.subject_id || m.subject_name || `row-${idx}`);
+    const existingIdx = keyToIdx.get(key);
+    if (existingIdx !== undefined) {
+      deduped[existingIdx] = m;
+    } else {
+      keyToIdx.set(key, deduped.length);
+      deduped.push(m);
+    }
+  });
+  return deduped;
+}
+
+/**
+ * Resolves the historical class_id for a student's exam marks so promoted students
+ * still render and rank against the class they sat the exam in.
+ */
+export function resolveHistoricalExamClassId(
+  studentMarks: any[],
+  student?: any,
+  explicitClassId?: string | null
+): string {
+  const explicit = String(explicitClassId || '').trim();
+  if (explicit) return explicit;
+  const markClass = (studentMarks || []).find((m) => Boolean(m?.class_id))?.class_id;
+  if (markClass) return String(markClass).trim();
+  return String(student?.class_id || '').trim();
+}
+
+/**
+ * Resolves the peer cohort for an exam & class, keeping historical classmates intact even after promotion.
+ */
+export function resolveExamClassCohort(
+  allStudents: any[],
+  examMarksForExam: any[],
+  targetClassId: string,
+  targetStudent?: any
+): any[] {
+  const safeStudents = Array.isArray(allStudents) ? allStudents : [];
+  const safeMarks = Array.isArray(examMarksForExam) ? examMarksForExam : [];
+  const normClassId = String(targetClassId || '').trim();
+
+  const cohort = safeStudents.filter((s) => {
+    const sMarks = safeMarks.filter((m) => doesMarkMatchStudent(m, s));
+    if (normClassId) {
+      if (sMarks.some((m) => String(m?.class_id || '').trim() === normClassId)) return true;
+      if (sMarks.some((m) => Boolean(m?.class_id) && String(m.class_id).trim() !== normClassId)) {
+        return false;
+      }
+      return String(s?.class_id || '').trim() === normClassId;
+    }
+    return true;
+  });
+
+  if (targetStudent && !cohort.some((s) => String(s?.id || '') === String(targetStudent?.id || ''))) {
+    cohort.push(targetStudent);
+  }
+  return cohort;
 }
 
 export function resolvePassMarks(
@@ -133,6 +207,24 @@ export function resolvePassMarks(
   }
   return undefined;
 }
+
+export interface GradingScaleRow {
+  range: string;
+  letter: string;
+  gpa: string;
+  minPct: number;
+  maxPct: number;
+}
+
+export const CANONICAL_GRADING_SCALE_ROWS: ReadonlyArray<GradingScaleRow> = [
+  { range: '80-100', letter: 'A+', gpa: '5.00', minPct: 80, maxPct: 100 },
+  { range: '70-79', letter: 'A', gpa: '4.00', minPct: 70, maxPct: 79 },
+  { range: '60-69', letter: 'A-', gpa: '3.50', minPct: 60, maxPct: 69 },
+  { range: '50-59', letter: 'B', gpa: '3.00', minPct: 50, maxPct: 59 },
+  { range: '40-49', letter: 'C', gpa: '2.00', minPct: 40, maxPct: 49 },
+  { range: '33-39', letter: 'D', gpa: '1.00', minPct: 33, maxPct: 39 },
+  { range: '0-32', letter: 'F', gpa: '0.00', minPct: 0, maxPct: 32 },
+];
 
 export function calculateCanonicalSubjectGrade(params: {
   obtained: number;
@@ -314,19 +406,7 @@ export function evaluateStudentMarksAggregate(params: {
   let totalGpaPoints = 0;
 
   // Deduplicate by subject_id (keep latest entry)
-  const dedupedMarks: any[] = [];
-  const subjectIdxMap = new Map<string, number>();
-  (marks || []).forEach((m, idx) => {
-    if (!m) return;
-    const key = String(m.subject_id || m.subject_name || `row-${idx}`);
-    const existingIdx = subjectIdxMap.get(key);
-    if (existingIdx !== undefined) {
-      dedupedMarks[existingIdx] = m;
-    } else {
-      subjectIdxMap.set(key, dedupedMarks.length);
-      dedupedMarks.push(m);
-    }
-  });
+  const dedupedMarks = deduplicateStudentMarksBySubject(marks || []);
 
   const evaluatedMarks: EvaluatedMarkEntry[] = dedupedMarks.map((m, idx) => {
     const subMeta = findSubjectMetaForMark(m, subjects);

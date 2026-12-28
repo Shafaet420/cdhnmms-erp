@@ -32,22 +32,27 @@ export interface UnifiedExamStats {
 export const computeStudentExamStats = (
   studentMarks: any[],
   matchedResultSummary: any | null,
-  subjects: any[] = []
+  subjects: any[] = [],
+  isMadrasa = false
 ): UnifiedExamStats => {
   if (!studentMarks || studentMarks.length === 0) {
     if (matchedResultSummary) {
       const rs = matchedResultSummary as any;
+      const totalMaxVal = Number(rs.total_max ?? rs.total_marks ?? 0);
+      const totalObtVal = Number(rs.total_obtained ?? rs.obtained_marks ?? 0);
       const pct =
         rs.percentage ??
-        (rs.total_marks && rs.obtained_marks
-          ? Math.round((Number(rs.obtained_marks) / Number(rs.total_marks)) * 100)
-          : 0);
+        (totalMaxVal > 0 ? Math.round((totalObtVal / totalMaxVal) * 100) : 0);
       const gpaVal = Number(rs.gpa ?? 0);
       const computedGrade =
         rs.letter_grade ||
         rs.final_grade ||
         rs.grade ||
-        calculateCanonicalOverallGrade({ avgGpa: gpaVal, failCount: gpaVal === 0 ? 1 : 0 }).letter;
+        calculateCanonicalOverallGrade({
+          avgGpa: gpaVal,
+          failCount: gpaVal === 0 ? 1 : 0,
+          isMadrasa,
+        }).letter;
       return {
         gpa: gpaVal.toFixed(2),
         avgMarks: Math.round(Number(pct || 0)),
@@ -58,7 +63,7 @@ export const computeStudentExamStats = (
     return { gpa: '0.00', avgMarks: 0, grade: 'N/A', totalSubjects: 0 };
   }
 
-  const agg = evaluateStudentMarksAggregate({ marks: studentMarks, subjects });
+  const agg = evaluateStudentMarksAggregate({ marks: studentMarks, subjects, isMadrasa });
   const pct = agg.totalFull > 0 ? Math.round((agg.totalObtained / agg.totalFull) * 100) : 0;
   return {
     gpa: agg.gpa.toFixed(2),

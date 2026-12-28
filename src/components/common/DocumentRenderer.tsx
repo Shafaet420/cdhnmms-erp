@@ -15,6 +15,7 @@ import {
 } from './document-renderer/idCardTemplateCatalog';
 import { CertificatesTemplate } from './document-renderer/CertificatesTemplate';
 import { MarksheetTemplate, AdmitCardTemplate } from './document-renderer/MarksheetAndAdmitTemplates';
+import { FourSemesterResultTemplate } from './document-renderer/FourSemesterResultTemplate';
 import { FeeReceiptTemplate, SalaryPayslipTemplate } from './document-renderer/FeeAndSalaryTemplates';
 import { AdmissionFormTemplate } from './document-renderer/AdmissionFormTemplate';
 import { UniversalDynamicTemplate } from './document-renderer/UniversalDynamicTemplate';
@@ -26,6 +27,7 @@ export interface DocumentRendererProps {
     | 'Staff ID Card'
     | 'Admit Card'
     | 'Marksheet'
+    | '4-Semester Result Sheet'
     | 'Transfer Certificate'
     | 'Testimonial'
     | 'Character Certificate'
@@ -102,12 +104,15 @@ export const DocumentRenderer: React.FC<DocumentRendererProps> = ({
     documentType === 'Money Receipt';
   const isHorizontalId =
     isIdCard && isHorizontalIdCardTemplate(resolveRoleIdCardTemplateId(documentType, institution));
+  const isLandscapeSheet = documentType === '4-Semester Result Sheet';
   const targetSheetWidth = isIdCard
     ? isHorizontalId
       ? 700
       : 540
     : isCompactSheet
     ? 672
+    : isLandscapeSheet
+    ? 1040
     : 760;
 
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
@@ -189,6 +194,9 @@ export const DocumentRenderer: React.FC<DocumentRendererProps> = ({
     if (documentType === 'Marksheet') {
       return <MarksheetTemplate {...sharedTemplateProps} />;
     }
+    if (documentType === '4-Semester Result Sheet') {
+      return <FourSemesterResultTemplate {...sharedTemplateProps} />;
+    }
     if (documentType === 'Admit Card') {
       return <AdmitCardTemplate {...sharedTemplateProps} />;
     }
@@ -216,7 +224,11 @@ export const DocumentRenderer: React.FC<DocumentRendererProps> = ({
   };
 
   return (
-    <div className="bg-white text-slate-900 rounded-2xl shadow-xl border border-slate-200 p-4 sm:p-6 my-2 max-w-5xl mx-auto w-full print:p-0 print:m-0 print:border-none print:shadow-none print:rounded-none">
+    <div
+      className={`bg-white text-slate-900 rounded-2xl shadow-xl border border-slate-200 p-4 sm:p-6 my-2 ${
+        isLandscapeSheet ? 'max-w-[1100px]' : 'max-w-5xl'
+      } mx-auto w-full print:p-0 print:m-0 print:border-none print:shadow-none print:rounded-none`}
+    >
       {/* Top Action Bar (hidden in print) */}
       {(!hidePrintButton || canScaleOnMobile) && (
         <div className="no-print flex flex-wrap justify-between items-center gap-2 pb-4 mb-4 border-b border-slate-200">

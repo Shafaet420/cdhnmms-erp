@@ -9,7 +9,6 @@ import {
 } from '../../types';
 import {
   initialInstitution,
-  initialInstitutions,
   generateDefaultGatewaysForInstitution,
 } from '../../mock/initialData';
 import {
@@ -23,7 +22,6 @@ import {
 } from '../../utils/tenantRouting';
 import { createTenantQuery } from '../../lib/firebase-client';
 import { AddAuditLogFn } from './types';
-import { isDemoSeedEnabled } from '../../utils/seedPolicy';
 
 export const useTenantState = ({
   showToast,
@@ -31,35 +29,18 @@ export const useTenantState = ({
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }) => {
   const initialInstitutionsList = useMemo<Institution[]>(() => {
-    const allowSeed = isDemoSeedEnabled();
     const saved = safeStorage.getItem('cdhnms_institutions');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          if (!allowSeed) {
-            return parsed.filter((item: any) => item && item.id);
-          }
-          const savedMap = new Map<string, Institution>(parsed.map((item: any) => [item.id, item]));
-          const merged: Institution[] = initialInstitutions.map((base) => {
-            const savedItem = savedMap.get(base.id);
-            if (savedItem) {
-              return { ...base, ...savedItem };
-            }
-            return base;
-          });
-          parsed.forEach((item: any) => {
-            if (item && item.id && !merged.some((m) => m.id === item.id)) {
-              merged.push(item);
-            }
-          });
-          return merged;
+          return parsed.filter((item: any) => item && item.id);
         }
       } catch (e) {
         console.error('Failed to parse saved institutions:', e);
       }
     }
-    return allowSeed ? initialInstitutions : [];
+    return [];
   }, []);
 
   const [institutions, setInstitutions] = useState<Institution[]>(() => initialInstitutionsList);
@@ -138,7 +119,7 @@ export const useTenantState = ({
       try {
         const parsed = JSON.parse(savedInst);
         if (parsed && (parsed.id === targetId || !targetId)) {
-          const base = initialInstitutionsList.find((i) => i.id === parsed.id) || initialInstitutions.find((i) => i.id === parsed.id);
+          const base = initialInstitutionsList.find((i) => i.id === parsed.id);
           return base ? { ...base, ...parsed } : parsed;
         }
       } catch (e) {}
@@ -147,7 +128,7 @@ export const useTenantState = ({
     const matched = initialInstitutionsList.find((i) => i.id === targetId);
     if (matched) return matched;
 
-    return initialInstitutionsList[0] || initialInstitution;
+    return initialInstitutionsList[0] || { ...initialInstitution, id: targetId };
   });
 
   const [isTenantHydrated, setIsTenantHydrated] = useState<boolean>(false);
@@ -193,15 +174,17 @@ export const useTenantState = ({
   }, []);
 
   useEffect(() => {
-    if (!isTenantHydrated) return;
+    if (!isTenantHydrated || institutions.length === 0) return;
     safeStorage.setItem('cdhnms_institutions', JSON.stringify(institutions));
   }, [institutions, isTenantHydrated]);
 
   useEffect(() => {
     if (!isTenantHydrated) return;
-    safeStorage.setItem('cdhnms_institution', JSON.stringify(institution));
-    safeStorage.setItem('cdhnms_active_institution_id', institution.id);
+    if (institution?.name_bn || institution?.name_en) {
+      safeStorage.setItem('cdhnms_institution', JSON.stringify(institution));
+    }
     if (institution?.id) {
+      safeStorage.setItem('cdhnms_active_institution_id', institution.id);
       setInstitutionUrlHash(institution.id, isDomainBound);
     }
   }, [institution, isTenantHydrated, isDomainBound]);
@@ -434,8 +417,12 @@ export const useTenantActions = ({
                 ? resolveInstitutionFromIdentifier(apiInstitutions, hostCheck.identifier)
                 : null;
             const targetId = matchedFromUrl?.id || matchedFromHost?.id || prev.id;
-            const apiItem = apiInstitutions.find((i) => i.id === targetId) || apiInstitutions.find((i) => i.id === prev.id);
-            const pendingKey = `cdhnms_inst_pending_${targetId}`;
+            const apiItem =
+              apiInstitutions.find((i) => i.id === targetId) ||
+              apiInstitutions.find((i) => i.id === prev.id) ||
+              (!prev?.name_bn && !prev?.name_en ? apiInstitutions[0] : undefined);
+            const resolvedTargetId = apiItem?.id || targetId;
+            const pendingKey = `cdhnms_inst_pending_${resolvedTargetId}`;
             const pendingRaw = safeStorage.getItem(pendingKey);
             if (pendingRaw) {
               try {
@@ -448,13 +435,13 @@ export const useTenantActions = ({
                   const hasLoggedInSession = Boolean(safeStorage.getItem('cdhnms_user_details'));
                   if (hasLoggedInSession) {
                     fetchWithAuthRetry(
-                      `/api/institutions/${encodeURIComponent(targetId)}`,
+                      `/api/institutions/${encodeURIComponent(resolvedTargetId)}`,
                       {
                         method: 'PUT',
                         headers: { 'Content-Type': 'application/json' },
                         body: pendingRaw,
                       },
-                      targetId
+                      resolvedTargetId
                     )
                       .then((r) => {
                         if (r.ok || (r.status >= 400 && r.status < 500 && r.status !== 401)) {

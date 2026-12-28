@@ -91,9 +91,10 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
   const totalPages = Math.max(1, Math.ceil(classStudents.length / marksPageSize));
   const safePage = Math.min(Math.max(1, marksPage), totalPages);
   const paginatedStudents = classStudents.slice((safePage - 1) * marksPageSize, safePage * marksPageSize);
-  const effectivePassDisplay = activeSubjPass ?? Math.ceil(activeSubjFull * 0.33);
+  const effectivePassDisplay = activeSubjPass ?? Math.round(activeSubjFull * 0.33 * 100) / 100;
   const activeExamStatus = exams.find((e) => e.id === selectedExamId)?.status;
-  const isReadOnlyMode = isExamLocked || !canEnterMarks || Boolean(teacherScopeWarning);
+  const isReadOnlyMode =
+    isExamLocked || !canEnterMarks || Boolean(teacherScopeWarning) || classSubjects.length === 0;
 
   return (
     <div className="space-y-4">
@@ -178,13 +179,18 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
             <select
               value={selectedSubjectId}
               onChange={(e) => setSelectedSubjectId(e.target.value)}
-              className="px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+              disabled={classSubjects.length === 0}
+              className="px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white disabled:opacity-60"
             >
-              {classSubjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name_bn} ({s.code}) — পূর্ণমান {toBengaliDigits(Number(s.full_marks || 100) || 100)}
-                </option>
-              ))}
+              {classSubjects.length === 0 ? (
+                <option value="">এই শ্রেণিতে কোনো বিষয় নির্ধারিত নেই</option>
+              ) : (
+                classSubjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name_bn} ({s.code}) — পূর্ণমান {toBengaliDigits(Number(s.full_marks ?? s.total_marks ?? 100) || 100)}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -268,11 +274,18 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
               const written = row?.written ?? 0;
               const mcq = row?.mcq ?? 0;
               const viva = row?.viva ?? 0;
+              const isDirty = Boolean(dirtyMarksMap[std.id]);
+              const isPendingDelete =
+                isDirty &&
+                !isAbsent &&
+                Boolean(row?.hasSavedRecord) &&
+                writtenText === '' &&
+                mcqText === '' &&
+                vivaText === '';
               const isUntouchedBlank =
                 !isAbsent && !row?.hasSavedRecord && writtenText === '' && mcqText === '' && vivaText === '';
               const total = isAbsent ? 0 : Math.round((written + mcq + viva) * 100) / 100;
               const res = calculateGradeAndPoint(total, isAbsent, activeSubjFull, isMadrasa, activeSubjPass);
-              const isDirty = Boolean(dirtyMarksMap[std.id]);
 
               return (
                 <div
@@ -301,7 +314,11 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      {isUntouchedBlank ? (
+                      {isPendingDelete ? (
+                        <span className="px-2 py-0.5 rounded-lg text-[11px] font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/50">
+                          মুছে ফেলা হবে
+                        </span>
+                      ) : isUntouchedBlank ? (
                         <span className="px-2 py-0.5 rounded-lg text-[11px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-900">
                           অপ্রকাশিত
                         </span>
@@ -363,7 +380,7 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                         মোট ({toBengaliDigits(activeSubjFull)})
                       </span>
                       <span className="inline-block px-2.5 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-950/60 font-mono font-black text-xs text-purple-800 dark:text-purple-300">
-                        {isAbsent ? 'অনুপস্থিত' : isUntouchedBlank ? '-' : total}
+                        {isAbsent ? 'অনুপস্থিত' : isUntouchedBlank || isPendingDelete ? '-' : total}
                       </span>
                     </div>
                   </div>
@@ -423,11 +440,18 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                 const written = row?.written ?? 0;
                 const mcq = row?.mcq ?? 0;
                 const viva = row?.viva ?? 0;
+                const isDirty = Boolean(dirtyMarksMap[std.id]);
+                const isPendingDelete =
+                  isDirty &&
+                  !isAbsent &&
+                  Boolean(row?.hasSavedRecord) &&
+                  writtenText === '' &&
+                  mcqText === '' &&
+                  vivaText === '';
                 const isUntouchedBlank =
                   !isAbsent && !row?.hasSavedRecord && writtenText === '' && mcqText === '' && vivaText === '';
                 const total = isAbsent ? 0 : Math.round((written + mcq + viva) * 100) / 100;
                 const res = calculateGradeAndPoint(total, isAbsent, activeSubjFull, isMadrasa, activeSubjPass);
-                const isDirty = Boolean(dirtyMarksMap[std.id]);
 
                 return (
                   <tr
@@ -501,17 +525,25 @@ export const ExamMarksEntryTab: React.FC<ExamMarksEntryTabProps> = ({
                     <td className="p-3.5 text-center font-bold text-sm font-mono text-purple-900 dark:text-purple-300">
                       {isAbsent ? (
                         <span className="text-xs text-amber-600 font-sans font-bold">অনুপস্থিত</span>
-                      ) : isUntouchedBlank ? (
+                      ) : isUntouchedBlank || isPendingDelete ? (
                         <span className="text-xs text-slate-400 font-sans">-</span>
                       ) : (
                         total
                       )}
                     </td>
-                    <td className={`p-3.5 text-center font-bold ${isUntouchedBlank ? 'text-slate-400' : res.color}`}>
-                      {isUntouchedBlank ? 'অপ্রকাশিত' : res.grade}
+                    <td
+                      className={`p-3.5 text-center font-bold ${
+                        isPendingDelete
+                          ? 'text-rose-600'
+                          : isUntouchedBlank
+                          ? 'text-slate-400'
+                          : res.color
+                      }`}
+                    >
+                      {isPendingDelete ? 'মুছে ফেলা হবে' : isUntouchedBlank ? 'অপ্রকাশিত' : res.grade}
                     </td>
                     <td className="p-3.5 text-center font-bold font-mono text-slate-800 dark:text-slate-200">
-                      {isAbsent || isUntouchedBlank ? (
+                      {isAbsent || isUntouchedBlank || isPendingDelete ? (
                         <span className="text-xs text-slate-400">-</span>
                       ) : (
                         res.gpa.toFixed(2)

@@ -129,6 +129,18 @@ export interface AcademicExamPromotionModuleType {
     data: any,
     options?: { silentToast?: boolean }
   ) => Promise<{ success: boolean; synced: boolean; count: number; error?: string }>;
+  deleteMarks: (
+    targets: Array<{
+      institution_id?: string;
+      exam_id: string;
+      subject_id: string;
+      student_id: string;
+      student_record_id?: string;
+      class_id?: string;
+      subject_name?: string;
+    }>,
+    options?: { silentToast?: boolean }
+  ) => Promise<{ success: boolean; synced: boolean; count: number; error?: string }>;
   addExam: (data: Omit<Exam, 'id'>) => Promise<Exam | null> | Exam;
   updateExam: (id: string, updated: Partial<Exam>) => Promise<boolean> | void;
   deleteExam: (id: string) => Promise<boolean> | void;

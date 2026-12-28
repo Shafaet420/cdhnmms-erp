@@ -29,7 +29,7 @@ const normalizeRollForCollision = (val: string) => {
 
 export const PromotionAndRollEngineTab: React.FC = () => {
   const { institution, showToast, setCurrentView, currentUserRole, currentUserRoles } = useERP();
-  const { students, classes, exams, examMarks, departments, promoteStudentsBatch } = useAcademic();
+  const { students, classes, subjects, exams, examMarks, departments, promoteStudentsBatch } = useAcademic();
   const { canPublishUnlockDeletePromote } = getExamPermissions(currentUserRole, currentUserRoles);
 
   const isMadrasa = isMadrasaCategory(institution?.category);
@@ -58,7 +58,7 @@ export const PromotionAndRollEngineTab: React.FC = () => {
   }, [classes, selectedClassId]);
 
   // Thresholds & Filters
-  const [minGpaPass, setMinGpaPass] = useState<number>(2.0);
+  const [minGpaPass, setMinGpaPass] = useState<number>(1.0);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Modal states
@@ -105,6 +105,7 @@ export const PromotionAndRollEngineTab: React.FC = () => {
         currentSession,
         exams,
         examMarks,
+        subjects,
         minGpaPass,
         statusOverrides,
         targetClassOverrides,
@@ -119,6 +120,7 @@ export const PromotionAndRollEngineTab: React.FC = () => {
       currentSession,
       exams,
       examMarks,
+      subjects,
       minGpaPass,
       statusOverrides,
       targetClassOverrides,
@@ -260,6 +262,9 @@ export const PromotionAndRollEngineTab: React.FC = () => {
         mode: currentMode,
       });
 
+      setStatusOverrides({});
+      setRollOverrides({});
+      setTargetClassOverrides({});
       setShowConfirmModal(false);
       setShowSuccessModal(true);
     } catch (e) {

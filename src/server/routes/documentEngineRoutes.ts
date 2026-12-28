@@ -42,6 +42,7 @@ export const ALLOWED_DOCUMENT_TYPES = new Set([
   'Staff ID Card',
   'Admit Card',
   'Marksheet',
+  '4-Semester Result Sheet',
   'Transfer Certificate',
   'Testimonial',
   'Character Certificate',
@@ -70,15 +71,16 @@ function getDhakaIsoDate(): string {
 }
 
 function sanitizeDocMeta(value: unknown, depth = 0): any {
-  if (depth > 5 || value === null || value === undefined) return value;
+  if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
     if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(value)) {
-      return value.length <= 220_000 ? value : '';
+      return depth <= 2 && value.length <= 220_000 ? value : '';
     }
     return value.slice(0, 4000);
   }
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
   if (typeof value === 'boolean') return value;
+  if (depth >= 8) return undefined;
   if (Array.isArray(value)) {
     return value.slice(0, 120).map((item) => sanitizeDocMeta(item, depth + 1));
   }

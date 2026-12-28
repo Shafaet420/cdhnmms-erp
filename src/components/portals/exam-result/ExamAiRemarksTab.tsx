@@ -13,6 +13,7 @@ interface ExamAiRemarksTabProps {
   isExamLocked?: boolean;
   canEnterMarks?: boolean;
   tabulationData: TabulationRowItem[];
+  draftRemarks?: Record<string, string>;
   getActiveRemarkValue: (studentId: string, altStudentId?: string) => string;
   setDraftRemarks: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   saveExamRemark: (
@@ -40,6 +41,7 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
   isExamLocked = false,
   canEnterMarks = true,
   tabulationData,
+  draftRemarks = {},
   getActiveRemarkValue,
   setDraftRemarks,
   saveExamRemark,
@@ -118,7 +120,12 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
       );
       return;
     }
-    const remark = (getActiveRemarkValue(studentId, altStudentId) || fallbackRemark || '').trim();
+    const draftKey = `${selectedExamId}::${studentId}`;
+    const hasExplicitDraft = Object.prototype.hasOwnProperty.call(draftRemarks, draftKey);
+    const rawValue = hasExplicitDraft
+      ? draftRemarks[draftKey]
+      : getActiveRemarkValue(studentId, altStudentId) || fallbackRemark || '';
+    const remark = rawValue.trim();
     if (!remark) {
       showToast('মন্তব্য ফাঁকা রাখা যাবে না।', 'error');
       return;
@@ -251,18 +258,26 @@ export const ExamAiRemarksTab: React.FC<ExamAiRemarksTabProps> = ({
                   </td>
                 </tr>
               ) : tabulationData.map((item) => {
+                const draftKey = `${selectedExamId}::${item.student.id}`;
+                const hasExplicitDraft = Object.prototype.hasOwnProperty.call(draftRemarks, draftKey);
                 const savedOrDraft = getActiveRemarkValue(item.student.id, item.student.student_id);
                 const autoFallbackRemark =
-                  item.gpa >= 5
+                  item.enteredCount === 0
+                    ? ''
+                    : item.isPassed && item.gpa >= 5
                     ? isMadrasa
                       ? `মাশাআল্লাহ! হিফজ ও পাঠ্য বিষয়ে ${item.student.name_bn} অনন্য মেধার স্বাক্ষর রেখেছে। একাগ্রতা প্রশংসনীয়।`
                       : `সকল পাঠ্য বিষয়ে ${item.student.name_bn} অনন্য মেধার স্বাক্ষর রেখেছে। একাগ্রতা প্রশংসনীয়।`
-                    : item.gpa >= 4
+                    : item.isPassed && item.gpa >= 4
                     ? `${item.student.name_bn}-এর ফলাফল চমৎকার ও আশাব্যঞ্জক। নিয়মিত অনুশীলন অব্যাহত রাখুন।`
-                    : item.gpa >= 3
+                    : item.isPassed && item.gpa >= 3
                     ? `ফলাফল ভালো। তবে গণিত ও ইংরেজি বিষয়ে নিয়মিত রিভিশন এবং হোমওয়ার্কে আরও সচেতনতা প্রয়োজন।`
+                    : item.isPassed
+                    ? `${item.student.name_bn} পরীক্ষায় উত্তীর্ণ হয়েছে। আরও ভালো ফলাফলের জন্য নিয়মিত অনুশীলন প্রয়োজন।`
                     : `শ্রেণিকক্ষে উপস্থিতি ও পড়াশোনায় বিশেষ যত্ন প্রয়োজন। দুর্বল বিষয়গুলোতে শিক্ষকের দিকনির্দেশনা গ্রহণ করুন।`;
-                const currentRemark = savedOrDraft || autoFallbackRemark;
+                const currentRemark = hasExplicitDraft
+                  ? draftRemarks[draftKey]
+                  : savedOrDraft || autoFallbackRemark;
 
                 return (
                   <tr key={item.student.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-750 transition-colors">

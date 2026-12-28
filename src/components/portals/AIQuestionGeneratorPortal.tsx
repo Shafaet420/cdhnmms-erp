@@ -4,6 +4,7 @@ import { useAcademic } from '../../context/AcademicContext';
 import { safeStorage, fetchWithAuthRetry } from '../../utils/safeStorage';
 import { Sparkles, BookOpen, FileText, Lock } from 'lucide-react';
 import { getExamPermissions } from '../../utils/examRoleGuards';
+import { isMadrasaCategory } from '../../utils/institutionCategory';
 import {
   QuestionItem,
   GeneratedPaper,
@@ -22,21 +23,19 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'generator' | 'bank' | 'saved_papers'>('generator');
   const printRef = useRef<HTMLDivElement>(null);
 
-  const isMadrasa =
-    !institution?.category ||
-    [
-      'Qaumi_Madrasa',
-      'Alia_Madrasa',
-      'Noorani_Hafizia',
-      'madrasa_nurani',
-      'madrasa_qawmi',
-      'madrasa_hifz',
-      'islamic_academy',
-    ].includes(institution.category);
+  const isMadrasa = isMadrasaCategory(institution?.category);
 
   // Generator Config State
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(subjects[0]?.id || '');
+
+  const classSubjects = useMemo(() => {
+    const filtered = subjects.filter(
+      (s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId
+    );
+    return filtered.length > 0 ? filtered : subjects;
+  }, [subjects, selectedClassId]);
+
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(classSubjects[0]?.id || '');
 
   useEffect(() => {
     if (classes.length > 0 && !classes.some((c) => c.id === selectedClassId)) {
@@ -45,10 +44,10 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
   }, [classes, selectedClassId]);
 
   useEffect(() => {
-    if (subjects.length > 0 && !subjects.some((s) => s.id === selectedSubjectId)) {
-      setSelectedSubjectId(subjects[0].id);
+    if (classSubjects.length > 0 && !classSubjects.some((s) => s.id === selectedSubjectId)) {
+      setSelectedSubjectId(classSubjects[0].id);
     }
-  }, [subjects, selectedSubjectId]);
+  }, [classSubjects, selectedSubjectId]);
 
   const sessionLabel = institution.current_session || new Date().getFullYear().toString();
   const [examName, setExamName] = useState<string>(`১ম সাময়িক পরীক্ষা ${sessionLabel}`);
@@ -130,9 +129,11 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
           setCustomQuestions(srvCustom);
           safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(srvCustom));
         }
-        if (srvPapers.length > 0) {
+        if (Array.isArray(body.data.savedQuestionPapers)) {
           setSavedPapers(srvPapers);
-          setCurrentPaper((prev) => prev || srvPapers[0] || null);
+          setCurrentPaper((prev) =>
+            prev && srvPapers.some((p: any) => p.id === prev.id) ? prev : srvPapers[0] || null
+          );
           safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(srvPapers));
         }
       })
@@ -142,65 +143,80 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
     };
   }, [currentInstIdForBank, canManageQuestionBank]);
 
-  const persistQuestionBankToServer = (
+  const persistQuestionBankToServer = async (
     payload: { customQuestionBank?: QuestionItem[]; savedQuestionPapers?: GeneratedPaper[] },
     rollback?: () => void
-  ) => {
-    fetchWithAuthRetry(
-      '/api/exams/question-bank',
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
-      currentInstIdForBank
-    )
-      .then(async (res) => {
-        const body = await res.json().catch(() => null);
-        if (!res.ok || body?.success === false) {
-          rollback?.();
-          showToast(body?.error || 'সার্ভারে প্রশ্নব্যাংক সংরক্ষণ করা যায়নি।', 'error');
-        }
-      })
-      .catch(() => {});
+  ): Promise<boolean> => {
+    if (!institution?.id) {
+      rollback?.();
+      showToast('প্রতিষ্ঠানের তথ্য লোড হয়নি। অনুগ্রহ করে পেজ রিলোড করুন।', 'error');
+      return false;
+    }
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/exams/question-bank',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        institution.id
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok || body?.success === false) {
+        rollback?.();
+        showToast(body?.error || 'সার্ভারে প্রশ্নব্যাংক সংরক্ষণ করা যায়নি।', 'error');
+        return false;
+      }
+      return true;
+    } catch {
+      rollback?.();
+      showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় পরিবর্তনটি সংরক্ষিত হয়নি।', 'error');
+      return false;
+    }
   };
 
-  const currentInstId = institution.id || 'inst-001';
+  const currentInstId = institution?.id || '';
 
   // Tenant-isolated saved papers
   const tenantSavedPapers = useMemo(() => {
-    return savedPapers.filter((p) =>
-      p.institution_id ? p.institution_id === currentInstId : currentInstId === 'inst-001'
-    );
+    if (!currentInstId) return [];
+    return savedPapers.filter((p) => !p.institution_id || p.institution_id === currentInstId);
   }, [savedPapers, currentInstId]);
 
-  const handleDeleteCustomQuestion = (questionId: string) => {
+  const handleDeleteCustomQuestion = async (questionId: string) => {
     if (!canManageQuestionBank) return;
     const prevCustom = customQuestions;
     const nextCustom = prevCustom.filter((q) => q.id !== questionId);
     setCustomQuestions(nextCustom);
     safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(nextCustom));
-    persistQuestionBankToServer({ customQuestionBank: nextCustom }, () => {
+    const ok = await persistQuestionBankToServer({ customQuestionBank: nextCustom }, () => {
       setCustomQuestions(prevCustom);
       safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(prevCustom));
     });
-    showToast('প্রশ্নটি প্রশ্নব্যাংক থেকে মুছে ফেলা হয়েছে।', 'info');
+    if (ok) {
+      showToast('প্রশ্নটি প্রশ্নব্যাংক থেকে মুছে ফেলা হয়েছে।', 'info');
+    }
   };
 
-  const handleDeleteSavedPaper = (paperId: string) => {
+  const handleDeleteSavedPaper = async (paperId: string) => {
     if (!canManageQuestionBank) return;
     const prevPapers = savedPapers;
+    const prevCurrent = currentPaper;
     const nextPapers = prevPapers.filter((p) => p.id !== paperId);
     setSavedPapers(nextPapers);
     if (currentPaper?.id === paperId) {
       setCurrentPaper(nextPapers[0] || null);
     }
     safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(nextPapers));
-    persistQuestionBankToServer({ savedQuestionPapers: nextPapers }, () => {
+    const ok = await persistQuestionBankToServer({ savedQuestionPapers: nextPapers }, () => {
       setSavedPapers(prevPapers);
+      setCurrentPaper(prevCurrent);
       safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(prevPapers));
     });
-    showToast('সংরক্ষিত প্রশ্নপত্রটি তালিকা থেকে মুছে ফেলা হয়েছে।', 'info');
+    if (ok) {
+      showToast('সংরক্ষিত প্রশ্নপত্রটি তালিকা থেকে মুছে ফেলা হয়েছে।', 'info');
+    }
   };
 
   // Handle Real Gemini AI or Institution Question Bank Paper Generation
@@ -256,16 +272,20 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
         return;
       }
 
-      setCurrentPaper(newPaper);
       const prevPapers = savedPapers;
+      const prevCurrent = currentPaper;
       const nextPapers = [newPaper, ...prevPapers];
+      setCurrentPaper(newPaper);
       setSavedPapers(nextPapers);
       safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(nextPapers));
-      persistQuestionBankToServer({ savedQuestionPapers: nextPapers }, () => {
+      const savedOk = await persistQuestionBankToServer({ savedQuestionPapers: nextPapers }, () => {
         setSavedPapers(prevPapers);
+        setCurrentPaper(prevCurrent);
         safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(prevPapers));
       });
-      showToast('প্রতিষ্ঠানের প্রশ্নব্যাংক থেকে প্রশ্নপত্র সংকলন ও সংরক্ষণ সম্পন্ন হয়েছে।', 'success');
+      if (savedOk) {
+        showToast('প্রতিষ্ঠানের প্রশ্নব্যাংক থেকে প্রশ্নপত্র সংকলন ও সংরক্ষণ সম্পন্ন হয়েছে।', 'success');
+      }
       return;
     }
 
@@ -336,16 +356,19 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
         payloadToSync.customQuestionBank = nextCustom;
       }
 
-      persistQuestionBankToServer(payloadToSync, () => {
+      const prevCurrent = currentPaper;
+      const savedOk = await persistQuestionBankToServer(payloadToSync, () => {
         setSavedPapers(prevPapers);
+        setCurrentPaper(prevCurrent);
         safeStorage.setItem(`cdhnms_saved_papers_${currentInstIdForBank}`, JSON.stringify(prevPapers));
         if (payloadToSync.customQuestionBank) {
           setCustomQuestions(prevCustom);
           safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(prevCustom));
         }
       });
-
-      showToast('Gemini AI প্রশ্নপত্র সফলভাবে তৈরি ও সার্ভারে সংরক্ষণ করা হয়েছে!', 'success');
+      if (savedOk) {
+        showToast('Gemini AI প্রশ্নপত্র সফলভাবে তৈরি ও সার্ভারে সংরক্ষণ করা হয়েছে!', 'success');
+      }
     } catch {
       showToast('সার্ভারের সাথে সংযোগে সমস্যা হয়েছে। ইন্টারনেট যাচাই করে পুনরায় চেষ্টা করুন।', 'error');
     } finally {
@@ -373,8 +396,12 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
   // Add Question Modal state
   const [newQuestionForm, setNewQuestionForm] = useState<Partial<QuestionItem>>(createEmptyQuestionForm);
 
-  const handleSaveNewQuestion = () => {
+  const handleSaveNewQuestion = async () => {
     if (!canManageQuestionBank) return;
+    if (!institution?.id) {
+      showToast('প্রতিষ্ঠানের তথ্য লোড হয়নি। অনুগ্রহ করে পেজ রিলোড করুন।', 'error');
+      return;
+    }
     const trimmedText = (newQuestionForm.question_text || '').trim();
     if (!trimmedText) {
       showToast('অনুগ্রহ করে প্রশ্নের বিবরণ লিখুন', 'warning');
@@ -400,7 +427,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
 
     const newQ: QuestionItem = {
       id: `qb-${Date.now()}`,
-      institution_id: institution.id || 'inst-001',
+      institution_id: institution.id,
       class_id: selectedClassId,
       subject_id: selectedSubjectId,
       chapter: (newQuestionForm.chapter || '').trim() || '১ম অধ্যায়',
@@ -426,13 +453,15 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
     const nextCustom = [newQ, ...prevCustom];
     setCustomQuestions(nextCustom);
     safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(nextCustom));
-    persistQuestionBankToServer({ customQuestionBank: nextCustom }, () => {
+    const savedOk = await persistQuestionBankToServer({ customQuestionBank: nextCustom }, () => {
       setCustomQuestions(prevCustom);
       safeStorage.setItem(`cdhnms_custom_qbank_${currentInstIdForBank}`, JSON.stringify(prevCustom));
     });
-    setNewQuestionForm(createEmptyQuestionForm());
-    setShowAddQuestionModal(false);
-    showToast('নতুন প্রশ্ন সফলভাবে প্রশ্নব্যাংকে ও সার্ভারে যুক্ত হয়েছে', 'success');
+    if (savedOk) {
+      setNewQuestionForm(createEmptyQuestionForm());
+      setShowAddQuestionModal(false);
+      showToast('নতুন প্রশ্ন সফলভাবে প্রশ্নব্যাংকে ও সার্ভারে যুক্ত হয়েছে', 'success');
+    }
   };
 
   if (!canManageQuestionBank) {
@@ -524,7 +553,7 @@ export const AIQuestionGeneratorPortal: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <QuestionGeneratorConfigPanel
             classes={classes}
-            subjects={subjects}
+            subjects={classSubjects}
             isMadrasa={isMadrasa}
             selectedClassId={selectedClassId}
             setSelectedClassId={setSelectedClassId}

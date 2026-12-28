@@ -14,6 +14,8 @@ import {
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
   formatBengaliOrdinal,
+  resolveExamClassCohort,
+  resolveHistoricalExamClassId,
 } from '../../../utils/examGradingEngine';
 
 export interface ChatMessage {
@@ -203,25 +205,27 @@ export function computeBotReply({
       };
     }
 
+    const effectiveClassId = resolveHistoricalExamClassId(studentMarks, studentObj);
     const classSubjects = (subjects || []).filter(
-      (s) => !s.class_id || s.class_id === 'all' || s.class_id === studentObj?.class_id
+      (s) => !s.class_id || s.class_id === 'all' || s.class_id === effectiveClassId
     );
     const agg = evaluateStudentMarksAggregate({
       marks: studentMarks,
-      subjects: classSubjects,
+      subjects,
       isMadrasa,
     });
     const hasFailed = !agg.isPassed;
     const avgGpa = agg.gpa.toFixed(2);
     const topGrade = agg.grade;
 
-    const classmates = studentObj ? students.filter((s) => s.class_id === studentObj.class_id) : [];
+    const targetExamMarks = publishedMarks.filter((m) => !targetExamId || m.exam_id === targetExamId);
+    const classmates = studentObj
+      ? resolveExamClassCohort(students, targetExamMarks, effectiveClassId, studentObj)
+      : [];
     const requiredSubjectsCount = classSubjects.length;
     const ranked = classmates
       .map((cm) => {
-        const cmMarks = publishedMarks.filter(
-          (m) => (!targetExamId || m.exam_id === targetExamId) && doesMarkMatchStudent(m, cm)
-        );
+        const cmMarks = targetExamMarks.filter((m) => doesMarkMatchStudent(m, cm));
         if (cmMarks.length === 0) {
           return {
             id: cm.id,
@@ -235,7 +239,7 @@ export function computeBotReply({
         }
         const cmAgg = evaluateStudentMarksAggregate({
           marks: cmMarks,
-          subjects: classSubjects,
+          subjects,
           isMadrasa,
         });
         return {

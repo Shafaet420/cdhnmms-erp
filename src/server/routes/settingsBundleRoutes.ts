@@ -57,6 +57,7 @@ import {
 import { sanitizePaymentGatewayEntry, isSafeExternalGatewayUrl } from '../financeValidators.ts';
 import { getTenantMessagingSummary } from '../../db/messagingControl.ts';
 import { DEFAULT_INSTITUTION_HMAC_SALT } from '../../utils/securityCrypto.ts';
+import { evaluateStudentMarksAggregate } from '../../utils/examGradingEngine.ts';
 
 const PUBLIC_STATS_CACHE_TTL_MS = 30_000;
 const publicStatsCache = new Map<
@@ -158,7 +159,8 @@ function computePublicInstitutionStats(
   rawStudents: any[],
   rawTeachers: any[],
   rawExams: any[],
-  rawExamMarks: any[]
+  rawExamMarks: any[],
+  rawSubjects: any[] = []
 ) {
   const activeStudents = (rawStudents || []).filter((s: any) => {
     const st = String(s?.status ?? s?.metaPayload?.status ?? 'active').trim().toLowerCase();
@@ -179,13 +181,15 @@ function computePublicInstitutionStats(
       : []
   );
 
-  const validStudentKeys = new Set<string>();
+  const studentKeyToCanonical = new Map<string, string>();
   for (const s of rawStudents || []) {
     const meta = s?.metaPayload || {};
+    const canonical = String(s?.id || meta.id || s?.student_id || meta.student_id || '').trim();
+    if (!canonical) continue;
     [s?.id, s?.student_id, s?.studentId, meta.id, meta.student_id, meta.studentId]
       .filter(Boolean)
-      .map(String)
-      .forEach((k) => validStudentKeys.add(k));
+      .map((k) => String(k).trim())
+      .forEach((k) => studentKeyToCanonical.set(k, canonical));
   }
 
   const marksByStudent = new Map<string, any[]>();
@@ -194,40 +198,44 @@ function computePublicInstitutionStats(
       const meta = m?.metaPayload || {};
       const examId = String(m?.exam_id || m?.examId || meta.exam_id || '');
       if (!examId || !latestExamKeys.has(examId)) continue;
-      const sid = String(
-        m?.student_id ||
-          m?.studentId ||
-          meta.student_id ||
-          meta.studentId ||
-          m?.student_record_id ||
-          meta.student_record_id ||
-          ''
-      );
-      if (!sid || (validStudentKeys.size > 0 && !validStudentKeys.has(sid))) continue;
-      const list = marksByStudent.get(sid) || [];
+      const candidateKeys = [
+        m?.student_record_id,
+        meta.student_record_id,
+        m?.student_id,
+        m?.studentId,
+        meta.student_id,
+        meta.studentId,
+      ]
+        .filter(Boolean)
+        .map((k) => String(k).trim());
+      if (candidateKeys.length === 0) continue;
+      let canonicalKey = '';
+      if (studentKeyToCanonical.size > 0) {
+        for (const k of candidateKeys) {
+          const hit = studentKeyToCanonical.get(k);
+          if (hit) {
+            canonicalKey = hit;
+            break;
+          }
+        }
+        if (!canonicalKey) continue;
+      } else {
+        canonicalKey = candidateKeys[0];
+      }
+      const list = marksByStudent.get(canonicalKey) || [];
       list.push({ ...meta, ...m });
-      marksByStudent.set(sid, list);
+      marksByStudent.set(canonicalKey, list);
     }
   }
 
   const evaluatedStudentsCount = marksByStudent.size;
   let passedStudentsCount = 0;
   marksByStudent.forEach((sMarks) => {
-    const allPassed = sMarks.every((m: any) => {
-      const meta = m?.metaPayload || {};
-      const isAbsent = Boolean(m.is_absent ?? meta.is_absent);
-      const gpa = Number(m.gpa ?? meta.gpa ?? 0);
-      const grade = String(m.grade ?? meta.grade ?? '');
-      const totalMarks = Number(m.total_marks ?? meta.total_marks ?? m.obtained_marks ?? meta.obtained_marks ?? m.marks ?? 0);
-      const maxMarks = Number(m.full_marks ?? meta.full_marks ?? m.max_marks ?? meta.max_marks ?? 100);
-      const rawPass = m.pass_marks ?? meta.pass_marks;
-      const passThreshold =
-        rawPass !== undefined && rawPass !== null && Number(rawPass) > 0
-          ? Number(rawPass)
-          : Math.ceil(maxMarks * 0.33);
-      return !isAbsent && gpa > 0 && grade !== 'F' && totalMarks >= passThreshold;
+    const agg = evaluateStudentMarksAggregate({
+      marks: sMarks,
+      subjects: rawSubjects,
     });
-    if (allPassed) passedStudentsCount++;
+    if (agg.enteredCount > 0 && agg.isPassed) passedStudentsCount++;
   });
 
   const publishedExamPassRate =
@@ -561,7 +569,13 @@ export function registerSettingsBundleRoutes(app: Express) {
           ...(Array.isArray(serverAuditLogs) ? { serverAuditLogs } : {}),
           exams: exams || [],
           examMarks: scopedExamMarks,
-          publicStats: computePublicInstitutionStats(students || [], rawTeachers || [], exams || [], rawExamMarks || []),
+          publicStats: computePublicInstitutionStats(
+            students || [],
+            rawTeachers || [],
+            exams || [],
+            rawExamMarks || [],
+            Array.isArray(bundle?.subjects) ? bundle.subjects : []
+          ),
           ...(isFinanceViewer || isAdminViewer || isStaffOrAdmissionManager
             ? { invoices: invoices || [] }
             : {}),
@@ -704,7 +718,8 @@ export function registerSettingsBundleRoutes(app: Express) {
             tenantStudentsForStats || [],
             allTenantTeachers || [],
             tenantExamsForStats || [],
-            tenantMarksForStats || []
+            tenantMarksForStats || [],
+            Array.isArray(bundle?.subjects) ? bundle.subjects : []
           );
       if (!useCachedStats) {
         if (publicStatsCache.size > 500) {

@@ -1,9 +1,10 @@
-import { getInstitutions } from '../db/institutions.ts';
+import { findInstitutionByIdExact, getInstitutions } from '../db/institutions.ts';
 import { getStudents } from '../db/students.ts';
 import { getInvoices } from '../db/finance.ts';
 import { getExams, getExamMarks } from '../db/exams.ts';
 import { getAttendanceRecords } from '../db/attendance.ts';
 import { getNotices } from '../db/cms.ts';
+import { getTenantSettingsBundle } from '../db/settings.ts';
 import {
   consumeInstitutionMessagingQuotaAtomic,
   ensureMessagingControlHydrated,
@@ -13,6 +14,12 @@ import {
 } from '../db/messagingControl.ts';
 import { createServerPortalNotification } from '../db/portalNotifications.ts';
 import { dispatchLiveWhatsAppCloud, formatSmsTimestamp } from './messagingProviders.ts';
+import { isExamPublishedRecord } from './examValidators.ts';
+import { isMadrasaCategory } from '../utils/institutionCategory.ts';
+import {
+  doesMarkMatchStudent,
+  evaluateStudentMarksAggregate,
+} from '../utils/examGradingEngine.ts';
 
 function last10Digits(raw?: unknown): string {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -253,20 +260,83 @@ async function buildGuardianAutoReplyText(params: {
     return `${instName} — হাজিরা সারসংক্ষেপ:\n${lines.join('\n')}`;
   }
 
-  // RESULT
-  const marks = await getExamMarks(tenantId).catch(() => []);
-  const myMarks = (marks || []).filter((m: any) =>
-    studentIds.has(String(m?.student_id || m?.studentId || ''))
-  );
-  const lines = linked.slice(0, 3).map((s: any) => {
-    const sId = String(s?.id || '');
-    const sName = String(s?.name_bn || s?.name_en || s?.name || 'শিক্ষার্থী');
-    const sMarks = myMarks.filter((m: any) => String(m?.student_id || m?.studentId || '') === sId);
-    if (sMarks.length === 0) return `• ${sName}: এখনো প্রকাশিত ফলাফল পাওয়া যায়নি`;
-    const totalObtained = sMarks.reduce((acc: number, m: any) => acc + Number(m?.marks_obtained ?? m?.obtained_marks ?? m?.marks ?? 0), 0);
-    const totalFull = sMarks.reduce((acc: number, m: any) => acc + Number(m?.full_marks ?? m?.total_marks ?? 100), 0);
-    const pct = totalFull > 0 ? Math.round((totalObtained / totalFull) * 100) : 0;
-    return `• ${sName}: ${sMarks.length} বিষয়ে প্রাপ্ত নম্বর ${totalObtained}/${totalFull} (${pct}%)`;
+  // RESULT (strictly published exams only, latest published exam per student, canonical grading engine)
+  const [rawExams, rawMarks, tenantBundle, instRecord] = await Promise.all([
+    getExams(tenantId).catch(() => []),
+    getExamMarks(tenantId).catch(() => []),
+    getTenantSettingsBundle(tenantId).catch(() => null),
+    findInstitutionByIdExact(tenantId).catch(() => null),
+  ]);
+  const tenantSubjects = Array.isArray(tenantBundle?.subjects) ? tenantBundle.subjects : [];
+  const isMadrasa = isMadrasaCategory(instRecord?.category);
+
+  const publishedExams = (rawExams || [])
+    .map((raw: any) => {
+      const meta = raw?.metaPayload && typeof raw.metaPayload === 'object' ? raw.metaPayload : {};
+      return { ...meta, ...raw, id: String(meta.id || raw?.examId || raw?.id || '') };
+    })
+    .filter((e: any) => Boolean(e.id) && isExamPublishedRecord(e));
+
+  const publishedExamIdToExam = new Map<string, any>();
+  for (const ex of publishedExams) {
+    for (const key of [ex.id, ex.examId, ex.metaPayload?.id].filter(Boolean).map(String)) {
+      publishedExamIdToExam.set(key, ex);
+    }
+  }
+
+  const normalizedPublishedMarks = (rawMarks || [])
+    .map((raw: any) => {
+      const meta = raw?.metaPayload && typeof raw.metaPayload === 'object' ? raw.metaPayload : {};
+      return {
+        ...meta,
+        ...raw,
+        exam_id: String(raw?.exam_id || raw?.examId || meta.exam_id || ''),
+        student_id: String(raw?.student_id || raw?.studentId || meta.student_id || ''),
+        student_record_id: String(raw?.student_record_id || meta.student_record_id || ''),
+        subject_id: String(raw?.subject_id || raw?.subjectId || meta.subject_id || ''),
+      };
+    })
+    .filter((m: any) => Boolean(m.exam_id) && publishedExamIdToExam.has(m.exam_id));
+
+  const lines = linked.slice(0, 3).map((rawStd: any) => {
+    const sMeta = rawStd?.metaPayload && typeof rawStd.metaPayload === 'object' ? rawStd.metaPayload : {};
+    const std = {
+      ...sMeta,
+      ...rawStd,
+      id: String(sMeta.id || rawStd?.id || ''),
+      student_id: String(rawStd?.student_id || rawStd?.studentId || sMeta.student_id || ''),
+    };
+    const sName = String(std.name_bn || std.name_en || std.name || 'শিক্ষার্থী');
+    const allStudentPubMarks = normalizedPublishedMarks.filter((m: any) =>
+      doesMarkMatchStudent(m, std)
+    );
+    if (allStudentPubMarks.length === 0) {
+      return `• ${sName}: এখনো প্রকাশিত ফলাফল পাওয়া যায়নি`;
+    }
+
+    // Pick the student's latest published exam (preferring exam order in publishedExams)
+    let latestExam: any = null;
+    for (let i = publishedExams.length - 1; i >= 0; i--) {
+      const ex = publishedExams[i];
+      const exIds = new Set([ex.id, ex.examId, ex.metaPayload?.id].filter(Boolean).map(String));
+      if (allStudentPubMarks.some((m: any) => exIds.has(m.exam_id))) {
+        latestExam = ex;
+        break;
+      }
+    }
+    const latestExamIds = latestExam
+      ? new Set([latestExam.id, latestExam.examId, latestExam.metaPayload?.id].filter(Boolean).map(String))
+      : new Set([allStudentPubMarks[allStudentPubMarks.length - 1].exam_id]);
+    const latestMarks = allStudentPubMarks.filter((m: any) => latestExamIds.has(m.exam_id));
+
+    const agg = evaluateStudentMarksAggregate({
+      marks: latestMarks,
+      subjects: tenantSubjects,
+      isMadrasa,
+    });
+    const pct = agg.totalFull > 0 ? Math.round((agg.totalObtained / agg.totalFull) * 100) : 0;
+    const examTitle = String(latestExam?.title_bn || latestExam?.title || '').trim();
+    return `• ${sName}${examTitle ? ` (${examTitle})` : ''}: ${agg.enteredCount} বিষয়ে ${agg.totalObtained}/${agg.totalFull} (${pct}%) • GPA ${agg.gpa.toFixed(2)} (${agg.letter})`;
   });
   return `${instName} — পরীক্ষার ফলাফল:\n${lines.join('\n')}`;
 }

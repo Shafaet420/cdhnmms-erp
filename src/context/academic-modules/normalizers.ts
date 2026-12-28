@@ -1,5 +1,4 @@
 import { Student, Teacher, Staff, AdmissionApplication } from '../../types';
-import { initialGuardians } from '../../mock/initialData';
 import { formatDynamicInstitutionCode3 } from '../../utils/studentIdGenerator';
 
 export const resolveInstCode = (id?: string | number | null): string => {
@@ -49,7 +48,6 @@ export const normalizeClassId = (rawClassId?: string | null, instId: string = 'i
 
 export const normalizeStudent = (raw: any): Student => {
   const meta = raw.metaPayload || {};
-  const rawId = String(meta.id || raw.id || '');
   const studentId = raw.studentId || raw.student_id || meta.student_id || `STD-${raw.id || Date.now()}`;
   const fullNameBn = raw.fullNameBn || raw.name_bn || meta.name_bn || 'শিক্ষার্থী';
   const fullNameEn = raw.fullNameEn || raw.name_en || meta.name_en || 'Student';
@@ -62,84 +60,21 @@ export const normalizeStudent = (raw: any): Student => {
   const photoUrl =
     rawPhoto && !rawPhoto.toLowerCase().startsWith('data:image/svg') ? rawPhoto : defaultAvatar;
 
-  const resolvedInstPreview = resolveInstCode(raw.institution_id || meta.institution_id || raw.institutionId || 'inst-001');
-  const isInst001Seed = resolvedInstPreview === 'inst-001';
-  const isSeed001 = rawId === 'std-001' || (isInst001Seed && studentId.endsWith('-001'));
-  const isSeed002 = rawId === 'std-002' || (isInst001Seed && studentId.endsWith('-002'));
-  const isSeed003 = rawId === 'std-003' || (isInst001Seed && studentId.endsWith('-003'));
-  const isSeed004 = rawId === 'std-004' || (isInst001Seed && studentId.endsWith('-004'));
-
-  let guardianId = raw.guardian_id || meta.guardian_id;
-  if (!guardianId || (guardianId === 'grd-001' && (isSeed002 || isSeed003 || isSeed004))) {
-    if (isSeed002) guardianId = 'grd-002';
-    else if (isSeed003) guardianId = 'grd-003';
-    else if (isSeed004) guardianId = 'grd-004';
-    else guardianId = guardianId || 'grd-001';
-  }
-
-  const matchedGuardian = initialGuardians.find((g) => g.id === guardianId);
-
-  let fatherName = raw.father_name || meta.father_name || meta.father_name_bn || raw.father_name_bn || '';
-  let motherName = raw.mother_name || meta.mother_name || meta.mother_name_bn || raw.mother_name_bn || '';
-
-  const isErroneousDefaultFather =
-    !isSeed001 && fatherName === 'মোঃ রফিকুল ইসলাম';
-  const isErroneousDefaultMother =
-    !isSeed001 &&
-    (motherName === 'মোসাঃ ফাতেমা বেগম' || motherName === 'মোসাম্মৎ আয়েশা বেগম');
-
-  if (!fatherName || isErroneousDefaultFather) {
-    if (matchedGuardian?.father_name_bn) {
-      fatherName = matchedGuardian.father_name_bn;
-    } else if (isSeed001) {
-      fatherName = 'মোঃ রফিকুল ইসলাম';
-    } else if (isSeed002) {
-      fatherName = 'মাওলানা মাহমুদ উল্লাহ';
-    } else if (isSeed003) {
-      fatherName = 'মোঃ দেলোয়ার হোসেন';
-    } else if (isSeed004) {
-      fatherName = 'মুহাম্মদ জামিলুর রহমান';
-    }
-  }
-
-  if (!motherName || isErroneousDefaultMother) {
-    if (matchedGuardian?.mother_name_bn) {
-      motherName = matchedGuardian.mother_name_bn;
-    } else if (isSeed001) {
-      motherName = 'মোসাম্মৎ আয়েশা বেগম';
-    } else if (isSeed002) {
-      motherName = 'ফাতেমা আক্তার';
-    } else if (isSeed003) {
-      motherName = 'নাজমা পারভীন';
-    } else if (isSeed004) {
-      motherName = 'মোসাম্মৎ রাবেয়া বসরী';
-    }
-  }
+  const resolvedStudentInstId = resolveInstCode(
+    raw.institution_id || meta.institution_id || raw.institutionId || 'inst-001'
+  );
+  const guardianId = raw.guardian_id || meta.guardian_id || '';
+  const fatherName = raw.father_name || meta.father_name || meta.father_name_bn || raw.father_name_bn || '';
+  const motherName = raw.mother_name || meta.mother_name || meta.mother_name_bn || raw.mother_name_bn || '';
 
   const guardianMobile =
     raw.guardian_mobile ||
     meta.guardian_mobile ||
-    matchedGuardian?.mobile ||
     raw.mobile ||
     meta.mobile ||
     '';
-  const resolvedStudentInstId = resolveInstCode(raw.institution_id || meta.institution_id || raw.institutionId || 'inst-001');
-  const defaultInstAddress =
-    resolvedStudentInstId === 'inst-002'
-      ? 'মনোহরগঞ্জ রোড, লাকসাম, কুমিল্লা'
-      : resolvedStudentInstId === 'inst-003'
-      ? 'দৌলতগঞ্জ বাজার সংলগ্ন, লাকসাম, কুমিল্লা'
-      : resolvedStudentInstId === 'inst-004'
-      ? 'পশ্চিমগাঁও মডেল টাউন, লাকসাম, কুমিল্লা'
-      : resolvedStudentInstId === 'inst-005'
-      ? 'কান্দিরপাড়, কুমিল্লা সদর, কুমিল্লা'
-      : resolvedStudentInstId === 'inst-001'
-      ? 'ছনগাঁও, লাকসাম, কুমিল্লা'
-      : 'বাংলাদেশ';
-  const presentAddress =
-    raw.present_address || meta.present_address || matchedGuardian?.address || defaultInstAddress;
-  const permanentAddress =
-    raw.permanent_address || meta.permanent_address || matchedGuardian?.address || presentAddress;
+  const presentAddress = raw.present_address || meta.present_address || '';
+  const permanentAddress = raw.permanent_address || meta.permanent_address || presentAddress;
 
   return {
     ...meta,
@@ -159,8 +94,8 @@ export const normalizeStudent = (raw: any): Student => {
     section_id: raw.section_id || meta.section_id || 'ক',
     shift: raw.shift || meta.shift || 'Morning',
     gender,
-    dob: raw.dob || meta.dob || '2020-01-01',
-    blood_group: raw.blood_group || meta.blood_group || 'A+',
+    dob: raw.dob || meta.dob || '',
+    blood_group: raw.blood_group || meta.blood_group || '',
     religion: raw.religion || meta.religion || 'Islam',
     nationality: raw.nationality || meta.nationality || 'Bangladeshi',
     mobile: raw.mobile || meta.mobile || guardianMobile,
@@ -171,7 +106,7 @@ export const normalizeStudent = (raw: any): Student => {
     admission_date: raw.admission_date || meta.admission_date || `${new Date().getFullYear()}-01-01`,
     father_name: fatherName,
     mother_name: motherName,
-    guardian_id: guardianId || 'grd-001',
+    guardian_id: guardianId,
     discount_type: raw.discount_type || meta.discount_type || 'None',
     discount_amount: Number(raw.discount_amount ?? meta.discount_amount ?? 0),
     scholarship_percentage: Number(raw.scholarship_percentage ?? meta.scholarship_percentage ?? 0),

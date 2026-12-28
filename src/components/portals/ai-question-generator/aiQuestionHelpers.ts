@@ -125,7 +125,7 @@ export function buildGeneratedPaper(params: {
 
   return {
     id: `paper-${Date.now()}`,
-    institution_id: institutionId || 'inst-001',
+    institution_id: institutionId,
     title: `${examName} - ${selectedSubjectName || 'বিষয়'} প্রশ্নপত্র`,
     class_name: selectedClassName || 'নির্বাচিত শ্রেণি',
     subject_name: selectedSubjectName || fallbackSubjectName || (isMadrasa ? 'কুরআনুল কারীম ও তাজবীদ' : 'পাঠ্য বিষয়'),

@@ -117,7 +117,7 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
                     <tr key={i}>
                       <td className="border border-slate-800 p-2 text-center">{i + 1}</td>
                       <td className="border border-slate-800 p-2 font-medium">{sub.subject_name}</td>
-                      <td className="border border-slate-800 p-2 text-center">{sub.full_marks || 100}</td>
+                      <td className="border border-slate-800 p-2 text-center">{sub.full_marks ?? sub.total_marks ?? 100}</td>
                       <td className={`border border-slate-800 p-2 text-center font-bold ${isUnpublished ? 'text-amber-700 font-medium text-xs' : ''}`}>
                         {isUnpublished ? 'অপ্রকাশিত' : sub.obtained_marks}
                       </td>
@@ -144,9 +144,27 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
                 <td className="border border-slate-800 p-2 text-center text-base">
                   {(() => {
                     if (typeof data.total_marks === 'number') {
+                      const enteredSubs = Array.isArray(data.subjects)
+                        ? data.subjects.filter(
+                            (s: any) =>
+                              !s?.is_unpublished &&
+                              s?.obtained_marks !== 'অপ্রকাশিত' &&
+                              s?.obtained_marks !== '-'
+                          )
+                        : [];
+                      const sumSource =
+                        enteredSubs.length > 0
+                          ? enteredSubs
+                          : Array.isArray(data.subjects)
+                          ? data.subjects
+                          : [];
                       const maxSum =
-                        Array.isArray(data.subjects) && data.subjects.length > 0
-                          ? data.subjects.reduce((acc: number, s: any) => acc + (Number(s.full_marks) || 100), 0)
+                        sumSource.length > 0
+                          ? sumSource.reduce(
+                              (acc: number, s: any) =>
+                                acc + (Number(s?.full_marks ?? s?.total_marks) || 100),
+                              0
+                            )
                           : 100;
                       return `${data.total_marks} / ${maxSum}`;
                     }
@@ -162,7 +180,7 @@ export const MarksheetTemplate: React.FC<DocumentTemplateSharedProps> = ({
                       );
                       if (entered.length === 0) return 'অপ্রকাশিত';
                       const sumOb = entered.reduce((a: number, c: any) => a + (Number(c.obtained_marks) || 0), 0);
-                      const sumFull = entered.reduce((a: number, c: any) => a + (Number(c.full_marks) || 100), 0);
+                      const sumFull = entered.reduce((a: number, c: any) => a + (Number(c.full_marks ?? c.total_marks) || 100), 0);
                       return `${sumOb} / ${sumFull}`;
                     }
                     return 'অপ্রকাশিত';

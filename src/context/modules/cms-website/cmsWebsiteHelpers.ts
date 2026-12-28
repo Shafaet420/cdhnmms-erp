@@ -4,12 +4,20 @@ import { initialWebsiteConfig } from '../../../mock/initialData';
 import { isDemoSeedEnabled } from '../../../utils/seedPolicy';
 
 export const getInitialWebsiteConfigForInstitution = (inst: Institution): WebsiteConfig => {
+  const nameBn = String(inst?.name_bn || '').trim();
+  const nameEn = String(inst?.name_en || nameBn).trim();
+  if (!nameBn && !nameEn) {
+    return initialWebsiteConfig;
+  }
   const inst001Slides = Array.isArray(initialWebsiteConfig?.banner_slides)
     ? initialWebsiteConfig.banner_slides
     : [];
+  const defaultHeroImg =
+    initialWebsiteConfig.hero_banner_image ||
+    'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80';
   const heroImg =
     inst.id === 'inst-001'
-      ? initialWebsiteConfig.hero_banner_image
+      ? defaultHeroImg
       : inst.id === 'inst-002'
       ? 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200&auto=format&fit=crop&q=80'
       : inst.id === 'inst-003'
@@ -18,7 +26,7 @@ export const getInitialWebsiteConfigForInstitution = (inst: Institution): Websit
       ? 'https://images.unsplash.com/photo-1503676260728-1c00da094a0b?w=1200&auto=format&fit=crop&q=80'
       : inst.id === 'inst-005'
       ? 'https://images.unsplash.com/photo-1581092918056-0c4c3acd3789?w=1200&auto=format&fit=crop&q=80'
-      : 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80';
+      : defaultHeroImg;
 
   const isMadrasaInst = !inst.category || ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(inst.category);
   const slide2Img =
@@ -35,14 +43,14 @@ export const getInitialWebsiteConfigForInstitution = (inst: Institution): Websit
   const addrText = inst.address_bn || inst.address || '';
 
   return {
-    hero_title_bn: `${inst.name_bn}-এ আপনাকে স্বাগতম`,
+    hero_title_bn: `${nameBn || nameEn}-এ আপনাকে স্বাগতম`,
     hero_subtitle_bn: inst.principal_speech
       ? inst.principal_speech.length > 150
         ? inst.principal_speech.slice(0, 150) + '...'
         : inst.principal_speech
-      : `${inst.name_bn} একটি আদর্শ শিক্ষা প্রতিষ্ঠান।`,
-    hero_title_en: `Welcome to ${inst.name_en}`,
-    hero_subtitle_en: `Quality education, moral excellence, and holistic learning at ${inst.name_en}.`,
+      : `${nameBn || nameEn} একটি আদর্শ শিক্ষা প্রতিষ্ঠান।`,
+    hero_title_en: `Welcome to ${nameEn || nameBn}`,
+    hero_subtitle_en: `Quality education, moral excellence, and holistic learning at ${nameEn || nameBn}.`,
     primary_color: inst.theme_color || inst.theme_color_primary || '#047857',
     admission_open: true,
     hero_banner_image: heroImg,
@@ -50,7 +58,7 @@ export const getInitialWebsiteConfigForInstitution = (inst: Institution): Websit
       {
         id: `slide-${inst.id}-1`,
         image_url: heroImg,
-        title_bn: inst.name_bn,
+        title_bn: nameBn || nameEn,
         subtitle_bn: inst.principal_speech
           ? inst.principal_speech.length > 120
             ? inst.principal_speech.slice(0, 120) + '...'

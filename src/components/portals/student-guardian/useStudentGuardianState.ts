@@ -135,10 +135,18 @@ export const useStudentGuardianState = () => {
 
   useEffect(() => {
     if (tenantExams.length > 0 && !tenantExams.some((e) => e.id === selectedExamId)) {
-      setSelectedExamId(tenantExams[0].id);
+      const published = tenantExams.filter(
+        (e) => e.status === 'Published' || Boolean(e.approved_by_principal)
+      );
+      const preferredResultExam =
+        published.length > 0 ? published[published.length - 1] : tenantExams[0];
+      setSelectedExamId(preferredResultExam.id);
     }
     if (tenantExams.length > 0 && !tenantExams.some((e) => e.id === selectedAdmitExamId)) {
-      setSelectedAdmitExamId(tenantExams[0].id);
+      const activeAdmitExam =
+        tenantExams.find((e) => e.status === 'Ongoing' || e.status === 'Upcoming') ||
+        tenantExams[0];
+      setSelectedAdmitExamId(activeAdmitExam.id);
     }
   }, [tenantExams, selectedExamId, selectedAdmitExamId]);
 

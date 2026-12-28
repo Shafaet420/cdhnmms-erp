@@ -16,6 +16,7 @@ import { UnifiedDiaryAndRoutineColumn } from './student-guardian-unified/Unified
 import { UnifiedFinanceResultsNoticesColumn } from './student-guardian-unified/UnifiedFinanceResultsNoticesColumn';
 import { UnifiedDashboardModals } from './student-guardian-unified/UnifiedDashboardModals';
 import { doesMarkMatchStudent } from '../../utils/examGradingEngine';
+import { isMadrasaCategory } from '../../utils/institutionCategory';
 import {
   getInvoiceDueAmount,
   isInvoiceCancelledOrRefunded,
@@ -207,34 +208,46 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
     [exams]
   );
 
-  const publishedExamIds = useMemo(
-    () => new Set(publishedExams.map((e: any) => String(e.id || '')).filter(Boolean)),
-    [publishedExams]
-  );
+  const latestPublishedExam = useMemo(() => {
+    if (publishedExams.length === 0) return null;
+    if (activeStudent) {
+      for (let i = publishedExams.length - 1; i >= 0; i--) {
+        const ex = publishedExams[i];
+        const hasMark = examMarks.some(
+          (m: any) => String(m.exam_id || '') === String(ex.id || '') && doesMarkMatchStudent(m, activeStudent)
+        );
+        if (hasMark) return ex;
+      }
+    }
+    return publishedExams[publishedExams.length - 1];
+  }, [publishedExams, examMarks, activeStudent]);
 
   const studentMarks = useMemo(() => {
-    if (!activeStudent) return [];
+    if (!activeStudent || !latestPublishedExam) return [];
+    const targetExamId = String(latestPublishedExam.id || '');
     return examMarks.filter(
       (m: any) =>
-        publishedExamIds.has(String(m.exam_id || '')) &&
+        String(m.exam_id || '') === targetExamId &&
         doesMarkMatchStudent(m, activeStudent)
     );
-  }, [examMarks, activeStudent, publishedExamIds]);
+  }, [examMarks, activeStudent, latestPublishedExam]);
 
   const matchedResultSummary = useMemo(() => {
-    if (!activeStudent) return null;
+    if (!activeStudent || !latestPublishedExam) return null;
+    const targetExamId = String(latestPublishedExam.id || '');
     return (
       resultSummaries.find(
         (r: any) =>
-          publishedExamIds.has(String(r.exam_id || '')) &&
+          String(r.exam_id || '') === targetExamId &&
           (r.student_id === activeStudent.id || r.student_id === activeStudent.student_id)
       ) || null
     );
-  }, [resultSummaries, activeStudent, publishedExamIds]);
+  }, [resultSummaries, activeStudent, latestPublishedExam]);
 
+  const isMadrasa = isMadrasaCategory(institution?.category);
   const examStats = useMemo(
-    () => computeStudentExamStats(studentMarks, matchedResultSummary, subjects),
-    [studentMarks, matchedResultSummary, subjects]
+    () => computeStudentExamStats(studentMarks, matchedResultSummary, subjects, isMadrasa),
+    [studentMarks, matchedResultSummary, subjects, isMadrasa]
   );
 
   const classRoutines = useMemo(() => {
@@ -431,6 +444,8 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
           activeWorkspaceFilter={activeWorkspaceFilter}
           studentInvoices={studentInvoices}
           exams={publishedExams}
+          latestExam={latestPublishedExam}
+          subjects={subjects}
           examStats={examStats}
           studentMarks={studentMarks}
           studentAchievements={studentAchievements}

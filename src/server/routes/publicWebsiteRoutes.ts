@@ -17,8 +17,11 @@ import { findInstitutionByIdExact } from '../../db/institutions.ts';
 import { isMadrasaCategory } from '../../utils/institutionCategory.ts';
 import {
   compareMeritCandidates,
+  deduplicateStudentMarksBySubject,
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
+  resolveExamClassCohort,
+  resolveHistoricalExamClassId,
 } from '../../utils/examGradingEngine.ts';
 import { isExamPublishedRecord } from '../examValidators.ts';
 import { sendSafeErrorResponse, withKeyLock } from '../concurrencyLock.ts';
@@ -151,20 +154,23 @@ function computeMeritPosition(
   allStudents: any[],
   normalizedMarks: any[],
   tenantSubjects: any[],
-  isMadrasa: boolean
+  isMadrasa: boolean,
+  historicalClassId?: string
 ): number {
-  const targetClassId = String(targetStudent.class_id || '');
-  const classmates = (allStudents || []).filter(
-    (s) => String(s.class_id || '') === targetClassId
-  );
-  const requiredSubjectsCount = (tenantSubjects || []).filter(
-    (sub: any) => !sub?.class_id || sub.class_id === 'all' || String(sub.class_id) === targetClassId
-  ).length;
-
+  const targetClassId = String(historicalClassId || targetStudent.class_id || '');
   // Pre-filter marks for this exam once and bucket by student_id / student_record_id (O(N + M))
   const examMarksOnly = (normalizedMarks || []).filter((m) =>
     examCandidateIds.has(String(m.exam_id || ''))
   );
+  const classmates = resolveExamClassCohort(
+    allStudents,
+    examMarksOnly,
+    targetClassId,
+    targetStudent
+  );
+  const requiredSubjectsCount = (tenantSubjects || []).filter(
+    (sub: any) => !sub?.class_id || sub.class_id === 'all' || String(sub.class_id) === targetClassId
+  ).length;
   const marksByKey = new Map<string, any[]>();
   const addBucket = (key: string, mark: any) => {
     if (!key) return;
@@ -555,12 +561,15 @@ export function registerPublicWebsiteRoutes(app: Express) {
           subject_id: String(raw?.subject_id || raw?.subjectId || meta.subject_id || ''),
         };
       });
-      const studentMarks = normalizedMarks.filter(
-        (m: any) =>
-          examCandidateIds.has(String(m.exam_id || '')) &&
-          doesMarkMatchStudent(m, matchedStudent)
+      const studentMarks = deduplicateStudentMarksBySubject(
+        normalizedMarks.filter(
+          (m: any) =>
+            examCandidateIds.has(String(m.exam_id || '')) &&
+            doesMarkMatchStudent(m, matchedStudent)
+        )
       );
 
+      const historicalClassId = resolveHistoricalExamClassId(studentMarks, matchedStudent);
       const aggregate = evaluateStudentMarksAggregate({
         marks: studentMarks,
         subjects: tenantSubjects,
@@ -578,7 +587,8 @@ export function registerPublicWebsiteRoutes(app: Express) {
               scopedStudents,
               normalizedMarks,
               tenantSubjects,
-              isMadrasa
+              isMadrasa,
+              historicalClassId
             )
           : 0;
 

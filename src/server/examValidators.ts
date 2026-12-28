@@ -376,8 +376,9 @@ export function validateExamUpdateTransition(params: {
     (body.approved_by_principal === true && !prevApproved);
 
   const isUnlocking =
-    (prevStatus === 'Marks Locked' || prevStatus === 'Published' || prevApproved) &&
-    (nextStatus === 'Ongoing' || nextStatus === 'Upcoming' || body.approved_by_principal === false);
+    ((prevStatus === 'Marks Locked' || prevStatus === 'Published' || prevApproved) &&
+      (nextStatus === 'Ongoing' || nextStatus === 'Upcoming')) ||
+    (prevApproved && body.approved_by_principal === false);
 
   const isLocking =
     nextStatus === 'Marks Locked' && prevStatus !== 'Marks Locked' && prevStatus !== 'Published';
@@ -505,50 +506,11 @@ export function validateExamUpdateTransition(params: {
   };
 }
 
-export function validateAndRecalculateMarksBatch(params: {
-  items: any[];
-  tenantId: string;
-  tenantExams: any[];
-  tenantStudents: any[];
-  tenantSubjects: any[];
-  tenantClasses?: any[];
-  isMadrasa: boolean;
-  actorUid: string;
-  actorRole: string;
-  teacherScope?: TeacherAssignmentScope;
-  bypassLockCheck?: boolean;
-}):
-  | { ok: true; items: any[]; examIds: string[] }
-  | { ok: false; status: number; error: string } {
-  const {
-    items,
-    tenantId,
-    tenantExams,
-    tenantStudents,
-    tenantSubjects,
-    tenantClasses = [],
-    isMadrasa,
-    actorUid,
-    actorRole,
-    teacherScope,
-    bypassLockCheck = false,
-  } = params;
-
-  if (!Array.isArray(items) || items.length === 0) {
-    return {
-      ok: false,
-      status: 400,
-      error: 'সংরক্ষণের জন্য অন্তত একটি শিক্ষার্থীর নম্বর প্রদান করুন।',
-    };
-  }
-  if (items.length > 500) {
-    return {
-      ok: false,
-      status: 400,
-      error: 'একবারে সর্বোচ্চ ৫০০টি নম্বর রেকর্ড সংরক্ষণ করা যাবে।',
-    };
-  }
-
+function buildTenantExamMarkLookups(
+  tenantExams: any[],
+  tenantStudents: any[],
+  tenantSubjects: any[]
+) {
   const examById = new Map<string, any>();
   (tenantExams || []).forEach((ex: any) => {
     const candidates = [ex?.examId, ex?.metaPayload?.id, ex?.id]
@@ -573,6 +535,88 @@ export function validateAndRecalculateMarksBatch(params: {
   const subjectById = new Map<string, any>();
   (tenantSubjects || []).forEach((sub: any) => {
     if (sub?.id) subjectById.set(String(sub.id), sub);
+  });
+
+  return { examById, studentByKey, subjectById };
+}
+
+export function validateAndRecalculateMarksBatch(params: {
+  items: any[];
+  tenantId: string;
+  tenantExams: any[];
+  tenantStudents: any[];
+  tenantSubjects: any[];
+  tenantClasses?: any[];
+  existingExamMarks?: any[];
+  isMadrasa: boolean;
+  actorUid: string;
+  actorRole: string;
+  teacherScope?: TeacherAssignmentScope;
+  bypassLockCheck?: boolean;
+}):
+  | { ok: true; items: any[]; examIds: string[] }
+  | { ok: false; status: number; error: string } {
+  const {
+    items,
+    tenantId,
+    tenantExams,
+    tenantStudents,
+    tenantSubjects,
+    tenantClasses = [],
+    existingExamMarks = [],
+    isMadrasa,
+    actorUid,
+    actorRole,
+    teacherScope,
+    bypassLockCheck = false,
+  } = params;
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'সংরক্ষণের জন্য অন্তত একটি শিক্ষার্থীর নম্বর প্রদান করুন।',
+    };
+  }
+  if (items.length > 500) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'একবারে সর্বোচ্চ ৫০০টি নম্বর রেকর্ড সংরক্ষণ করা যাবে।',
+    };
+  }
+
+  const { examById, studentByKey, subjectById } = buildTenantExamMarkLookups(
+    tenantExams,
+    tenantStudents,
+    tenantSubjects
+  );
+
+  const validClassIds = new Set<string>(
+    (tenantClasses || [])
+      .map((c: any) => String(c?.id || '').trim())
+      .filter(Boolean)
+  );
+  const historicalClassByExamStudent = new Map<string, Set<string>>();
+  (existingExamMarks || []).forEach((em: any) => {
+    const emExamId = String(em?.examId || em?.exam_id || em?.metaPayload?.exam_id || '').trim();
+    const emClassId = String(em?.class_id || em?.metaPayload?.class_id || '').trim();
+    if (!emExamId || !emClassId) return;
+    const sidCandidates = [
+      em?.studentId,
+      em?.student_id,
+      em?.student_record_id,
+      em?.metaPayload?.student_id,
+      em?.metaPayload?.student_record_id,
+    ]
+      .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+      .map((v) => String(v).trim());
+    sidCandidates.forEach((sid) => {
+      const key = `${emExamId}|${sid}`;
+      const set = historicalClassByExamStudent.get(key) || new Set<string>();
+      set.add(emClassId);
+      historicalClassByExamStudent.set(key, set);
+    });
   });
 
   const examIds = new Set<string>();
@@ -624,9 +668,43 @@ export function validateAndRecalculateMarksBatch(params: {
     }
     const subjectMeta = subjectById.get(subjectId);
 
-    const authoritativeClassId = String(
-      matchedStudent?.class_id || matchedStudent?.metaPayload?.class_id || raw.class_id || ''
+    const rawClassId = String(raw.class_id || '').trim();
+    const currentStudentClassId = String(
+      matchedStudent?.class_id || matchedStudent?.metaPayload?.class_id || ''
     ).trim();
+    const studentLookupKeys = [
+      rawSid,
+      rawRecId,
+      matchedStudent?.student_id,
+      matchedStudent?.studentId,
+      matchedStudent?.metaPayload?.student_id,
+      matchedStudent?.metaPayload?.id,
+      matchedStudent?.id !== undefined && matchedStudent?.id !== null ? String(matchedStudent.id) : '',
+    ]
+      .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+      .map((v) => String(v).trim());
+    const historicalClasses = new Set<string>();
+    for (const sk of studentLookupKeys) {
+      const foundSet =
+        historicalClassByExamStudent.get(`${canonicalExamId}|${sk}`) ||
+        historicalClassByExamStudent.get(`${examId}|${sk}`);
+      if (foundSet) foundSet.forEach((cid) => historicalClasses.add(cid));
+    }
+
+    let authoritativeClassId = currentStudentClassId || rawClassId;
+    if (rawClassId && historicalClasses.has(rawClassId)) {
+      authoritativeClassId = rawClassId;
+    } else if (historicalClasses.size === 1) {
+      authoritativeClassId = Array.from(historicalClasses)[0];
+    } else if (
+      rawClassId &&
+      validClassIds.has(rawClassId) &&
+      subjectMeta?.class_id &&
+      subjectMeta.class_id !== 'all' &&
+      String(subjectMeta.class_id) === rawClassId
+    ) {
+      authoritativeClassId = rawClassId;
+    }
 
     if (teacherScope?.enforced) {
       const classObj = tenantClasses.find((c: any) => String(c?.id) === authoritativeClassId);
@@ -763,6 +841,173 @@ export function validateAndRecalculateMarksBatch(params: {
   }
 
   return { ok: true, items: recalculated, examIds: Array.from(examIds) };
+}
+
+export interface ValidatedMarkDeleteTarget {
+  exam_id: string;
+  subject_id: string;
+  student_id: string;
+  student_record_id?: string;
+  alt_student_id?: string;
+}
+
+export function validateMarksDeleteBatch(params: {
+  items: any[];
+  tenantExams: any[];
+  tenantStudents: any[];
+  tenantSubjects: any[];
+  tenantClasses?: any[];
+  existingExamMarks?: any[];
+  teacherScope?: TeacherAssignmentScope;
+}):
+  | { ok: true; targets: ValidatedMarkDeleteTarget[]; examIds: string[] }
+  | { ok: false; status: number; error: string } {
+  const {
+    items,
+    tenantExams,
+    tenantStudents,
+    tenantSubjects,
+    tenantClasses = [],
+    existingExamMarks = [],
+    teacherScope,
+  } = params;
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'মুছে ফেলার জন্য অন্তত একটি নম্বর রেকর্ড নির্বাচন করুন।',
+    };
+  }
+  if (items.length > 500) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'একবারে সর্বোচ্চ ৫০০টি নম্বর রেকর্ড মোছা যাবে।',
+    };
+  }
+
+  const { examById, studentByKey, subjectById } = buildTenantExamMarkLookups(
+    tenantExams,
+    tenantStudents,
+    tenantSubjects
+  );
+
+  const targets: ValidatedMarkDeleteTarget[] = [];
+  const touchedExamIds = new Set<string>();
+
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') {
+      return { ok: false, status: 400, error: 'অবৈধ নম্বর ডেটা ফরম্যাট।' };
+    }
+    const examId = String(raw.exam_id || raw.examId || '').trim();
+    const subjectId = String(raw.subject_id || raw.subjectId || '').trim();
+    const rawSid = String(raw.student_id || raw.studentId || '').trim();
+    const rawRecId = String(raw.student_record_id || raw.alt_student_id || '').trim();
+    if (!examId || !subjectId || (!rawSid && !rawRecId)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'নম্বর মোছার জন্য পরীক্ষা, বিষয় ও শিক্ষার্থীর আইডি আবশ্যক।',
+      };
+    }
+    const targetExam = examById.get(examId);
+    if (!targetExam) {
+      return {
+        ok: false,
+        status: 404,
+        error: `সংশ্লিষ্ট পরীক্ষা (${examId}) এই প্রতিষ্ঠানে পাওয়া যায়নি।`,
+      };
+    }
+    if (isExamLockedOrPublishedRecord(targetExam)) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'এই পরীক্ষার ফলাফল লকড বা প্রকাশিত আছে। নম্বর মোছার আগে পরীক্ষাটি আনলক করুন।',
+      };
+    }
+    const canonicalExamId = String(
+      targetExam?.examId || targetExam?.metaPayload?.id || examId
+    ).trim();
+    touchedExamIds.add(canonicalExamId);
+
+    const matchedStudent =
+      (rawRecId && studentByKey.get(rawRecId)) || (rawSid && studentByKey.get(rawSid));
+    const subjectMeta = subjectById.get(subjectId);
+
+    if (teacherScope?.enforced) {
+      const matchedExisting = (existingExamMarks || []).find((m: any) => {
+        const mEx = String(m?.examId || m?.exam_id || m?.metaPayload?.exam_id || '').trim();
+        const mSub = String(m?.subjectId || m?.subject_id || m?.metaPayload?.subject_id || '').trim();
+        if ((mEx !== canonicalExamId && mEx !== examId) || mSub !== subjectId) return false;
+        const mSids = [
+          m?.studentId,
+          m?.student_id,
+          m?.student_record_id,
+          m?.metaPayload?.student_id,
+          m?.metaPayload?.student_record_id,
+        ]
+          .filter(Boolean)
+          .map(String);
+        return mSids.includes(rawSid) || (Boolean(rawRecId) && mSids.includes(rawRecId));
+      });
+      const targetClassId = String(
+        matchedExisting?.class_id ||
+          matchedExisting?.metaPayload?.class_id ||
+          raw.class_id ||
+          matchedStudent?.class_id ||
+          matchedStudent?.metaPayload?.class_id ||
+          ''
+      ).trim();
+      const classObj = tenantClasses.find((c: any) => String(c?.id) === targetClassId);
+      if (
+        teacherScope.assignedClassTokens.size > 0 &&
+        (!targetClassId || !isClassAllowedForTeacher(teacherScope, targetClassId, classObj))
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'আপনি কেবল আপনার অ্যাসাইন্ড শ্রেণির নম্বর পরিবর্তন বা মুছতে পারবেন।',
+        };
+      }
+      if (!isSubjectAllowedForTeacher(teacherScope, subjectId, subjectMeta, raw.subject_name)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'আপনি কেবল আপনার অ্যাসাইন্ড বিষয়ের নম্বর পরিবর্তন বা মুছতে পারবেন।',
+        };
+      }
+    }
+
+    const canonicalSid = String(
+      matchedStudent?.student_id ||
+        matchedStudent?.studentId ||
+        matchedStudent?.metaPayload?.student_id ||
+        rawSid ||
+        rawRecId
+    );
+    const canonicalRecId = String(
+      matchedStudent?.metaPayload?.id || rawRecId || matchedStudent?.id || ''
+    );
+
+    targets.push({
+      exam_id: canonicalExamId,
+      subject_id: subjectId,
+      student_id: canonicalSid,
+      ...(canonicalRecId ? { student_record_id: canonicalRecId } : {}),
+      ...(rawSid && rawSid !== canonicalSid ? { alt_student_id: rawSid } : {}),
+    });
+    if (examId !== canonicalExamId) {
+      targets.push({
+        exam_id: examId,
+        subject_id: subjectId,
+        student_id: canonicalSid,
+        ...(canonicalRecId ? { student_record_id: canonicalRecId } : {}),
+      });
+    }
+  }
+
+  return { ok: true, targets, examIds: Array.from(touchedExamIds) };
 }
 
 const ALLOWED_Q_TYPES = new Set(['CQ', 'MCQ', 'Short', 'Tahfiz', 'Descriptive']);

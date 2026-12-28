@@ -27,7 +27,7 @@ import { usePeopleAcademicModule } from './academic-modules/usePeopleAcademicMod
 import { useCurriculumModule } from './academic-modules/useCurriculumModule';
 import { useAdmissionAttendanceDiaryModule } from './academic-modules/useAdmissionAttendanceDiaryModule';
 import { useExamPromotionModule } from './academic-modules/useExamPromotionModule';
-import { calculateCanonicalSubjectGrade } from '../utils/examGradingEngine';
+import { calculateCanonicalSubjectGrade, resolveFullMarks } from '../utils/examGradingEngine';
 import { isMadrasaCategory } from '../utils/institutionCategory';
 
 export { normalizeStudent, normalizeTeacher, normalizeStaff, normalizeAdmission };
@@ -395,16 +395,46 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         if (Array.isArray(bundle.examMarks) && !isStaleBundleAfterMutation) {
           const isMadrasaInst = isMadrasaCategory(institution?.category);
+          const subjectMapForHydration = new Map<string, any>();
+          const hydrationSubjects = Array.isArray(bundle.subjects)
+            ? bundle.subjects
+            : curriculumMod.subjects || [];
+          hydrationSubjects.forEach((s: any) => {
+            if (s?.id && (!s.institution_id || s.institution_id === currentInstId)) {
+              subjectMapForHydration.set(String(s.id), s);
+            }
+          });
+          const studentClassMapForHydration = new Map<string, string>();
+          const hydrationStudents = Array.isArray(bundle.students)
+            ? bundle.students.map(normalizeStudent)
+            : peopleMod.students.filter((s) => (s.institution_id || 'inst-001') === currentInstId);
+          hydrationStudents.forEach((s: any) => {
+            const cid = String(s?.class_id || '').trim();
+            if (!cid) return;
+            if (s?.id) studentClassMapForHydration.set(String(s.id), cid);
+            if (s?.student_id) studentClassMapForHydration.set(String(s.student_id), cid);
+          });
+
           const normMarks: ExamMarkItem[] = bundle.examMarks.map((m: any) => {
             const meta = m?.metaPayload && typeof m.metaPayload === 'object' ? m.metaPayload : {};
             const { metaPayload: _omitMeta, ...flatMark } = m || {};
             const src = { ...flatMark, ...meta };
+            const resolvedExamId = String(m?.examId || src.exam_id || '').trim();
+            const resolvedStudentId = String(m?.studentId || src.student_id || '').trim();
+            const resolvedSubjectId = String(m?.subjectId || src.subject_id || '').trim();
+            const matchedSubject = subjectMapForHydration.get(resolvedSubjectId);
+            const matchedStudentClassId =
+              (src.student_record_id && studentClassMapForHydration.get(String(src.student_record_id))) ||
+              studentClassMapForHydration.get(resolvedStudentId) ||
+              '';
             const exactMarks =
               Number(src.obtained_marks ?? src.total_marks ?? src.marks ?? m?.marks) || 0;
-            const fullMarks = Number(src.max_marks ?? src.full_marks ?? 100) || 100;
+            const fullMarks = resolveFullMarks(matchedSubject, src, 100);
             const passMarks =
               src.pass_marks !== undefined && src.pass_marks !== null
                 ? Number(src.pass_marks)
+                : matchedSubject?.pass_marks !== undefined && matchedSubject?.pass_marks !== null
+                ? Number(matchedSubject.pass_marks)
                 : undefined;
             const isAbsent = Boolean(src.is_absent);
             const canonicalGrade = calculateCanonicalSubjectGrade({
@@ -414,22 +444,25 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               isAbsent,
               isMadrasa: isMadrasaInst,
             });
-            const resolvedExamId = String(m?.examId || src.exam_id || '').trim();
-            const resolvedStudentId = String(m?.studentId || src.student_id || '').trim();
-            const resolvedSubjectId = String(m?.subjectId || src.subject_id || '').trim();
             const hasWritten = src.written_marks !== undefined && src.written_marks !== null;
             const hasMcq = src.mcq_marks !== undefined && src.mcq_marks !== null;
             const hasViva =
               (src.viva_or_practical !== undefined && src.viva_or_practical !== null) ||
               (src.practical_marks !== undefined && src.practical_marks !== null);
+            const fallbackWritten = isAbsent
+              ? 0
+              : Math.round((exactMarks / 2) * 100) / 100;
+            const fallbackViva = isAbsent
+              ? 0
+              : Math.round((exactMarks - fallbackWritten) * 100) / 100;
             return {
               ...src,
               id: String(meta?.id || m?.id || `mrk-${resolvedExamId}-${resolvedStudentId}-${resolvedSubjectId}`),
               institution_id: currentInstId,
-              exam_id: resolvedExamId || 'ex-01',
-              student_id: resolvedStudentId || 'std-001',
+              exam_id: resolvedExamId,
+              student_id: resolvedStudentId,
               ...(src.student_record_id ? { student_record_id: String(src.student_record_id) } : {}),
-              subject_id: resolvedSubjectId || 'sub-1',
+              subject_id: resolvedSubjectId,
               marks: exactMarks,
               total_marks: exactMarks,
               obtained_marks: exactMarks,
@@ -438,29 +471,24 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               ...(passMarks !== undefined ? { pass_marks: passMarks } : {}),
               written_marks: hasWritten
                 ? Number(src.written_marks) || 0
-                : isAbsent
-                ? 0
-                : Math.round(exactMarks / 2),
+                : fallbackWritten,
               mcq_marks: hasMcq ? Number(src.mcq_marks) || 0 : 0,
               viva_or_practical: hasViva
                 ? Number(src.viva_or_practical ?? src.practical_marks) || 0
-                : isAbsent
-                ? 0
-                : Math.floor(exactMarks / 2),
+                : fallbackViva,
               is_absent: isAbsent,
               grade: src.grade || canonicalGrade.grade,
               gpa:
                 src.gpa !== undefined && src.gpa !== null
                   ? Number(src.gpa)
                   : canonicalGrade.gpa,
-              subject_name: src.subject_name || 'বিষয়',
+              subject_name: src.subject_name || matchedSubject?.name_bn || 'বিষয়',
               student_name: src.student_name || 'শিক্ষার্থী',
               roll_no: src.roll_no || '',
-              class_id:
-                src.class_id || curriculumMod.classes[0]?.id || 'cls-nurani-1',
+              class_id: String(src.class_id || matchedStudentClassId || ''),
               is_locked: Boolean(src.is_locked ?? false),
             };
-          });
+          }).filter((m: any) => Boolean(m.exam_id && m.student_id && m.subject_id));
           examMod.setExamMarks((prev) => {
             if (isSelfScopedLearner) return normMarks;
             const others = prev.filter(
@@ -677,6 +705,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       saveExamRemark: examMod.saveExamRemark,
       saveExamRemarksBatch: examMod.saveExamRemarksBatch,
       saveMarks: examMod.saveMarks,
+      deleteMarks: examMod.deleteMarks,
       addExam: examMod.addExam,
       updateExam: examMod.updateExam,
       deleteExam: examMod.deleteExam,
@@ -700,6 +729,7 @@ export const AcademicProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       examMod.saveExamRemark,
       examMod.saveExamRemarksBatch,
       examMod.saveMarks,
+      examMod.deleteMarks,
       examMod.addExam,
       examMod.updateExam,
       examMod.deleteExam,

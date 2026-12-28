@@ -11,7 +11,11 @@ import {
 } from './examMarksEntryHandlers';
 import { getExamPermissions } from '../../../utils/examRoleGuards';
 import { isMadrasaCategory } from '../../../utils/institutionCategory';
-import { doesMarkMatchStudent } from '../../../utils/examGradingEngine';
+import {
+  doesMarkMatchStudent,
+  findSubjectMetaForMark,
+  resolveFullMarks,
+} from '../../../utils/examGradingEngine';
 import { sortStudentsList, StudentSortMode } from '../../../utils/studentSort';
 
 const normalizeScopeTok = (v: unknown): string => String(v || '').trim().toLowerCase();
@@ -35,6 +39,7 @@ export const useExamResultState = () => {
     saveExamRemark,
     saveExamRemarksBatch,
     saveMarks,
+    deleteMarks,
     addExam,
     updateExam,
     deleteExam,
@@ -103,44 +108,59 @@ export const useExamResultState = () => {
   }, [classes, selectedClassId]);
 
   useEffect(() => {
-    const classSubs = subjects.filter((s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId);
-    const validSubs = classSubs.length > 0 ? classSubs : subjects;
-    if (validSubs.length > 0 && !validSubs.some((s) => s.id === selectedSubjectId)) {
+    const classSubs = subjects.filter(
+      (s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId
+    );
+    const validSubs = selectedClassId ? classSubs : subjects;
+    if (validSubs.length === 0) {
+      if (selectedSubjectId !== '') setSelectedSubjectId('');
+      return;
+    }
+    if (!validSubs.some((s) => s.id === selectedSubjectId)) {
       setSelectedSubjectId(validSubs[0].id);
     }
   }, [subjects, selectedClassId, selectedSubjectId]);
 
-  const classStudents = useMemo(
-    () =>
-      sortStudentsList(
-        students.filter((s) => {
-          const matchesClass = s.class_id === selectedClassId || (!s.class_id && selectedClassId === classes[0]?.id);
-          if (!matchesClass) return false;
-          if (s.status !== 'transferred') return true;
-          return examMarks.some(
-            (m) => m.exam_id === selectedExamId && doesMarkMatchStudent(m, s)
-          );
-        }),
-        studentSortBy
-      ),
-    [students, selectedClassId, classes, examMarks, selectedExamId, studentSortBy]
-  );
+  const classStudents = useMemo(() => {
+    const selectedExamMarks = examMarks.filter((m) => m.exam_id === selectedExamId);
+    return sortStudentsList(
+      students.filter((s) => {
+        const studentExamMarks = selectedExamMarks.filter((m) => doesMarkMatchStudent(m, s));
+        const hasHistoricalMarkInSelectedClass = studentExamMarks.some(
+          (m) => m.class_id === selectedClassId
+        );
+        if (hasHistoricalMarkInSelectedClass) return true;
+
+        const hasHistoricalMarkInOtherClass = studentExamMarks.some(
+          (m) => Boolean(m.class_id) && m.class_id !== selectedClassId
+        );
+        if (hasHistoricalMarkInOtherClass) return false;
+
+        const matchesClass =
+          s.class_id === selectedClassId || (!s.class_id && selectedClassId === classes[0]?.id);
+        if (!matchesClass) return false;
+        if (s.status !== 'transferred') return true;
+        return studentExamMarks.length > 0;
+      }),
+      studentSortBy
+    );
+  }, [students, selectedClassId, classes, examMarks, selectedExamId, studentSortBy]);
 
   const classSubjects = useMemo(() => {
-    const specific = subjects.filter(
+    if (!selectedClassId) return subjects;
+    return subjects.filter(
       (s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId
     );
-    return specific.length > 0 ? specific : subjects;
   }, [subjects, selectedClassId]);
 
   const currentExam = useMemo(() => exams.find((e) => e.id === selectedExamId), [exams, selectedExamId]);
   const isExamLocked = currentExam?.status === 'Marks Locked' || currentExam?.status === 'Published';
 
   const activeSubject = useMemo(
-    () => subjects.find((s) => s.id === selectedSubjectId) || classSubjects[0] || subjects[0],
-    [subjects, selectedSubjectId, classSubjects]
+    () => classSubjects.find((s) => s.id === selectedSubjectId) || classSubjects[0],
+    [selectedSubjectId, classSubjects]
   );
-  const activeSubjFull = useMemo(() => Number(activeSubject?.full_marks || 100) || 100, [activeSubject]);
+  const activeSubjFull = useMemo(() => resolveFullMarks(activeSubject, undefined, 100), [activeSubject]);
   const activeSubjPass = useMemo(() => {
     const raw = Number(activeSubject?.pass_marks);
     return Number.isFinite(raw) && raw > 0 ? Math.min(activeSubjFull, raw) : undefined;
@@ -224,7 +244,7 @@ export const useExamResultState = () => {
   const [dirtyMarksMap, setDirtyMarksMap] = useState<Record<string, boolean>>({});
   const [isSavingMarks, setIsSavingMarks] = useState(false);
   const [pendingSwitchAction, setPendingSwitchAction] = useState<{
-    type: 'exam' | 'class' | 'subject' | 'tab';
+    type: 'exam' | 'class' | 'subject' | 'tab' | 'exam_marks';
     value: string;
   } | null>(null);
 
@@ -256,6 +276,7 @@ export const useExamResultState = () => {
         classStudents,
         examMarks,
         selectedExamId,
+        selectedClassId,
         selectedSubjectId,
         isScopeChanged,
         dirtyMarks: dirtyMarksRef.current,
@@ -268,10 +289,14 @@ export const useExamResultState = () => {
     }
   }, [selectedExamId, selectedClassId, selectedSubjectId, classStudents, examMarks]);
 
-  const applyScopeChange = (type: 'exam' | 'class' | 'subject' | 'tab', value: string) => {
+  const applyScopeChange = (type: 'exam' | 'class' | 'subject' | 'tab' | 'exam_marks', value: string) => {
     setDirtyMarksMap({});
     if (type === 'tab') {
       setActiveTab(value as ExamResultTab);
+    } else if (type === 'exam_marks') {
+      setSelectedExamId(value);
+      setMarksPage(1);
+      setActiveTab('marks_entry');
     } else if (type === 'exam') {
       setSelectedExamId(value);
       setMarksPage(1);
@@ -283,12 +308,13 @@ export const useExamResultState = () => {
     }
   };
 
-  const requestScopeChange = (type: 'exam' | 'class' | 'subject' | 'tab', value: string) => {
+  const requestScopeChange = (type: 'exam' | 'class' | 'subject' | 'tab' | 'exam_marks', value: string) => {
     if (
       (type === 'tab' && value === activeTab) ||
       (type === 'exam' && value === selectedExamId) ||
       (type === 'class' && value === selectedClassId) ||
-      (type === 'subject' && value === selectedSubjectId)
+      (type === 'subject' && value === selectedSubjectId) ||
+      (type === 'exam_marks' && value === selectedExamId && activeTab === 'marks_entry')
     ) {
       return;
     }
@@ -388,28 +414,43 @@ export const useExamResultState = () => {
 
   const handleToggleAbsent = (studentId: string, isAbsent: boolean) => {
     if (!permissions.canEnterMarks || isExamLocked || teacherScopeWarning) return;
-    setDirtyMarksMap((prev) => ({ ...prev, [studentId]: true }));
+    const currentRow: MarkEntryRowState = marksStateRef.current[studentId] || {
+      written: 0,
+      mcq: 0,
+      viva: 0,
+      writtenText: '',
+      mcqText: '',
+      vivaText: '',
+      is_absent: false,
+      hasSavedRecord: false,
+    };
+    const returnsToEmptyUnsaved =
+      !isAbsent &&
+      !currentRow.hasSavedRecord &&
+      (currentRow.writtenText ?? '') === '' &&
+      (currentRow.mcqText ?? '') === '' &&
+      (currentRow.vivaText ?? '') === '';
+
+    setDirtyMarksMap((prev) => {
+      if (returnsToEmptyUnsaved) {
+        const nextDirty = { ...prev };
+        delete nextDirty[studentId];
+        return nextDirty;
+      }
+      return { ...prev, [studentId]: true };
+    });
     setMarksState((prev) => {
-      const currentRow: MarkEntryRowState = prev[studentId] || {
-        written: 0,
-        mcq: 0,
-        viva: 0,
-        writtenText: '',
-        mcqText: '',
-        vivaText: '',
-        is_absent: false,
-        hasSavedRecord: false,
-      };
+      const row: MarkEntryRowState = prev[studentId] || currentRow;
       return {
         ...prev,
         [studentId]: {
-          ...currentRow,
-          written: isAbsent ? 0 : currentRow.written,
-          mcq: isAbsent ? 0 : currentRow.mcq,
-          viva: isAbsent ? 0 : currentRow.viva,
-          writtenText: isAbsent ? '' : (currentRow.writtenText ?? ''),
-          mcqText: isAbsent ? '' : (currentRow.mcqText ?? ''),
-          vivaText: isAbsent ? '' : (currentRow.vivaText ?? ''),
+          ...row,
+          written: isAbsent ? 0 : row.written,
+          mcq: isAbsent ? 0 : row.mcq,
+          viva: isAbsent ? 0 : row.viva,
+          writtenText: isAbsent ? '' : (row.writtenText ?? ''),
+          mcqText: isAbsent ? '' : (row.mcqText ?? ''),
+          vivaText: isAbsent ? '' : (row.vivaText ?? ''),
           is_absent: isAbsent,
         },
       };
@@ -439,6 +480,7 @@ export const useExamResultState = () => {
       classStudents,
       examMarks,
       selectedExamId,
+      selectedClassId,
       selectedSubjectId,
     });
     setMarksState(next);
@@ -461,82 +503,149 @@ export const useExamResultState = () => {
       return false;
     }
 
-    const studentsToSave = classStudents.filter((s) => {
-      if (!dirtyMarksMap[s.id]) return false;
+    if (!selectedSubjectId || !activeSubject) {
+      showToast('এই শ্রেণিতে কোনো বিষয় নির্ধারিত নেই। আগে বিষয় যুক্ত করুন।', 'error');
+      return false;
+    }
+
+    const studentsToSave: typeof classStudents = [];
+    const studentsToDelete: typeof classStudents = [];
+
+    classStudents.forEach((s) => {
+      if (!dirtyMarksMap[s.id]) return;
       const st = marksState[s.id];
-      if (!st) return false;
+      if (!st) return;
       const hasTyped =
         (st.writtenText ?? '') !== '' ||
         (st.mcqText ?? '') !== '' ||
         (st.vivaText ?? '') !== '';
-      return Boolean(st.is_absent || hasTyped || st.hasSavedRecord);
+      if (st.is_absent || hasTyped) {
+        studentsToSave.push(s);
+      } else if (st.hasSavedRecord) {
+        studentsToDelete.push(s);
+      }
     });
 
-    if (studentsToSave.length === 0) {
+    if (studentsToSave.length === 0 && studentsToDelete.length === 0) {
       setDirtyMarksMap({});
       showToast('সংরক্ষণের জন্য কোনো নতুন বা পরিবর্তিত নম্বর নেই।', 'info');
       return false;
     }
 
-    const built = buildMarksSavePayload({
-      studentsToSave,
-      marksState,
-      curSubj: activeSubject,
-      curSubjFullMarks: activeSubjFull,
-      activeSubjPass,
-      institutionId: activeInstitutionId || institution?.id || 'inst-001',
-      selectedExamId,
-      selectedClassId,
-      selectedSubjectId,
-      isMadrasa,
-    });
-
-    if (built.ok === false) {
-      showToast(built.error, 'error');
+    const resolvedInstitutionId = activeInstitutionId || institution?.id;
+    if (!resolvedInstitutionId) {
+      showToast('প্রতিষ্ঠানের তথ্য লোড হয়নি। অনুগ্রহ করে পেজ রিলোড করে পুনরায় চেষ্টা করুন।', 'error');
       return false;
     }
 
+    let savePayloadItems: any[] = [];
+    if (studentsToSave.length > 0) {
+      const built = buildMarksSavePayload({
+        studentsToSave,
+        marksState,
+        curSubj: activeSubject,
+        curSubjFullMarks: activeSubjFull,
+        activeSubjPass,
+        institutionId: resolvedInstitutionId,
+        selectedExamId,
+        selectedClassId,
+        selectedSubjectId,
+        isMadrasa,
+      });
+
+      if (built.ok === false) {
+        showToast(built.error, 'error');
+        return false;
+      }
+      savePayloadItems = built.items;
+    }
+
+    const snapshotSig = (st?: MarkEntryRowState) =>
+      JSON.stringify([
+        st?.writtenText ?? '',
+        st?.mcqText ?? '',
+        st?.vivaText ?? '',
+        Boolean(st?.is_absent),
+      ]);
+
     const savedSnapshotByStudentId = new Map<string, string>();
-    studentsToSave.forEach((s) => {
-      const st = marksState[s.id];
-      savedSnapshotByStudentId.set(
-        s.id,
-        JSON.stringify([st?.written ?? 0, st?.mcq ?? 0, st?.viva ?? 0, Boolean(st?.is_absent)])
-      );
+    [...studentsToSave, ...studentsToDelete].forEach((s) => {
+      savedSnapshotByStudentId.set(s.id, snapshotSig(marksState[s.id]));
     });
 
     setIsSavingMarks(true);
     try {
-      const result = await saveMarks(built.items);
-      if (result?.success) {
-        setDirtyMarksMap((prev) => {
-          const next = { ...prev };
-          studentsToSave.forEach((s) => {
-            const latest = marksStateRef.current[s.id];
-            const latestSig = JSON.stringify([
-              latest?.written ?? 0,
-              latest?.mcq ?? 0,
-              latest?.viva ?? 0,
-              Boolean(latest?.is_absent),
-            ]);
-            if (latestSig === savedSnapshotByStudentId.get(s.id)) {
-              delete next[s.id];
-            }
+      const bothOps = savePayloadItems.length > 0 && studentsToDelete.length > 0;
+      let saveOk = true;
+      let deleteOk = true;
+
+      if (savePayloadItems.length > 0) {
+        const result = await saveMarks(savePayloadItems, { silentToast: bothOps });
+        saveOk = Boolean(result?.success);
+        if (saveOk) {
+          setDirtyMarksMap((prev) => {
+            const next = { ...prev };
+            studentsToSave.forEach((s) => {
+              if (snapshotSig(marksStateRef.current[s.id]) === savedSnapshotByStudentId.get(s.id)) {
+                delete next[s.id];
+              }
+            });
+            return next;
           });
-          return next;
-        });
-        setMarksState((prev) => {
-          const updated = { ...prev };
-          studentsToSave.forEach((s) => {
-            if (updated[s.id]) {
-              updated[s.id] = { ...updated[s.id], hasSavedRecord: true };
-            }
+          setMarksState((prev) => {
+            const updated = { ...prev };
+            studentsToSave.forEach((s) => {
+              if (updated[s.id]) {
+                updated[s.id] = { ...updated[s.id], hasSavedRecord: true };
+              }
+            });
+            return updated;
           });
-          return updated;
-        });
-        return true;
+        }
       }
-      return false;
+
+      if (studentsToDelete.length > 0) {
+        const deleteTargets = studentsToDelete.map((s) => ({
+          institution_id: resolvedInstitutionId,
+          exam_id: selectedExamId,
+          subject_id: activeSubject.id || selectedSubjectId,
+          subject_name: activeSubject.name_bn,
+          class_id: selectedClassId,
+          student_id: s.student_id || s.id,
+          student_record_id: s.id,
+        }));
+        const delRes = await deleteMarks(deleteTargets, { silentToast: bothOps });
+        deleteOk = Boolean(delRes?.success);
+        if (deleteOk) {
+          setDirtyMarksMap((prev) => {
+            const next = { ...prev };
+            studentsToDelete.forEach((s) => {
+              if (snapshotSig(marksStateRef.current[s.id]) === savedSnapshotByStudentId.get(s.id)) {
+                delete next[s.id];
+              }
+            });
+            return next;
+          });
+          setMarksState((prev) => {
+            const updated = { ...prev };
+            studentsToDelete.forEach((s) => {
+              if (updated[s.id]) {
+                updated[s.id] = { ...updated[s.id], hasSavedRecord: false };
+              }
+            });
+            return updated;
+          });
+        }
+      }
+
+      if (bothOps && saveOk && deleteOk) {
+        showToast(
+          `${toBengaliDigits(studentsToSave.length)} জনের নম্বর সংরক্ষণ এবং ${toBengaliDigits(studentsToDelete.length)} জনের খালি করা নম্বর মুছে ফেলা হয়েছে।`,
+          'success'
+        );
+      }
+
+      return saveOk && deleteOk;
     } finally {
       setIsSavingMarks(false);
     }
@@ -556,19 +665,74 @@ export const useExamResultState = () => {
     setShowEditExamModal(true);
   };
 
+  const tabulationSubjects = useMemo(() => {
+    const mappedIds = new Set(classSubjects.map((sub) => String(sub?.id || '')));
+    const extras: any[] = [];
+    const seenExtraIds = new Set<string>();
+    const selectedMarks = examMarks.filter(
+      (m) =>
+        m.exam_id === selectedExamId &&
+        (!selectedClassId || !m.class_id || m.class_id === selectedClassId)
+    );
+    for (const std of classStudents) {
+      for (const m of selectedMarks) {
+        if (!doesMarkMatchStudent(m, std)) continue;
+        const subId = String(m?.subject_id || '');
+        if (!subId || mappedIds.has(subId) || seenExtraIds.has(subId)) continue;
+        const meta = findSubjectMetaForMark(m, subjects);
+        if (meta && meta.class_id && meta.class_id !== 'all' && selectedClassId && meta.class_id !== selectedClassId) {
+          continue;
+        }
+        // Exclude deleted orphan subjects from active editable exams while preserving them on locked/published historical transcripts
+        if (!meta && !isExamLocked) {
+          continue;
+        }
+        seenExtraIds.add(subId);
+        extras.push(
+          meta || {
+            id: subId,
+            name_bn: m.subject_name || 'অতিরিক্ত বিষয়',
+            name_en: m.subject_name || 'Extra Subject',
+            full_marks: resolveFullMarks(undefined, m, 100),
+            pass_marks: (m as any)?.pass_marks,
+          }
+        );
+      }
+    }
+    return extras.length > 0 ? [...classSubjects, ...extras] : classSubjects;
+  }, [classSubjects, examMarks, selectedExamId, selectedClassId, classStudents, subjects, isExamLocked]);
+
   const tabulationData = useMemo(
     () =>
       computeTabulationData({
         classStudents,
         examMarks,
         selectedExamId,
-        classSubjects,
+        selectedClassId,
+        classSubjects: tabulationSubjects,
+        allSubjects: subjects,
+        requiredSubjectsCountOverride: classSubjects.length,
+        requiredSubjectIds: classSubjects.map((s) => String(s?.id || '')).filter(Boolean),
+        includeArchivedSubjects: isExamLocked,
         marksState,
         dirtyMarksMap,
         selectedSubjectId,
         isMadrasa,
       }),
-    [classStudents, examMarks, selectedExamId, classSubjects, marksState, dirtyMarksMap, selectedSubjectId, isMadrasa]
+    [
+      classStudents,
+      examMarks,
+      selectedExamId,
+      selectedClassId,
+      tabulationSubjects,
+      subjects,
+      classSubjects,
+      isExamLocked,
+      marksState,
+      dirtyMarksMap,
+      selectedSubjectId,
+      isMadrasa,
+    ]
   );
 
   return {
@@ -606,6 +770,7 @@ export const useExamResultState = () => {
     showMarksheetModal,
     setShowMarksheetModal,
     selectedStudentForMarksheet,
+    draftRemarks,
     setDraftRemarks,
     showAddExamModal,
     setShowAddExamModal,
@@ -616,6 +781,7 @@ export const useExamResultState = () => {
     getActiveRemarkValue,
     classStudents,
     classSubjects,
+    tabulationSubjects,
     isExamLocked,
     activeSubjFull,
     activeSubjPass,

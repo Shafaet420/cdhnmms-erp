@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { User, QrCode } from 'lucide-react';
 import { IdCardTemplateId } from '../../../types';
 import { isSafeClientUrl } from '../../../utils/urlSanitizer';
@@ -41,6 +41,64 @@ const PatternLayer: React.FC<{
   if (kind === 'ottoman') return <OttomanStarOverlay stroke={stroke} opacity={opacity} />;
   if (kind === 'mashrabiya') return <MashrabiyaLatticeOverlay stroke={stroke} opacity={opacity} />;
   return <GirihStarOverlay stroke={stroke} opacity={opacity} />;
+};
+
+const IdCardLogoBadge: React.FC<{
+  logoUrl: string;
+  institutionName?: string;
+  palette: IdCardPalette;
+  sizeClass?: string;
+  roundedClass?: string;
+  onDark?: boolean;
+  className?: string;
+}> = ({
+  logoUrl,
+  institutionName,
+  palette,
+  sizeClass = 'w-8 h-8',
+  roundedClass = 'rounded-full',
+  onDark = false,
+  className = '',
+}) => {
+  const [logoBroken, setLogoBroken] = useState(false);
+
+  useEffect(() => {
+    setLogoBroken(false);
+  }, [logoUrl]);
+
+  const initialChar = Array.from((institutionName || 'ম').trim())[0] || 'ম';
+  const showImage = Boolean(logoUrl) && !logoBroken;
+
+  return (
+    <div
+      className={`${sizeClass} ${roundedClass} shrink-0 flex items-center justify-center overflow-hidden shadow-xs border ${className}`}
+      style={{
+        backgroundColor: showImage
+          ? '#ffffff'
+          : onDark
+          ? 'rgba(255,255,255,0.94)'
+          : palette.primary,
+        borderColor: palette.goldFoil,
+      }}
+    >
+      {showImage ? (
+        <img
+          src={logoUrl}
+          alt="Logo"
+          className="w-full h-full object-contain p-0.5"
+          referrerPolicy="no-referrer"
+          onError={() => setLogoBroken(true)}
+        />
+      ) : (
+        <span
+          className="font-extrabold text-[11px] leading-none select-none"
+          style={{ color: onDark ? palette.primary : '#ffffff' }}
+        >
+          {initialChar}
+        </span>
+      )}
+    </div>
+  );
 };
 
 const PhotoFrame: React.FC<{
@@ -365,34 +423,31 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
 
           {/* Top Ivory Arch Crest with Double Gold Rim */}
           <div
-            className="relative z-10 pt-3 pb-7 px-3.5 text-center shadow-xs overflow-hidden shrink-0"
+            className="relative z-10 pt-2.5 pb-6 px-3.5 text-center shadow-xs overflow-hidden shrink-0"
             style={{
               backgroundColor: palette.paperBg,
-              borderBottomLeftRadius: '52% 28px',
-              borderBottomRightRadius: '52% 28px',
+              borderBottomLeftRadius: '52% 26px',
+              borderBottomRightRadius: '52% 26px',
               borderBottom: `2.5px solid ${palette.goldFoil}`,
             }}
           >
             <GirihStarOverlay stroke={palette.primary} opacity={0.055} scale={34} />
-            <div className="relative z-10 flex flex-col items-center">
-              {logoUrl && (
-                <img
-                  src={logoUrl}
-                  alt="Logo"
-                  className="w-9 h-9 object-contain mb-1"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-              )}
+            <div className="relative z-10 flex flex-col items-center text-center">
+              <IdCardLogoBadge
+                logoUrl={logoUrl}
+                institutionName={institution?.name_bn}
+                palette={palette}
+                sizeClass="w-8 h-8"
+                roundedClass="rounded-full"
+                className="mb-1"
+              />
               <h3
-                className="font-bold text-[11px] leading-tight text-center px-2 line-clamp-2"
+                className="font-bold text-[10.8px] leading-tight text-center w-full px-1 line-clamp-2"
                 style={{ color: palette.primary }}
               >
                 {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
               </h3>
-              <p className="text-[7px] uppercase tracking-[0.16em] font-semibold mt-0.5" style={{ color: palette.accent }}>
+              <p className="text-[7px] uppercase tracking-[0.16em] font-semibold mt-0.5 text-center" style={{ color: palette.accent }}>
                 {meta.roleBadgeBn}
               </p>
             </div>
@@ -411,7 +466,7 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
                   validPhotoUrl={safePhotoUrl}
                   meta={meta}
                   onPhotoError={onPhotoError}
-                  className="w-[86px] h-[100px] p-0.5 rounded-t-[41px] rounded-b-[10px] bg-white"
+                  className="w-[84px] h-[94px] p-0.5 rounded-t-[41px] rounded-b-[10px] bg-white"
                   imgClassName="w-full h-full object-cover rounded-t-[38px] rounded-b-lg"
                   fallbackBg="#ecfdf5"
                 />
@@ -430,7 +485,7 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 text-center w-full">
+            <div className="mt-3.5 text-center w-full">
               <h2 className="text-[15.5px] font-bold text-white leading-tight truncate">{meta.nameBn}</h2>
               <p className="text-[9.5px] font-medium truncate mt-0.5" style={{ color: palette.goldFoil }}>
                 {meta.subtitle}
@@ -495,36 +550,33 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
 
           {/* Archival Emerald-Bronze Header with 12-Point Ottoman Lattice & Pointed Mihrab Wave */}
           <div
-            className="pt-3.5 pb-11 px-4 text-center text-white relative overflow-hidden shrink-0"
+            className="pt-2.5 pb-9 px-3.5 text-center text-white relative overflow-hidden shrink-0"
             style={{
               background: `linear-gradient(135deg, ${palette.headerStart} 0%, ${palette.primary} 55%, ${palette.headerEnd} 100%)`,
             }}
           >
             <OttomanStarOverlay stroke={palette.goldFoil} opacity={0.22} />
-            <div className="relative z-10 flex items-center justify-center gap-2 mb-0.5">
-              {logoUrl && (
-                <img
-                  src={logoUrl}
-                  alt="Logo"
-                  className="w-8 h-8 object-contain rounded-full bg-white p-0.5 shadow-xs shrink-0"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-              )}
-              <h3 className="text-[11px] font-bold leading-tight text-left line-clamp-2 max-w-[172px]">
+            <div className="relative z-10 flex flex-col items-center text-center">
+              <IdCardLogoBadge
+                logoUrl={logoUrl}
+                institutionName={institution?.name_bn}
+                palette={palette}
+                sizeClass="w-7 h-7"
+                roundedClass="rounded-full"
+                onDark
+              />
+              <h3 className="text-[10.5px] font-bold leading-tight text-center w-full line-clamp-2 mt-1">
                 {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
               </h3>
+              <p className="text-[7px] font-semibold tracking-widest uppercase mt-0.5 text-center" style={{ color: palette.goldFoil }}>
+                {meta.roleBadgeBn}
+              </p>
             </div>
-            <p className="relative z-10 text-[7.5px] font-semibold tracking-widest uppercase" style={{ color: palette.goldFoil }}>
-              {meta.roleBadgeBn}
-            </p>
             <MihrabArchWave fill={palette.paperBg} stroke={palette.goldFoil} />
           </div>
 
           {/* Centered Medallion Portrait & Structured Archival Grid */}
-          <div className="-mt-10 relative z-10 flex flex-col items-center px-4 flex-1">
+          <div className="-mt-8 relative z-10 flex flex-col items-center px-4 flex-1">
             <div className="absolute top-16 inset-x-0 flex justify-center pointer-events-none">
               <RubElHizbWatermark color={palette.accent} opacity={0.07} size={148} />
             </div>
@@ -616,35 +668,30 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
 
           {/* Cordoba Ruby Header with Mashrabiya Lattice & Mihrab Arch Wave */}
           <div
-            className="h-[132px] relative px-4 pt-3.5 text-white overflow-hidden shrink-0"
+            className="min-h-[124px] relative px-3.5 pt-2.5 pb-9 text-center text-white overflow-hidden shrink-0"
             style={{ background: `linear-gradient(135deg, ${palette.headerStart}, ${palette.headerEnd})` }}
           >
             <MashrabiyaLatticeOverlay stroke={palette.goldFoil} opacity={0.22} />
-            <div className="flex items-center gap-2 relative z-10">
-              {logoUrl && (
-                <img
-                  src={logoUrl}
-                  alt="Logo"
-                  className="w-8 h-8 object-contain rounded-lg bg-white p-0.5 shadow-xs shrink-0"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-              )}
-              <div className="min-w-0">
-                <h3 className="text-[11px] font-bold leading-tight line-clamp-2">
-                  {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
-                </h3>
-                <p className="text-[7.5px] truncate" style={{ color: palette.goldFoil }}>
-                  {institution?.name_en || meta.roleBadgeBn}
-                </p>
-              </div>
+            <div className="flex flex-col items-center text-center relative z-10">
+              <IdCardLogoBadge
+                logoUrl={logoUrl}
+                institutionName={institution?.name_bn}
+                palette={palette}
+                sizeClass="w-7 h-7"
+                roundedClass="rounded-lg"
+                onDark
+              />
+              <h3 className="text-[10.5px] font-bold leading-tight text-center w-full line-clamp-2 mt-1">
+                {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
+              </h3>
+              <p className="text-[7px] truncate max-w-full text-center mt-0.5" style={{ color: palette.goldFoil }}>
+                {institution?.name_en || meta.roleBadgeBn}
+              </p>
             </div>
             <MihrabArchWave fill={palette.paperBg} stroke={palette.goldFoil} />
           </div>
 
-          <div className="-mt-11 relative z-10 flex flex-col items-center px-4 flex-1">
+          <div className="-mt-9 relative z-10 flex flex-col items-center px-4 flex-1">
             <div className="absolute top-16 inset-x-0 flex justify-center pointer-events-none">
               <RubElHizbWatermark color={palette.primary} opacity={0.055} size={145} />
             </div>
@@ -735,30 +782,25 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
 
           {/* Ottoman Lapis Geometric Header */}
           <div
-            className="h-[124px] relative px-4 pt-3.5 text-white overflow-hidden shrink-0"
+            className="min-h-[122px] relative px-3.5 pt-2.5 pb-9 text-center text-white overflow-hidden shrink-0"
             style={{ background: `linear-gradient(145deg, ${palette.headerStart}, ${palette.headerEnd})` }}
           >
             <OttomanStarOverlay stroke={palette.goldFoil} opacity={0.22} />
-            <div className="flex items-center gap-2 relative z-10">
-              {logoUrl && (
-                <img
-                  src={logoUrl}
-                  alt="Logo"
-                  className="w-8 h-8 object-contain rounded-lg bg-white p-0.5 shadow-xs shrink-0"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-              )}
-              <div className="min-w-0">
-                <h3 className="text-[11px] font-bold leading-tight line-clamp-2">
-                  {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
-                </h3>
-                <p className="text-[7.5px] font-semibold tracking-wider" style={{ color: palette.goldFoil }}>
-                  সেশন {institution?.current_session || toBengaliDigits(new Date().getFullYear())}
-                </p>
-              </div>
+            <div className="flex flex-col items-center text-center relative z-10">
+              <IdCardLogoBadge
+                logoUrl={logoUrl}
+                institutionName={institution?.name_bn}
+                palette={palette}
+                sizeClass="w-7 h-7"
+                roundedClass="rounded-lg"
+                onDark
+              />
+              <h3 className="text-[10.5px] font-bold leading-tight text-center w-full line-clamp-2 mt-1">
+                {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
+              </h3>
+              <p className="text-[7px] font-semibold tracking-wider text-center mt-0.5" style={{ color: palette.goldFoil }}>
+                সেশন {institution?.current_session || toBengaliDigits(new Date().getFullYear())}
+              </p>
             </div>
             {/* Pointed Ottoman Arch Cutout */}
             <svg
@@ -772,7 +814,7 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
             </svg>
           </div>
 
-          <div className="-mt-10 relative z-10 flex flex-col items-center px-4 flex-1">
+          <div className="-mt-8 relative z-10 flex flex-col items-center px-4 flex-1">
             <div className="relative">
               <div
                 className="p-[2.5px] rounded-xl shadow-md"
@@ -866,41 +908,40 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
 
           {/* Samarkand Girih Top Banner */}
           <div
-            className="px-3.5 py-2.5 text-white flex items-center justify-between gap-2 relative overflow-hidden shrink-0"
+            className="px-2.5 py-2 text-white grid grid-cols-[58px_1fr_58px] items-center gap-1 relative overflow-hidden shrink-0"
             style={{ background: `linear-gradient(120deg, ${palette.headerStart}, ${palette.headerEnd})` }}
           >
             <GirihStarOverlay stroke={palette.goldFoil} opacity={0.22} scale={36} />
-            <div className="flex items-center gap-2 min-w-0 relative z-10">
-              {logoUrl && (
-                <img
-                  src={logoUrl}
-                  alt="Logo"
-                  className="w-8 h-8 object-contain rounded-lg bg-white p-0.5 shadow-xs shrink-0"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-              )}
-              <div className="min-w-0">
-                <h3 className="text-[10.8px] font-bold leading-tight truncate">
-                  {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
-                </h3>
-                <p className="text-[7.2px] truncate" style={{ color: palette.goldFoil }}>
-                  {institution?.name_en || meta.roleBadgeBn}
-                </p>
-              </div>
+            <div className="flex items-center justify-start relative z-10">
+              <IdCardLogoBadge
+                logoUrl={logoUrl}
+                institutionName={institution?.name_bn}
+                palette={palette}
+                sizeClass="w-8 h-8"
+                roundedClass="rounded-lg"
+                onDark
+              />
             </div>
-            <span
-              className="text-[7.5px] font-bold px-2 py-0.5 rounded-xs uppercase tracking-widest shrink-0 relative z-10 border"
-              style={{
-                backgroundColor: 'rgba(255,255,255,0.14)',
-                borderColor: `${palette.goldFoil}90`,
-                color: '#ffffff',
-              }}
-            >
-              {meta.roleBadgeEn}
-            </span>
+            <div className="min-w-0 text-center relative z-10 px-0.5">
+              <h3 className="text-[10.2px] font-bold leading-tight line-clamp-2 text-center">
+                {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
+              </h3>
+              <p className="text-[6.8px] truncate text-center" style={{ color: palette.goldFoil }}>
+                {institution?.name_en || meta.roleBadgeBn}
+              </p>
+            </div>
+            <div className="flex items-center justify-end relative z-10">
+              <span
+                className="text-[6.8px] font-bold px-1.5 py-0.5 rounded-xs uppercase tracking-wider whitespace-nowrap border"
+                style={{
+                  backgroundColor: 'rgba(255,255,255,0.14)',
+                  borderColor: `${palette.goldFoil}90`,
+                  color: '#ffffff',
+                }}
+              >
+                {meta.roleBadgeEn}
+              </span>
+            </div>
             <div
               className="absolute bottom-0 inset-x-0 h-[2px]"
               style={{ background: `linear-gradient(90deg, transparent, ${palette.goldFoil}, transparent)` }}
@@ -1031,31 +1072,27 @@ export const IdCardTemplates: React.FC<IdCardTemplatesProps> = ({
           </div>
 
           {/* Right Ivory Archival Canvas */}
-          <div className="flex-1 min-w-0 p-3 flex flex-col justify-between relative">
+          <div className="flex-1 min-w-0 p-2.5 flex flex-col justify-between relative">
             <div className="absolute right-1.5 bottom-1 pointer-events-none">
               <RubElHizbWatermark color={palette.accent} opacity={0.07} size={104} />
             </div>
 
             <div
-              className="flex items-center gap-2 pb-1.5 border-b relative z-10"
+              className="flex items-center justify-center gap-2 pb-1.5 border-b relative z-10"
               style={{ borderColor: palette.borderTint }}
             >
-              {logoUrl && (
-                <img
-                  src={logoUrl}
-                  alt="Logo"
-                  className="w-7 h-7 object-contain shrink-0"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-              )}
-              <div className="min-w-0">
-                <h3 className="text-[10.5px] font-bold leading-tight truncate" style={{ color: palette.primary }}>
+              <IdCardLogoBadge
+                logoUrl={logoUrl}
+                institutionName={institution?.name_bn}
+                palette={palette}
+                sizeClass="w-7 h-7"
+                roundedClass="rounded-full"
+              />
+              <div className="min-w-0 text-center">
+                <h3 className="text-[10px] font-bold leading-tight line-clamp-2 text-center" style={{ color: palette.primary }}>
                   {institution?.name_bn || 'প্রতিষ্ঠানের নাম'}
                 </h3>
-                <p className="text-[7.2px] font-semibold truncate" style={{ color: palette.accent }}>
+                <p className="text-[7px] font-semibold truncate text-center" style={{ color: palette.accent }}>
                   {meta.roleBadgeBn}
                 </p>
               </div>

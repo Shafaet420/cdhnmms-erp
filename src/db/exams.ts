@@ -126,7 +126,11 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
     let updatedRecord: any = null;
     let marksUpdatedInMemory = false;
     memoryExams = memoryExams.map((e) => {
-      const isMatch = e.id === id || e.examId === id || String(e.id) === String(id);
+      const isMatch =
+        e.id === id ||
+        e.examId === id ||
+        String(e.id) === String(id) ||
+        String(e?.metaPayload?.id || '') === String(id);
       const isSameTenant =
         !targetStringId || (e.institution_id || 'inst-001') === targetStringId || e.institutionId === targetNumId;
       if (isMatch && isSameTenant) {
@@ -226,6 +230,24 @@ export async function updateExamDb(id: string, data: any, tenantId?: string | nu
                   metaPayload: updatedRecord.metaPayload || updatedRecord,
                 })
                 .returning();
+              if (nextMarkLock !== null) {
+                const sqlExamKeys = Array.from(
+                  new Set([fallbackExamId, updatedRecord.id, updatedRecord.metaPayload?.id, id].filter(Boolean).map(String))
+                );
+                if (sqlExamKeys.length > 0) {
+                  await db
+                    .update(examMarks)
+                    .set({
+                      metaPayload: sql`jsonb_set(COALESCE(${examMarks.metaPayload}, '{}'::jsonb), '{is_locked}', to_jsonb(${nextMarkLock}::boolean), true)`,
+                    })
+                    .where(
+                      and(
+                        eq(examMarks.institutionId, fallbackInstNum),
+                        inArray(examMarks.examId, sqlExamKeys)
+                      )
+                    );
+                }
+              }
               return inserted[0] || updatedRecord;
             }
             return null;
@@ -302,17 +324,24 @@ export async function deleteExamDb(id: string, tenantId?: string | number) {
   return withKeyLock(lockKey, async () => {
     const prevExams = [...memoryExams];
     const prevMarks = [...memoryMarks];
+    const deletedMemoryExamKeys = new Set<string>([String(id)]);
     memoryExams = memoryExams.filter((e) => {
-      const isMatch = e.id === id || e.examId === id || String(e.id) === String(id);
+      const isMatch =
+        e.id === id ||
+        e.examId === id ||
+        String(e.id) === String(id) ||
+        String(e?.metaPayload?.id || '') === String(id);
       if (!isMatch) return true;
       if (targetStringId && (e.institution_id || 'inst-001') !== targetStringId && e.institutionId !== targetNumId) {
         return true;
       }
+      [e.id, e.examId, e?.metaPayload?.id].filter(Boolean).map(String).forEach((k) => deletedMemoryExamKeys.add(k));
       return false;
     });
 
     memoryMarks = memoryMarks.filter((m) => {
-      const isMatch = m.exam_id === id || m.examId === id;
+      const mExam = String(m.exam_id || m.examId || m?.metaPayload?.exam_id || '');
+      const isMatch = deletedMemoryExamKeys.has(mExam);
       if (!isMatch) return true;
       if (targetStringId && (m.institution_id || 'inst-001') !== targetStringId && m.institutionId !== targetNumId) {
         return true;
@@ -330,18 +359,24 @@ export async function deleteExamDb(id: string, tenantId?: string | number) {
         db.transaction(async (tx: any) => {
           const numId = Number(id);
           const idMatch = or(eq(exams.examId, id), sql`${exams.metaPayload}->>'id' = ${String(id)}`);
-          if (!isNaN(numId)) {
-            const cond =
-              targetNumId !== null ? and(eq(exams.id, numId), eq(exams.institutionId, targetNumId)) : eq(exams.id, numId);
-            await tx.delete(exams).where(cond);
-          } else {
-            const cond = targetNumId !== null ? and(idMatch, eq(exams.institutionId, targetNumId)) : idMatch;
-            await tx.delete(exams).where(cond);
+          const deleteCond = !isNaN(numId)
+            ? targetNumId !== null
+              ? and(eq(exams.id, numId), eq(exams.institutionId, targetNumId))
+              : eq(exams.id, numId)
+            : targetNumId !== null
+            ? and(idMatch, eq(exams.institutionId, targetNumId))
+            : idMatch;
+
+          const deletedRows: any[] = await tx.delete(exams).where(deleteCond).returning();
+          const sqlExamKeys = new Set<string>(Array.from(deletedMemoryExamKeys));
+          for (const row of deletedRows) {
+            [row?.examId, row?.metaPayload?.id, row?.id].filter(Boolean).map(String).forEach((k) => sqlExamKeys.add(k));
           }
+          const keyList = Array.from(sqlExamKeys);
           const markCond =
             targetNumId !== null
-              ? and(eq(examMarks.examId, id), eq(examMarks.institutionId, targetNumId))
-              : eq(examMarks.examId, id);
+              ? and(inArray(examMarks.examId, keyList), eq(examMarks.institutionId, targetNumId))
+              : inArray(examMarks.examId, keyList);
           await tx.delete(examMarks).where(markCond);
         })
       );
@@ -620,6 +655,127 @@ export async function createExamMarks(dataArray: any[], tenantId?: string | numb
     await persistCollectionAsync('exam_marks', memoryMarks);
 
     return results.length > 0 ? results : enrichedData;
+  });
+}
+
+export async function deleteExamMarksDb(
+  targets: Array<{
+    exam_id: string;
+    subject_id: string;
+    student_id: string;
+    student_record_id?: string;
+    alt_student_id?: string;
+  }>,
+  tenantId?: string | number
+): Promise<{ deletedCount: number }> {
+  if (!Array.isArray(targets) || targets.length === 0) return { deletedCount: 0 };
+  const defaultNumId = await resolveInstitutionNumericId(tenantId || 'inst-001');
+  const defaultStringId = resolveInstitutionStringId(defaultNumId);
+
+  return withKeyLock(`exams:${defaultStringId}`, async () => {
+    const prevMarks = [...memoryMarks];
+    const targetKeys = new Set<string>();
+    const byExam = new Map<string, Array<{ subjectId: string; studentKeys: Set<string> }>>();
+
+    for (const t of targets) {
+      const exId = String(t?.exam_id || '').trim();
+      const subId = String(t?.subject_id || '').trim();
+      const sKeys = [t?.student_id, t?.student_record_id, t?.alt_student_id]
+        .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+        .map((v) => String(v).trim());
+      if (!exId || !subId || sKeys.length === 0) continue;
+
+      for (const sk of sKeys) {
+        targetKeys.add(`${exId}|${subId}|${sk}`);
+      }
+      const list = byExam.get(exId) || [];
+      list.push({ subjectId: subId, studentKeys: new Set(sKeys) });
+      byExam.set(exId, list);
+    }
+
+    if (targetKeys.size === 0) return { deletedCount: 0 };
+
+    let deletedInMemory = 0;
+    memoryMarks = memoryMarks.filter((m) => {
+      const mInst = m?.institution_id || 'inst-001';
+      if (mInst !== defaultStringId && m?.institutionId !== defaultNumId) return true;
+      const exId = String(m?.exam_id || m?.examId || m?.metaPayload?.exam_id || '').trim();
+      const subId = String(m?.subject_id || m?.subjectId || m?.metaPayload?.subject_id || '').trim();
+      const mSids = [
+        m?.student_id,
+        m?.studentId,
+        m?.student_record_id,
+        m?.alt_student_id,
+        m?.metaPayload?.student_id,
+        m?.metaPayload?.student_record_id,
+      ]
+        .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+        .map((v) => String(v).trim());
+      const hit = mSids.some((sid) => targetKeys.has(`${exId}|${subId}|${sid}`));
+      if (hit) {
+        deletedInMemory += 1;
+        return false;
+      }
+      return true;
+    });
+    await persistCollectionAsync('exam_marks', memoryMarks);
+
+    let deletedInSql = 0;
+    if (isSqlConfigured && db) {
+      try {
+        deletedInSql = await withSqlWrite(() =>
+          db.transaction(async (tx: any) => {
+            const idsToDelete: number[] = [];
+            for (const [exId, examTargets] of byExam.entries()) {
+              const existingRows = await tx
+                .select()
+                .from(examMarks)
+                .where(and(eq(examMarks.institutionId, defaultNumId), eq(examMarks.examId, exId)));
+
+              for (const row of existingRows) {
+                const rowSubId = String(row.subjectId || '').trim();
+                const rowSids = [
+                  row.studentId,
+                  (row.metaPayload as any)?.student_id,
+                  (row.metaPayload as any)?.student_record_id,
+                  (row.metaPayload as any)?.alt_student_id,
+                ]
+                  .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+                  .map((v) => String(v).trim());
+                const matched = examTargets.some(
+                  (t) => t.subjectId === rowSubId && rowSids.some((sid) => t.studentKeys.has(sid))
+                );
+                if (matched && typeof row.id === 'number') {
+                  idsToDelete.push(row.id);
+                }
+              }
+            }
+
+            if (idsToDelete.length > 0) {
+              const DEL_CHUNK = 100;
+              for (let i = 0; i < idsToDelete.length; i += DEL_CHUNK) {
+                await tx
+                  .delete(examMarks)
+                  .where(
+                    and(
+                      eq(examMarks.institutionId, defaultNumId),
+                      inArray(examMarks.id, idsToDelete.slice(i, i + DEL_CHUNK))
+                    )
+                  );
+              }
+            }
+            return idsToDelete.length;
+          })
+        );
+      } catch (err) {
+        await handleSqlWriteErrorWithRollback('exams.marks.delete', err, async () => {
+          memoryMarks = prevMarks;
+          await persistCollectionAsync('exam_marks', memoryMarks);
+        });
+      }
+    }
+
+    return { deletedCount: Math.max(deletedInSql, deletedInMemory) };
   });
 }
 

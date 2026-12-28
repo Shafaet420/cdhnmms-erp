@@ -500,7 +500,8 @@ export const useAuditRecoveryModule = ({
                 res = await postJson('/api/admissions', payload);
               }
             } else if (actionType.includes('EXAM_MARK') || actionType.includes('MARK')) {
-              res = await postJson('/api/exams/marks/bulk', Array.isArray(payload) ? payload : [payload]);
+              const targetEndpoint = verb === 'DELETE' ? '/api/exams/marks/delete' : '/api/exams/marks/bulk';
+              res = await postJson(targetEndpoint, Array.isArray(payload) ? payload : [payload]);
             } else if (actionType.includes('EXAM')) {
               if (verb === 'UPDATE' && entityId) {
                 res = await postJson(`/api/exams/${encodeURIComponent(entityId)}`, payload, 'PUT');

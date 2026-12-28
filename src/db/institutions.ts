@@ -11,51 +11,31 @@ import {
 } from './index.ts';
 import { institutions } from './schema.ts';
 import { eq, sql } from 'drizzle-orm';
-import { initialInstitutions, initialInstitution } from '../mock/initialData.ts';
 import {
   resolveInstitutionNumericId,
   resolveInstitutionStringId,
   registerDynamicTenantCode,
   refreshDynamicHostMap,
 } from './tenant.ts';
-import { isDemoSeedEnabled } from '../utils/seedPolicy.ts';
 
 const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'institutions_db.json');
 
 function loadPersistedInstitutions(): any[] {
-  const allowSeed = isDemoSeedEnabled();
   try {
     if (fs.existsSync(DB_FILE_PATH)) {
       const content = fs.readFileSync(DB_FILE_PATH, 'utf-8');
       const parsed = JSON.parse(content);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        if (!allowSeed) {
-          return parsed.map((item) => ({
-            ...item,
-            _persisted_from_disk: true,
-          }));
-        }
-        const initialMap = new Map(initialInstitutions.map((i) => [i.id, i]));
-        const merged = parsed.map((item) => {
-          const base = initialMap.get(item.id) || {};
-          return {
-            ...base,
-            ...item,
-            _persisted_from_disk: true,
-          };
-        });
-        initialInstitutions.forEach((item) => {
-          if (!merged.some((m) => m.id === item.id)) {
-            merged.push({ ...item, _is_seed_only: true });
-          }
-        });
-        return merged;
+        return parsed.map((item) => ({
+          ...item,
+          _persisted_from_disk: true,
+        }));
       }
     }
   } catch {
     // Fallback below
   }
-  return allowSeed ? initialInstitutions.map((item) => ({ ...item, _is_seed_only: true })) : [];
+  return [];
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
@@ -140,19 +120,15 @@ export async function getInstitutions() {
   try {
     const list: any[] = await withDbRetry(() => db.select().from(institutions));
     if (list && list.length > 0) {
-      const initialMap = new Map<string, any>(initialInstitutions.map((i) => [i.id, i]));
-
       const merged = list.map((row) => {
         const meta = (row.metaPayload as any) || {};
         const stringId = meta.id || resolveInstitutionStringId(row.id);
         registerDynamicTenantCode(stringId, row.id);
-        const base = initialMap.get(stringId) || {};
         const mem = memoryInstitutions.find((m) => m.id === stringId) || {};
 
         const { primary, secondary } = pickNewestRecord(meta, mem);
 
         const combined: any = {
-          ...base,
           ...secondary,
           ...primary,
           db_id: row.id,
@@ -162,32 +138,32 @@ export async function getInstitutions() {
               ? primary.name_bn
               : secondary.name_bn !== undefined
               ? secondary.name_bn
-              : row.name ?? base.name_bn,
+              : row.name ?? '',
           name_en:
             primary.name_en !== undefined
               ? primary.name_en
               : secondary.name_en !== undefined
               ? secondary.name_en
-              : row.shortName ?? base.name_en,
+              : row.shortName ?? '',
           address_bn:
             primary.address_bn !== undefined
               ? primary.address_bn
               : secondary.address_bn !== undefined
               ? secondary.address_bn
-              : row.address ?? base.address_bn,
+              : row.address ?? '',
           phone:
             primary.phone !== undefined
               ? primary.phone
               : secondary.phone !== undefined
               ? secondary.phone
-              : row.phone ?? base.phone,
+              : row.phone ?? '',
           email:
             primary.email !== undefined
               ? primary.email
               : secondary.email !== undefined
               ? secondary.email
-              : row.email ?? base.email,
-          status: (primary.status || secondary.status || row.status || base.status || 'active').toLowerCase(),
+              : row.email ?? '',
+          status: (primary.status || secondary.status || row.status || 'active').toLowerCase(),
         };
 
         // Preserve _tenant_settings_sync from whichever has the newest settings timestamp
@@ -243,7 +219,7 @@ export async function getInstitutionById(instId: string | number) {
   const exact = await findInstitutionByIdExact(instId);
   if (exact) return exact;
   const all = await getInstitutions();
-  return all[0] || initialInstitution;
+  return all[0] || null;
 }
 
 export const getInstitutionsRaw = getInstitutions;
@@ -316,7 +292,6 @@ export async function updateInstitutionDb(instId: string | number, updated: any)
     const strId = (existingMeta?.id && String(existingMeta.id).startsWith('inst-'))
       ? String(existingMeta.id)
       : requestedStrId;
-    const initialBase = initialInstitutions.find((i) => i.id === strId) || {};
 
     const memExisting = memoryInstitutions.find(
       (i) => i.id === strId || i.id === instId || i.db_id === numId
@@ -328,7 +303,6 @@ export async function updateInstitutionDb(instId: string | number, updated: any)
     delete sanitizedUpdated._persisted_from_disk;
 
     const nextRecord: any = {
-      ...initialBase,
       ...secondary,
       ...primary,
       ...sanitizedUpdated,

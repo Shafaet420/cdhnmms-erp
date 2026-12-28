@@ -3,10 +3,12 @@ import { generateDocumentSerial, numberToBengaliWords, toBengaliDigits } from '.
 import { Institution } from '../../../types';
 import { DocTypeOption } from './documentOptions';
 import { evaluateStudentExamResult } from './studentResultEvaluator';
+import { evaluateFourSemesterResult } from './fourSemesterResultEvaluator';
 
 export interface StudentDocBuilderContext {
   institution: Institution;
   isMadrasa: boolean;
+  students?: any[];
   classes: any[];
   subjects: any[];
   guardians: any[];
@@ -34,6 +36,7 @@ export function buildStudentDocumentPayload(
   const {
     institution,
     isMadrasa,
+    students = [],
     classes,
     subjects,
     guardians,
@@ -80,6 +83,22 @@ export function buildStudentDocumentPayload(
     sessionBn,
     isMadrasa,
   });
+
+  const isFourSemesterDoc =
+    targetDoc.id === 'four-semester-result' || targetDoc.rendererDocType === '4-Semester Result Sheet';
+
+  const fourSemesterResult = isFourSemesterDoc
+    ? evaluateFourSemesterResult({
+        student,
+        students,
+        exams,
+        examMarks,
+        subjects,
+        resultSummaries,
+        currentSession: institution.current_session || String(today.getFullYear()),
+        isMadrasa,
+      })
+    : undefined;
 
   const teacherRemarks =
     getExamRemark(activeExam?.id || '', student?.id || '', student?.student_id) || '';
@@ -147,44 +166,65 @@ export function buildStudentDocumentPayload(
     name_bn: student?.name_bn || 'শিক্ষার্থী',
     name_en: student?.name_en || 'Student',
     recipient_name: student?.name_bn || 'শিক্ষার্থী',
-    student_id: student?.student_id || `${institution.code || 'INST'}-STD-001`,
-    recipient_id: student?.student_id || `${institution.code || 'INST'}-STD-001`,
-    roll: toBengaliDigits(student?.roll_no || '০১'),
-    roll_no: toBengaliDigits(student?.roll_no || '০১'),
+    student_id: student?.student_id || student?.id || '',
+    recipient_id: student?.student_id || student?.id || '',
+    roll: student?.roll_no ? toBengaliDigits(student.roll_no) : '—',
+    roll_no: student?.roll_no ? toBengaliDigits(student.roll_no) : '—',
     class: classNameBn,
     class_name: classNameBn,
-    section: (student as any)?.section || 'ক',
+    section: (student as any)?.section || '',
     session: institution.current_session || currentYearBn,
     academic_session: institution.current_session || currentYearBn,
-    department: (studentClass as any)?.department || (isMadrasa ? 'কুরআন ও ইসলামিক স্টাডিজ' : 'সাধারণ শিক্ষা বিভাগ'),
-    blood_group: student?.blood_group || '-',
-    birth_date: student?.dob ? toBengaliDigits(student.dob) : '-',
-    dob: student?.dob ? toBengaliDigits(student.dob) : '-',
-    admission_date: student?.admission_date ? toBengaliDigits(student.admission_date) : '-',
+    department: (studentClass as any)?.department || '',
+    blood_group: student?.blood_group || '—',
+    birth_date: student?.dob ? toBengaliDigits(student.dob) : '—',
+    dob: student?.dob ? toBengaliDigits(student.dob) : '—',
+    admission_date: student?.admission_date ? toBengaliDigits(student.admission_date) : '—',
     photo_url: student?.photo_url || '',
 
-    father_name: student?.father_name || guardian?.father_name_bn || 'অভিভাবক',
-    mother_name: student?.mother_name || guardian?.mother_name_bn || 'মাতা',
-    guardian_name: (student as any)?.guardian_name || guardian?.father_name_bn || student?.father_name || 'অভিভাবক',
+    father_name: student?.father_name || guardian?.father_name_bn || '—',
+    mother_name: student?.mother_name || guardian?.mother_name_bn || '—',
+    guardian_name: (student as any)?.guardian_name || guardian?.father_name_bn || student?.father_name || '—',
     guardian_mobile: student?.guardian_mobile || guardian?.mobile || institution.phone || '',
-    present_address: student?.present_address || guardian?.address || institution.address_bn || institution.address || 'বাংলাদেশ',
-    permanent_address: student?.permanent_address || guardian?.address || institution.address_bn || institution.address || 'বাংলাদেশ',
+    present_address: student?.present_address || guardian?.address || institution.address_bn || institution.address || '—',
+    permanent_address: student?.permanent_address || guardian?.address || institution.address_bn || institution.address || '—',
 
     exam_id: activeExam?.id || '',
-    exam_name: examTitleDisplay,
-    exam_title: examTitleDisplay,
-    total_marks: liveTotalMarks,
-    final_gpa: liveGPA,
-    gpa: liveGPA,
-    final_grade: liveGrade,
-    grade: liveGrade,
-    position: liveMerit,
-    subjects: liveSubjects,
+    exam_name: isFourSemesterDoc
+      ? `৪-সেমিস্টার সমন্বিত ফলাফল (${sessionBn})`
+      : examTitleDisplay,
+    exam_title: isFourSemesterDoc
+      ? `৪-সেমিস্টার সমন্বিত ফলাফল (${sessionBn})`
+      : examTitleDisplay,
+    total_marks: isFourSemesterDoc && fourSemesterResult
+      ? fourSemesterResult.finalSummary.has_marks
+        ? `${toBengaliDigits(fourSemesterResult.finalSummary.grand_total_obtained)} / ${toBengaliDigits(fourSemesterResult.finalSummary.grand_total_full)}`
+        : 'অপ্রকাশিত'
+      : liveTotalMarks,
+    final_gpa: isFourSemesterDoc && fourSemesterResult
+      ? fourSemesterResult.finalSummary.cgpa_display
+      : liveGPA,
+    gpa: isFourSemesterDoc && fourSemesterResult
+      ? fourSemesterResult.finalSummary.cgpa_display
+      : liveGPA,
+    final_grade: isFourSemesterDoc && fourSemesterResult
+      ? fourSemesterResult.finalSummary.final_letter_grade
+      : liveGrade,
+    grade: isFourSemesterDoc && fourSemesterResult
+      ? fourSemesterResult.finalSummary.final_letter_grade
+      : liveGrade,
+    position: isFourSemesterDoc && fourSemesterResult
+      ? fourSemesterResult.finalSummary.final_merit_display
+      : liveMerit,
+    subjects: isFourSemesterDoc ? [] : liveSubjects,
+    ...(fourSemesterResult ? { four_semester_result: fourSemesterResult } : {}),
     teacher_remarks: teacherRemarks,
-    is_draft_exam: isDraftExam,
+    is_draft_exam: isFourSemesterDoc && fourSemesterResult
+      ? fourSemesterResult.finalSummary.has_any_draft
+      : isDraftExam,
     hall_room: matchingSeatingPlan?.room_no || '',
     seat_bench: seatAllocation?.seat_position || '',
-    leaving_reason: customLeavingReason || 'পারিবারিক স্থানান্তর ও জেলা পরিবর্তন',
+    leaving_reason: customLeavingReason || '',
     conduct_character: customConduct || (isMadrasa ? 'উত্তম, দ্বীনদার ও প্রশংসনীয়' : 'উত্তম, সুশৃঙ্খল ও প্রশংসনীয়'),
 
     has_invoice: Boolean(studentInvoice),
@@ -202,9 +242,9 @@ export function buildStudentDocumentPayload(
     paid_amount: paidAmt,
     paid_amount_words: numberToBengaliWords(paidAmt),
     due_amount: dueAmt,
-    payment_method: studentInvoice?.payment_method || 'ক্যাশ',
+    payment_method: studentInvoice?.payment_method || '',
     payment_date: studentInvoice?.payment_date || todayFormattedBn,
-    collected_by: studentInvoice?.collected_by || 'হিসাবরক্ষক',
+    collected_by: studentInvoice?.collected_by || '',
     month: feeMonth,
     year: toBengaliDigits(feeYear),
 

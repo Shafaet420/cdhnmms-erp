@@ -2,13 +2,16 @@ import {
   calculateCanonicalSubjectGrade,
   calculateCanonicalOverallGrade,
   compareMeritCandidates,
+  deduplicateStudentMarksBySubject,
   doesMarkMatchStudent,
   escapeSafeCsvCell,
+  findSubjectMetaForMark,
   formatBengaliOrdinal,
   resolveFullMarks,
   resolveObtainedMarks,
   resolvePassMarks,
 } from '../../../utils/examGradingEngine';
+import { normalizeBengaliDigits } from '../../../utils/numberValidation';
 
 export type ExamResultTab =
   | 'exams'
@@ -46,6 +49,7 @@ export interface TabulationRowItem {
   student: any;
   subjectBreakdown: SubjectBreakdownItem[];
   enteredCount: number;
+  requiredEnteredCount: number;
   requiredSubjectsCount: number;
   isFullyEvaluated: boolean;
   totalObtained: number;
@@ -108,7 +112,12 @@ export function computeTabulationData(params: {
   classStudents: any[];
   examMarks: any[];
   selectedExamId: string;
+  selectedClassId?: string;
   classSubjects: any[];
+  allSubjects?: any[];
+  requiredSubjectsCountOverride?: number;
+  requiredSubjectIds?: string[];
+  includeArchivedSubjects?: boolean;
   marksState: Record<string, MarkEntryRowState>;
   dirtyMarksMap: Record<string, boolean>;
   selectedSubjectId: string;
@@ -118,19 +127,37 @@ export function computeTabulationData(params: {
     classStudents,
     examMarks,
     selectedExamId,
+    selectedClassId,
     classSubjects,
+    allSubjects,
+    requiredSubjectsCountOverride,
+    requiredSubjectIds,
+    includeArchivedSubjects = true,
     marksState,
     dirtyMarksMap,
     selectedSubjectId,
     isMadrasa,
   } = params;
 
-  const requiredSubjectsCount = classSubjects.length;
+  const subjectLookupPool = allSubjects && allSubjects.length > 0 ? allSubjects : classSubjects;
+  const requiredSubjectsCount =
+    typeof requiredSubjectsCountOverride === 'number'
+      ? requiredSubjectsCountOverride
+      : classSubjects.length;
+  const requiredSubjectIdSet = new Set<string>(
+    Array.isArray(requiredSubjectIds) && requiredSubjectIds.length > 0
+      ? requiredSubjectIds.map(String)
+      : classSubjects.slice(0, requiredSubjectsCount).map((sub) => String(sub?.id || ''))
+  );
 
   const list = classStudents.map((std) => {
-    const stdMarks = examMarks.filter(
-      (m) => m.exam_id === selectedExamId && doesMarkMatchStudent(m, std)
+    const rawStdMarks = examMarks.filter(
+      (m) =>
+        m.exam_id === selectedExamId &&
+        doesMarkMatchStudent(m, std) &&
+        (!selectedClassId || !m.class_id || m.class_id === selectedClassId)
     );
+    const stdMarks = deduplicateStudentMarksBySubject(rawStdMarks);
 
     let totalObtained = 0;
     let totalFull = 0;
@@ -138,23 +165,33 @@ export function computeTabulationData(params: {
     let totalGpaPoints = 0;
     let absentCount = 0;
     let enteredCount = 0;
+    let requiredEnteredCount = 0;
 
     const subjectBreakdown: SubjectBreakdownItem[] = classSubjects.map((sub) => {
       const found = stdMarks.find((m) => m.subject_id === sub.id);
       const isDirtyLive = selectedSubjectId === sub.id && Boolean(dirtyMarksMap[std.id]);
       const rawActiveInput = isDirtyLive ? marksState[std.id] : undefined;
+      const isLiveCleared = Boolean(
+        rawActiveInput &&
+          !rawActiveInput.is_absent &&
+          (rawActiveInput.writtenText ?? '') === '' &&
+          (rawActiveInput.mcqText ?? '') === '' &&
+          (rawActiveInput.vivaText ?? '') === ''
+      );
       const activeInputHasValue = Boolean(
         rawActiveInput &&
+          !isLiveCleared &&
           (rawActiveInput.is_absent ||
             (rawActiveInput.writtenText !== undefined ? rawActiveInput.writtenText !== '' : true) ||
             (rawActiveInput.mcqText !== undefined && rawActiveInput.mcqText !== '') ||
             (rawActiveInput.vivaText !== undefined ? rawActiveInput.vivaText !== '' : true))
       );
       const activeInput = activeInputHasValue ? rawActiveInput : undefined;
-      const full = resolveFullMarks(sub, found, 100);
-      const passMarks = resolvePassMarks(full, sub.pass_marks, found?.pass_marks);
+      const effectiveFound = isLiveCleared ? undefined : found;
+      const full = resolveFullMarks(sub, effectiveFound, 100);
+      const passMarks = resolvePassMarks(full, sub.pass_marks, effectiveFound?.pass_marks);
 
-      if (!found && !activeInput) {
+      if (!effectiveFound && !activeInput) {
         return {
           subject_id: sub.id,
           subject_name: sub.name_bn || sub.name_en || 'বিষয়',
@@ -180,12 +217,15 @@ export function computeTabulationData(params: {
                 (Number(activeInput.viva) || 0)) *
                 100
             ) / 100;
-      } else if (found) {
-        isSubAbsent = Boolean(found.is_absent);
-        ob = resolveObtainedMarks(found);
+      } else if (effectiveFound) {
+        isSubAbsent = Boolean(effectiveFound.is_absent);
+        ob = resolveObtainedMarks(effectiveFound);
       }
 
       enteredCount += 1;
+      if (requiredSubjectIdSet.has(String(sub.id))) {
+        requiredEnteredCount += 1;
+      }
       totalObtained += ob;
       totalFull += full;
 
@@ -219,9 +259,22 @@ export function computeTabulationData(params: {
       if (!extraSubId || mappedSubjectIds.has(extraSubId) || seenExtraSubjects.has(extraSubId)) {
         continue;
       }
+      const extraSubMeta = findSubjectMetaForMark(extraMark, subjectLookupPool);
+      if (
+        extraSubMeta &&
+        extraSubMeta.class_id &&
+        extraSubMeta.class_id !== 'all' &&
+        selectedClassId &&
+        extraSubMeta.class_id !== selectedClassId
+      ) {
+        continue;
+      }
+      if (!extraSubMeta && !includeArchivedSubjects) {
+        continue;
+      }
       seenExtraSubjects.add(extraSubId);
-      const extraFull = resolveFullMarks(undefined, extraMark, 100);
-      const extraPass = resolvePassMarks(extraFull, undefined, extraMark?.pass_marks);
+      const extraFull = resolveFullMarks(extraSubMeta, extraMark, 100);
+      const extraPass = resolvePassMarks(extraFull, extraSubMeta?.pass_marks, extraMark?.pass_marks);
       const isExtraAbsent = Boolean(extraMark?.is_absent);
       const extraOb = resolveObtainedMarks(extraMark);
       enteredCount += 1;
@@ -248,12 +301,13 @@ export function computeTabulationData(params: {
         : getOverallGradeFromGpa(avgGpa, failCount, absentCount, enteredCount, isMadrasa);
     const isPassed = enteredCount > 0 && failCount === 0 && avgGpa >= 1.0;
     const isFullyEvaluated =
-      requiredSubjectsCount > 0 ? enteredCount >= requiredSubjectsCount : enteredCount > 0;
+      requiredSubjectsCount > 0 ? requiredEnteredCount >= requiredSubjectsCount : enteredCount > 0;
 
     return {
       student: std,
       subjectBreakdown,
       enteredCount,
+      requiredEnteredCount,
       requiredSubjectsCount,
       isFullyEvaluated,
       totalObtained,
@@ -356,6 +410,20 @@ export function exportTabulationCSV(params: {
   showToast('ট্যাবুলেশন শিট CSV এক্সপোর্ট সম্পন্ন হয়েছে।', 'success');
 }
 
+const toPdfSafeAscii = (raw: unknown, fallback: string = '-'): string => {
+  const normalized = normalizeBengaliDigits(String(raw ?? '')).trim();
+  const ascii = normalized.replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim();
+  return ascii || fallback;
+};
+
+const toPdfSafeGrade = (item: TabulationRowItem): string => {
+  if (item.enteredCount === 0) return '-';
+  if (item.absentCount >= item.enteredCount) return 'AB';
+  const letterAscii = toPdfSafeAscii(item.letter || item.grade.split(' ')[0], '');
+  if (letterAscii) return letterAscii;
+  return item.isPassed ? 'PASS' : 'F';
+};
+
 export function exportTabulationPDF(params: {
   tabulationData: TabulationRowItem[];
   selectedExam?: any;
@@ -370,22 +438,58 @@ export function exportTabulationPDF(params: {
   import('jspdf')
     .then(({ default: jsPDF }) =>
       import('jspdf-autotable').then(({ default: autoTable }) => {
-        const doc = new jsPDF('landscape');
-        doc.text(`Tabulation Sheet - ${selectedClass?.name || 'Class'} (${selectedExam?.title || 'Exam'})`, 14, 15);
-        autoTable(doc, {
-          head: [['Rank', 'Roll', 'Name', 'Total Marks', 'GPA', 'Grade', 'Status']],
-          body: tabulationData.map((item) => [
-            item.meritPosition > 0 ? item.meritPosition : '-',
-            item.student.roll_no,
-            item.student.name_en || item.student.name_bn,
-            item.enteredCount === 0 ? 'Unpublished' : `${item.totalObtained} / ${item.totalFull}`,
-            item.enteredCount === 0 ? '-' : item.gpa.toFixed(2),
-            item.enteredCount === 0 ? '-' : item.grade.split(' ')[0],
-            item.enteredCount === 0 ? 'Pending' : item.isPassed ? 'Passed' : 'Failed',
-          ]),
-          startY: 20,
+        const sampleSubjects = tabulationData[0]?.subjectBreakdown || [];
+        const useWidePaper = sampleSubjects.length > 10;
+        const doc = new jsPDF({
+          orientation: 'landscape',
+          format: useWidePaper ? 'a3' : 'a4',
         });
-        doc.save(`tabulation_${selectedClass?.name || 'class'}.pdf`);
+        const classLabel = toPdfSafeAscii(
+          selectedClass?.name_en || selectedClass?.name || selectedClass?.id,
+          'Class'
+        );
+        const examLabel = toPdfSafeAscii(
+          selectedExam?.title || selectedExam?.exam_type || selectedExam?.id,
+          'Exam'
+        );
+        const subjectHeaders = sampleSubjects.map((sub, idx) =>
+          toPdfSafeAscii(sub.subject_name, `S${idx + 1}`).slice(0, useWidePaper ? 8 : 10)
+        );
+
+        doc.setFontSize(12);
+        doc.text(`Tabulation Sheet - ${classLabel} (${examLabel})`, 14, 15);
+        autoTable(doc, {
+          head: [['Rank', 'Roll', 'Student', ...subjectHeaders, 'Total', 'GPA', 'Grade', 'Status']],
+          body: tabulationData.map((item) => {
+            const studentIdAscii = toPdfSafeAscii(item.student?.student_id || item.student?.id, '');
+            const studentLabel = toPdfSafeAscii(
+              item.student?.name_en,
+              studentIdAscii ? `ID ${studentIdAscii}` : `Roll ${toPdfSafeAscii(item.student?.roll_no, '-')}`
+            );
+            const subCells = sampleSubjects.map((_, idx) => {
+              const s = item.subjectBreakdown?.[idx];
+              if (!s || s.is_unpublished) return '-';
+              if (s.is_absent) return 'AB';
+              return toPdfSafeAscii(s.obtained_marks, '-');
+            });
+            return [
+              item.meritPosition > 0 ? String(item.meritPosition) : '-',
+              toPdfSafeAscii(item.student?.roll_no, '-'),
+              studentLabel,
+              ...subCells,
+              item.enteredCount === 0 ? 'Pending' : `${item.totalObtained}/${item.totalFull}`,
+              item.enteredCount === 0 ? '-' : item.gpa.toFixed(2),
+              toPdfSafeGrade(item),
+              item.enteredCount === 0 ? 'Pending' : item.isPassed ? 'Passed' : 'Failed',
+            ];
+          }),
+          startY: 20,
+          styles: {
+            fontSize: sampleSubjects.length > 12 ? 6.5 : sampleSubjects.length > 8 ? 7 : 8,
+            cellPadding: useWidePaper ? 1.5 : 2,
+          },
+        });
+        doc.save(`tabulation_${classLabel.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
         showToast('ট্যাবুলেশন শিট PDF এক্সপোর্ট সম্পন্ন হয়েছে।', 'success');
       })
     )

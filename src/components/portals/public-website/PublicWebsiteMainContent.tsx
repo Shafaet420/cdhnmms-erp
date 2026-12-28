@@ -156,6 +156,7 @@ export const PublicWebsiteMainContent: React.FC<PublicWebsiteMainContentProps> =
             totalSeats={totalSeats}
             exams={exams}
             examMarks={examMarks}
+            subjects={instSubjects?.length ? instSubjects : subjects}
             setActiveTab={setActiveTab}
             setSelectedPublicNotice={setSelectedPublicNotice}
             onOpenVerifyModal={onOpenVerifyModal}

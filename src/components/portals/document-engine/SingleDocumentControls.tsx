@@ -436,9 +436,11 @@ export const SingleDocumentControls: React.FC<SingleDocumentControlsProps> = ({
               </div>
               <div className="text-right">
                 <span className="px-2 py-0.5 bg-emerald-500 text-emerald-950 font-black rounded-md text-[10px]">
-                  GPA: {liveDocumentData.final_gpa} ({liveDocumentData.final_grade})
+                  {selectedDocOption.id === 'four-semester-result' ? 'CGPA' : 'GPA'}: {liveDocumentData.final_gpa} ({liveDocumentData.final_grade})
                 </span>
-                <span className="text-[10px] text-emerald-200 block mt-0.5">মেধা: {liveDocumentData.position}</span>
+                <span className="text-[10px] text-emerald-200 block mt-0.5">
+                  {selectedDocOption.id === 'four-semester-result' ? 'চূড়ান্ত মেধাক্রম' : 'মেধা'}: {liveDocumentData.position}
+                </span>
               </div>
             </div>
           )}

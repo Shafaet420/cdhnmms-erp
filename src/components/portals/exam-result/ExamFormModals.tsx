@@ -151,6 +151,7 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
                     <option value="Term-1">Term-1 (১ম টার্ম / অর্ধবার্ষিক)</option>
                     <option value="Term-2">Term-2 (২য় টার্ম)</option>
                     <option value="Term-3">Term-3 (৩য় টার্ম)</option>
+                    <option value="Term-4">Term-4 (৪র্থ টার্ম)</option>
                     <option value="Annual">Annual (বার্ষিক পরীক্ষা)</option>
                     <option value="Monthly">Monthly Test</option>
                   </select>
@@ -213,11 +214,16 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
                     showToast('সমাপ্তির তারিখ শুরুর তারিখের আগে হতে পারবে না।', 'warning');
                     return;
                   }
+                  const instId = institution?.id;
+                  if (!instId) {
+                    showToast('প্রতিষ্ঠানের তথ্য লোড হয়নি। অনুগ্রহ করে পেজ রিলোড করুন।', 'error');
+                    return;
+                  }
                   const sess = newExamSession.trim() || institution?.current_session || new Date().getFullYear().toString();
                   setIsSubmittingExam(true);
                   try {
                     const created = await addExam({
-                      institution_id: institution?.id || 'inst-001',
+                      institution_id: instId,
                       title: newExamTitleEn.trim() || newExamTitleBn.trim(),
                       title_bn: newExamTitleBn.trim(),
                       academic_session: sess,
@@ -304,6 +310,7 @@ export const ExamFormModals: React.FC<ExamFormModalsProps> = ({
                     <option value="Term-1">Term-1 (১ম টার্ম / অর্ধবার্ষিক)</option>
                     <option value="Term-2">Term-2 (২য় টার্ম)</option>
                     <option value="Term-3">Term-3 (৩য় টার্ম)</option>
+                    <option value="Term-4">Term-4 (৪র্থ টার্ম)</option>
                     <option value="Annual">Annual (বার্ষিক পরীক্ষা)</option>
                     <option value="Monthly">Monthly Test</option>
                   </select>

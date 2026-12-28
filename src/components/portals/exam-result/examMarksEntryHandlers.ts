@@ -6,12 +6,22 @@ export function buildMarksHydrationMap(params: {
   classStudents: Student[];
   examMarks: ExamMarkItem[];
   selectedExamId: string;
+  selectedClassId?: string;
   selectedSubjectId: string;
   isScopeChanged: boolean;
   dirtyMarks: Record<string, boolean>;
   prevMarks: Record<string, MarkEntryRowState>;
 }): Record<string, MarkEntryRowState> {
-  const { classStudents, examMarks, selectedExamId, selectedSubjectId, isScopeChanged, dirtyMarks, prevMarks } = params;
+  const {
+    classStudents,
+    examMarks,
+    selectedExamId,
+    selectedClassId,
+    selectedSubjectId,
+    isScopeChanged,
+    dirtyMarks,
+    prevMarks,
+  } = params;
   const next: Record<string, MarkEntryRowState> = {};
 
   classStudents.forEach((s) => {
@@ -19,12 +29,20 @@ export function buildMarksHydrationMap(params: {
       next[s.id] = prevMarks[s.id];
       return;
     }
-    const existing = examMarks.find(
-      (m) =>
+    let existing: ExamMarkItem | undefined;
+    for (let i = examMarks.length - 1; i >= 0; i--) {
+      const m = examMarks[i];
+      if (
+        m &&
         m.exam_id === selectedExamId &&
         m.subject_id === selectedSubjectId &&
+        (!selectedClassId || !m.class_id || m.class_id === selectedClassId) &&
         doesMarkMatchStudent(m, s)
-    );
+      ) {
+        existing = m;
+        break;
+      }
+    }
     if (existing) {
       const w = Math.round((Number(existing.written_marks) || 0) * 100) / 100;
       const m = Math.round((Number(existing.mcq_marks) || 0) * 100) / 100;
@@ -93,12 +111,14 @@ export function buildClearedMarksState(params: {
   classStudents: Student[];
   examMarks: ExamMarkItem[];
   selectedExamId: string;
+  selectedClassId?: string;
   selectedSubjectId: string;
 }): { next: Record<string, MarkEntryRowState>; nextDirty: Record<string, boolean> } {
   const next = buildMarksHydrationMap({
     classStudents: params.classStudents,
     examMarks: params.examMarks,
     selectedExamId: params.selectedExamId,
+    selectedClassId: params.selectedClassId,
     selectedSubjectId: params.selectedSubjectId,
     isScopeChanged: true,
     dirtyMarks: {},

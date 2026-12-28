@@ -17,12 +17,10 @@ import {
 } from '../../types';
 import {
   initialSMSQueue,
-  initialPaymentGateways,
   initialSMSGateways,
   generateDefaultGatewaysForInstitution,
 } from '../../mock/initialData';
 import { AddAuditLogFn } from './types';
-import { formatDynamicInstitutionCode3, normalizeStudentIdYear } from '../../utils/studentIdGenerator';
 import {
   hasActiveServerWebPush,
   triggerForegroundDeviceNotification,
@@ -125,15 +123,13 @@ export function useCommunicationGatewayModule({
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const hasMultiInst = parsed.some((g: any) => g.institution_id && g.institution_id !== 'inst-001');
-          if (hasMultiInst) return stripSecrets(parsed);
-          const inst001Items = parsed.map((g: any) => ({ ...g, institution_id: g.institution_id || 'inst-001' }));
-          const others = initialPaymentGateways.filter((g) => g.institution_id !== 'inst-001');
-          return stripSecrets([...inst001Items, ...others]);
+          return stripSecrets(
+            parsed.map((g: any) => ({ ...g, institution_id: g.institution_id || 'inst-001' }))
+          );
         }
       } catch {}
     }
-    return stripSecrets(initialPaymentGateways);
+    return [];
   });
 
   const sanitizeSmsListForLocalCache = useCallback((list: SMSGatewayConfig[]): SMSGatewayConfig[] => {
@@ -773,73 +769,12 @@ export function useCommunicationGatewayModule({
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((n: any) => !String(n?.id || '').startsWith('notif-seed-'));
+        }
       } catch {}
     }
-    const today = new Date().toISOString().split('T')[0];
-    const seedInstId = activeInstitutionId || institution.id || 'inst-001';
-    const instCode3 = formatDynamicInstitutionCode3(seedInstId);
-    const seedYear = normalizeStudentIdYear(institution.current_session);
-    return [
-      {
-        id: 'notif-seed-01',
-        institution_id: seedInstId,
-        target_portal: 'student_guardian',
-        recipient_id: `STD-${instCode3}-${seedYear}-001`,
-        recipient_name: 'শিক্ষার্থী (রোল: ০১)',
-        recipient_mobile: institution.phone || '',
-        title: 'হাজিরা নিশ্চিতকরণ (ডিভাইস পাঞ্চ)',
-        message:
-          `আপনার সন্তান (রোল: ০১) আজ সকাল ০৮:১০ এ ${institution.name_bn || 'ক্যাম্পাসে'} প্রবেশ করেছে এবং কার্ড পাঞ্চ সফল হয়েছে।`,
-        type: 'attendance_punch',
-        timestamp: '০৮:১০ AM',
-        created_at: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
-        is_read: false,
-        meta: {
-          person_type: 'student',
-          status: 'present',
-          method: 'Card Punch',
-          in_time: '08:10 AM',
-          date: today,
-          deviceName: 'Main Gate ZKTeco',
-          roll_no: '০১',
-        },
-      },
-      {
-        id: 'notif-seed-02',
-        institution_id: seedInstId,
-        target_portal: 'teacher',
-        recipient_id: `TCH-${instCode3}-${seedYear}-001`,
-        recipient_name: institution.principal_name || 'সিনিয়র শিক্ষক',
-        recipient_mobile: institution.phone || '',
-        title: 'শিক্ষক উপস্থিতি নিশ্চিতকরণ (বায়োমেট্রিক ফিঙ্গারপ্রিন্ট)',
-        message:
-          `শ্রদ্ধেয় ${institution.principal_name || 'শিক্ষক'}, আপনার প্রাতঃকালীন ডিজিটাল হাজিরা গৃহীত হয়েছে। সময়: ০৭:৫৫ AM।`,
-        type: 'attendance_punch',
-        timestamp: '০৭:৫৫ AM',
-        created_at: new Date(Date.now() - 1000 * 60 * 60).toISOString(),
-        is_read: false,
-        meta: {
-          person_type: 'teacher',
-          status: 'present',
-          method: 'Fingerprint',
-          in_time: '07:55 AM',
-          date: today,
-          deviceName: 'Faculty Gate ZKTeco',
-        },
-      },
-      {
-        id: 'notif-seed-03',
-        institution_id: seedInstId,
-        target_portal: 'admin',
-        title: 'ডিজিটাল হাজিরা ও ভর্তি সিঙ্ক সম্পন্ন',
-        message: 'আজকের ক্লাসের শিক্ষার্থীদের প্রবেশ ও নোটিশ বোর্ড সফলভাবে হালনাগাদ করা হয়েছে।',
-        type: 'system',
-        timestamp: '০৮:১৫ AM',
-        created_at: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
-        is_read: false,
-      },
-    ];
+    return [];
   });
 
   const playBiometricBeep = useCallback((type: 'success' | 'alert' = 'success') => {

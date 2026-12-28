@@ -151,10 +151,15 @@ export function useExamLifecycleSubModule({
     if (!target) return false;
     if (!checkTenantAccess(target.institution_id, 'সম্পাদনা')) return false;
     const targetInstId = target.institution_id || currentInstId;
+    const patchPayload: Partial<Exam> = {
+      ...updated,
+      ...(updated.title_bn !== undefined || updated.title !== undefined
+        ? { title_bn: updated.title_bn || updated.title || target.title_bn }
+        : {}),
+    };
     const mergedExam = {
       ...target,
-      ...updated,
-      title_bn: updated.title_bn || updated.title || target.title_bn,
+      ...patchPayload,
     };
     const prevSnapshot = exams;
     setExams((prev) => {
@@ -171,7 +176,7 @@ export function useExamLifecycleSubModule({
         method: 'PUT',
         institution_id: targetInstId,
         summary_bn: `পরীক্ষা আপডেট: ${mergedExam.title_bn || mergedExam.title || id}`,
-        payload: mergedExam,
+        payload: patchPayload,
       });
       showToast('অফলাইন মোডে পরীক্ষার তথ্য সংরক্ষিত হয়েছে। অনলাইনে এলে অটো সিঙ্ক হবে।', 'info');
       return true;
@@ -187,7 +192,7 @@ export function useExamLifecycleSubModule({
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(mergedExam),
+          body: JSON.stringify(patchPayload),
         },
         targetInstId
       );
@@ -272,7 +277,7 @@ export function useExamLifecycleSubModule({
           item_type: 'exam',
           item_id: target.id,
           item_name: target.title_bn || target.title,
-          item_subtext: `${target.academic_year || ''} • ${target.exam_type || ''}`,
+          item_subtext: `${target.academic_session || (target as any).academic_year || ''} • ${target.exam_type || ''}`,
           item_data: {
             ...target,
             _deleted_marks: relatedMarks,
@@ -465,6 +470,7 @@ export function useExamLifecycleSubModule({
     const targetInst = target.institution_id || currentInstId || 'inst-001';
 
     const prevExams = exams;
+    const prevMarks = examMarks;
     setExams((prev) => {
       const next = prev.map((e) =>
         e.id === examId && (e.institution_id || 'inst-001') === targetInst
@@ -473,6 +479,15 @@ export function useExamLifecycleSubModule({
       );
       safeStorage.setItem('cdhnms_exams', JSON.stringify(next));
       return next;
+    });
+    setExamMarks((prev) => {
+      const updated = prev.map((m) =>
+        m.exam_id === examId && (m.institution_id || 'inst-001') === targetInst
+          ? { ...m, is_locked: true }
+          : m
+      );
+      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(updated));
+      return updated;
     });
 
     try {
@@ -488,7 +503,9 @@ export function useExamLifecycleSubModule({
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
         setExams(prevExams);
+        setExamMarks(prevMarks);
         safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+        safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
         showToast(errJson?.error || 'ফলাফল প্রকাশ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।', 'error');
         return false;
       }
@@ -508,7 +525,9 @@ export function useExamLifecycleSubModule({
     } catch (err) {
       console.warn('API sync failed:', err);
       setExams(prevExams);
+      setExamMarks(prevMarks);
       safeStorage.setItem('cdhnms_exams', JSON.stringify(prevExams));
+      safeStorage.setItem('cdhnms_exam_marks', JSON.stringify(prevMarks));
       showToast('সার্ভারের সাথে সংযোগ ব্যর্থ হওয়ায় ফলাফল প্রকাশ রোলব্যাক করা হয়েছে।', 'error');
       return false;
     }

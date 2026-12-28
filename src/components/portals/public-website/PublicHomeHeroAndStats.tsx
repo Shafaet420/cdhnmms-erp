@@ -18,6 +18,7 @@ interface PublicHomeHeroAndStatsProps {
   totalSeats: number;
   exams: any[];
   examMarks: any[];
+  subjects?: any[];
   setActiveTab: (tab: PublicWebsiteTab) => void;
   setSelectedPublicNotice: (notice: any) => void;
   onOpenVerifyModal: () => void;
@@ -38,6 +39,7 @@ export const PublicHomeHeroAndStats: React.FC<PublicHomeHeroAndStatsProps> = ({
   totalSeats,
   exams,
   examMarks,
+  subjects,
   setActiveTab,
   setSelectedPublicNotice,
   onOpenVerifyModal,
@@ -66,6 +68,7 @@ export const PublicHomeHeroAndStats: React.FC<PublicHomeHeroAndStatsProps> = ({
         totalSeats={totalSeats}
         exams={exams}
         examMarks={examMarks}
+        subjects={subjects}
         setActiveTab={setActiveTab}
         setSelectedPublicNotice={setSelectedPublicNotice}
         onOpenVerifyModal={onOpenVerifyModal}

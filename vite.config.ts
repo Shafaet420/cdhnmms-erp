@@ -151,6 +151,7 @@ export default defineConfig(() => {
       ],
     },
     build: {
+      reportCompressedSize: false,
       chunkSizeWarningLimit: 1600,
       rollupOptions: {
         output: {

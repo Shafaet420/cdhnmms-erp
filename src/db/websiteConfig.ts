@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { initialWebsiteConfig, initialInstitutions } from '../mock/initialData.ts';
+import { initialWebsiteConfig } from '../mock/initialData.ts';
 import { resolveInstitutionNumericId, resolveInstitutionStringId } from './tenant.ts';
 import { getInstitutionRawById, getInstitutionsRaw, updateInstitutionDb } from './institutions.ts';
 import { withKeyLock } from '../server/concurrencyLock.ts';
@@ -15,9 +15,12 @@ export function buildDefaultWebsiteConfigForInstitution(inst: any) {
   const inst001Slides = Array.isArray(initialWebsiteConfig?.banner_slides)
     ? initialWebsiteConfig.banner_slides
     : [];
+  const defaultHeroImg =
+    initialWebsiteConfig.hero_banner_image ||
+    'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80';
   const heroImg =
     inst.id === 'inst-001'
-      ? initialWebsiteConfig.hero_banner_image
+      ? defaultHeroImg
       : inst.id === 'inst-002'
       ? 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200&auto=format&fit=crop&q=80'
       : inst.id === 'inst-003'
@@ -26,7 +29,7 @@ export function buildDefaultWebsiteConfigForInstitution(inst: any) {
       ? 'https://images.unsplash.com/photo-1503676260728-1c00da094a0b?w=1200&auto=format&fit=crop&q=80'
       : inst.id === 'inst-005'
       ? 'https://images.unsplash.com/photo-1581092918056-0c4c3acd3789?w=1200&auto=format&fit=crop&q=80'
-      : 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=1200&auto=format&fit=crop&q=80';
+      : defaultHeroImg;
 
   const slide2Img =
     (inst.id === 'inst-001' && inst001Slides[1]?.image_url) ||
@@ -166,8 +169,7 @@ export async function getWebsiteConfig(tenantId?: string | number) {
       return memoryWebsiteConfigs[instId];
     }
   }
-  const seedInst = initialInstitutions.find((i) => i.id === instId);
-  return memoryWebsiteConfigs[instId] || (seedInst ? buildDefaultWebsiteConfigForInstitution(seedInst) : initialWebsiteConfig);
+  return memoryWebsiteConfigs[instId] || initialWebsiteConfig;
 }
 
 export async function getAllWebsiteConfigs() {
@@ -195,12 +197,7 @@ export async function getAllWebsiteConfigs() {
           : liveDefault;
     }
   } catch {
-    // Fallback to persisted memoryWebsiteConfigs + seed defaults
-    for (const inst of initialInstitutions) {
-      if (!result[inst.id]) {
-        result[inst.id] = buildDefaultWebsiteConfigForInstitution(inst);
-      }
-    }
+    // Keep persisted memoryWebsiteConfigs on transient lookup error
   }
   return result;
 }

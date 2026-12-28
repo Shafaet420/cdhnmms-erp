@@ -280,7 +280,7 @@ export const ExamTabulationTab: React.FC<ExamTabulationTabProps> = ({
                             className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 no-print"
                             title="সব বিষয়ের নম্বর এখনো এন্ট্রি হয়নি"
                           >
-                            আংশিক ({item.enteredCount}/{item.requiredSubjectsCount})
+                            আংশিক ({item.requiredEnteredCount ?? item.enteredCount}/{item.requiredSubjectsCount})
                           </span>
                         )}
                       </div>

@@ -67,6 +67,16 @@ export const DOCUMENT_OPTIONS: DocTypeOption[] = [
     description: 'বিষয়ভিত্তিক প্রাপ্ত নম্বর, জিপিএ ও মেধা অবস্থান সহ',
     badge: 'A4 Sheet',
   },
+  {
+    id: 'four-semester-result',
+    name_bn: '৪-সেমিস্টার সমন্বিত ফলাফলপত্র (4-Semester Transcript)',
+    name_en: '4-Semester Combined Transcript',
+    rendererDocType: '4-Semester Result Sheet',
+    category: 'exam_result',
+    recipientType: 'student',
+    description: 'একটি A4 পেপারে ৪ সেমিস্টারের গ্রেড, পয়েন্ট, CGPA ও চূড়ান্ত মেধাক্রম',
+    badge: 'A4 Landscape',
+  },
 
   // 3. Certificates
   {

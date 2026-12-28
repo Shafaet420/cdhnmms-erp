@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { initialInstitutions, initialNotices, initialNewsEvents, initialGallery, initialVideoGallery, initialDownloads } from '../../mock/initialData.ts';
+import { initialNotices, initialNewsEvents, initialGallery, initialVideoGallery, initialDownloads } from '../../mock/initialData.ts';
 import { resolveInstitutionStringId } from '../tenant.ts';
 import { loadCollectionSync, persistCollectionAsync } from '../persistentStore.ts';
 import { isSqlConfigured, handleSqlWriteError } from '../index.ts';
@@ -135,9 +135,8 @@ export function normalizeNoticeRow(r: any) {
     : (typeof meta.institution_id === 'string' && meta.institution_id.startsWith('inst-'))
       ? meta.institution_id
       : resolveInstitutionStringId(Number(instNum) || 1);
-  const instObj = initialInstitutions.find(i => i.id === instStr);
-  const instPrefix = instObj?.code ? instObj.code.split('-')[0] : (instStr === 'inst-001' ? 'চদহ' : 'INST');
-  const instSession = instObj?.current_session || String(new Date().getFullYear());
+  const instPrefix = 'INST';
+  const instSession = String(new Date().getFullYear());
   const rawDate = meta.publish_date || r.publish_date || r.publishDate;
   let formattedDate = new Date().toISOString().split('T')[0];
   if (rawDate) {
@@ -182,7 +181,6 @@ export function normalizeEventRow(r: any) {
     : (typeof meta.institution_id === 'string' && meta.institution_id.startsWith('inst-'))
       ? meta.institution_id
       : resolveInstitutionStringId(Number(instNum) || 1);
-  const instObj = initialInstitutions.find(i => i.id === instStr);
   const rawDate = meta.date || r.date || r.event_date || r.eventDate;
   let formattedDate = new Date().toISOString().split('T')[0];
   if (rawDate) {
@@ -207,7 +205,7 @@ export function normalizeEventRow(r: any) {
     summary: r.summary || meta.summary || descVal,
     content: descVal,
     description: descVal,
-    location: r.location || meta.location || (instObj?.name_bn ? `${instObj.name_bn} ক্যাম্পাস` : 'প্রতিষ্ঠান ক্যাম্পাস'),
+    location: r.location || meta.location || 'প্রতিষ্ঠান ক্যাম্পাস',
     image_url: r.image_url || meta.image_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&auto=format&fit=crop&q=80',
     is_published: r.is_published !== false && meta.is_published !== false,
   };

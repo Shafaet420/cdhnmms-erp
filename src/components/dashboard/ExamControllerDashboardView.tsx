@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 
 import { getExamPermissions } from '../../utils/examRoleGuards';
+import { isMadrasaCategory } from '../../utils/institutionCategory';
 
 export const ExamControllerDashboardView: React.FC = () => {
   const { setCurrentView, showToast, institution, currentUserRole, currentUserRoles } = useERP();
@@ -29,7 +30,7 @@ export const ExamControllerDashboardView: React.FC = () => {
   const { canManageExamsAndLock: canLock, canPublishUnlockDeletePromote: canUnlock } =
     getExamPermissions(currentUserRole, currentUserRoles);
 
-  const isMadrasa = !institution?.category || ['Qaumi_Madrasa', 'Alia_Madrasa', 'Noorani_Hafizia', 'madrasa_nurani', 'madrasa_qawmi', 'madrasa_hifz', 'islamic_academy'].includes(institution.category);
+  const isMadrasa = isMadrasaCategory(institution?.category);
 
   const activeExams = exams.filter((e) => e.status === 'Ongoing' || e.status === 'Marks Locked');
 

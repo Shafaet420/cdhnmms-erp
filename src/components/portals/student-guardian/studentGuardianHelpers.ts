@@ -1,8 +1,11 @@
 import {
   calculateCanonicalOverallGrade,
   calculateCanonicalSubjectGrade,
+  deduplicateStudentMarksBySubject,
+  findSubjectMetaForMark,
   formatBengaliOrdinal,
   resolveFullMarks,
+  resolveHistoricalExamClassId,
   resolveObtainedMarks,
   resolvePassMarks,
 } from '../../../utils/examGradingEngine';
@@ -208,8 +211,10 @@ export const buildStudentMarksheetSummary = (params: {
 }): StudentMarksheetSummary => {
   const { student, stdMarks, subjects, resultSummaries, selectedExamId, isMadrasa = false } = params;
 
+  const dedupedMarks = deduplicateStudentMarksBySubject(stdMarks || []);
+  const effectiveClassId = resolveHistoricalExamClassId(dedupedMarks, student);
   const classCurriculum = (subjects || []).filter(
-    (s) => !s.class_id || s.class_id === 'all' || s.class_id === student?.class_id
+    (s) => !s.class_id || s.class_id === 'all' || s.class_id === effectiveClassId
   );
 
   let totalObtained = 0;
@@ -257,19 +262,21 @@ export const buildStudentMarksheetSummary = (params: {
   };
 
   const usedMarkIds = new Set<string>();
+  const usedSubjectKeys = new Set<string>();
   const subjectsData: any[] = classCurriculum.map((sub) => {
-    const matched = stdMarks.find(
+    const matched = dedupedMarks.find(
       (m) =>
         m.subject_id === sub.id ||
         (m.subject_name && (m.subject_name === sub.name_bn || m.subject_name === sub.name_en))
     );
     if (matched) {
       usedMarkIds.add(matched.id);
+      if (matched.subject_id) usedSubjectKeys.add(String(matched.subject_id));
       return evaluateStudentMark(matched, sub);
     }
     return {
       subject_name: sub.name_bn || sub.name_en || 'বিষয়',
-      full_marks: Number(sub.full_marks || 100) || 100,
+      full_marks: resolveFullMarks(sub, undefined, 100),
       obtained_marks: 'অপ্রকাশিত',
       grade: '-',
       gpa: '-',
@@ -277,9 +284,11 @@ export const buildStudentMarksheetSummary = (params: {
     };
   });
 
-  stdMarks.forEach((m) => {
-    if (!usedMarkIds.has(m.id)) {
-      subjectsData.push(evaluateStudentMark(m));
+  dedupedMarks.forEach((m) => {
+    const subKey = String(m.subject_id || '');
+    if (!usedMarkIds.has(m.id) && (!subKey || !usedSubjectKeys.has(subKey))) {
+      if (subKey) usedSubjectKeys.add(subKey);
+      subjectsData.push(evaluateStudentMark(m, findSubjectMetaForMark(m, subjects)));
     }
   });
 

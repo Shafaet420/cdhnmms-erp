@@ -1,4 +1,4 @@
-import { ExamMarkItem, Student, StudentResultSummary } from '../../../types';
+import { Exam, ExamMarkItem, Student, StudentResultSummary } from '../../../types';
 import {
   compareMeritCandidates,
   doesMarkMatchStudent,
@@ -10,7 +10,8 @@ export function computeResultSummaries(
   students: Student[],
   manualResultSummaries: StudentResultSummary[],
   subjects?: any[],
-  isMadrasa = false
+  isMadrasa = false,
+  exams?: Exam[]
 ): StudentResultSummary[] {
   // Pre-index students per tenant by both primary id and student_id code for O(1) lookup
   const studentByInstKey = new Map<string, Student>();
@@ -109,20 +110,60 @@ export function computeResultSummaries(
   const computed: Array<StudentResultSummary & { institution_id?: string }> = [];
   const computedKeys = new Set<string>();
 
+  const subjectById = new Map<string, any>();
+  (subjects || []).forEach((sub: any) => {
+    if (sub?.id) subjectById.set(String(sub.id), sub);
+  });
+  const hasExamMetadata = Array.isArray(exams) && exams.length > 0;
+  const lockedOrPublishedExamIds = new Set<string>();
+  (exams || []).forEach((ex: any) => {
+    if (ex?.status === 'Marks Locked' || ex?.status === 'Published' || ex?.approved_by_principal) {
+      if (ex?.id) lockedOrPublishedExamIds.add(String(ex.id));
+    }
+  });
+
   groupedByExamClass.forEach((entries) => {
     const sampleClassId = entries[0]?.classId || '';
-    const requiredSubjectsCount = (subjects || []).filter(
+    const classRequiredSubjects = (subjects || []).filter(
       (sub: any) => !sub?.class_id || sub.class_id === 'all' || String(sub.class_id) === sampleClassId
-    ).length;
+    );
+    const requiredSubjectsCount = classRequiredSubjects.length;
+    const requiredSubjectIds = new Set(classRequiredSubjects.map((sub: any) => String(sub?.id || '')));
 
     const evaluated = entries.map((entry) => {
+      const includeArchived = !hasExamMetadata || lockedOrPublishedExamIds.has(String(entry.examId));
+      const scopedEntryMarks =
+        subjectById.size > 0
+          ? entry.marks.filter((m) => {
+              const subId = String(m?.subject_id || '');
+              const meta = subId ? subjectById.get(subId) : undefined;
+              if (
+                meta &&
+                meta.class_id &&
+                meta.class_id !== 'all' &&
+                sampleClassId &&
+                sampleClassId !== 'unknown' &&
+                String(meta.class_id) !== sampleClassId
+              ) {
+                return false;
+              }
+              if (!meta && !includeArchived) {
+                return false;
+              }
+              return true;
+            })
+          : entry.marks;
+
       const agg = evaluateStudentMarksAggregate({
-        marks: entry.marks,
+        marks: scopedEntryMarks,
         subjects,
         isMadrasa,
       });
+      const requiredEnteredCount = scopedEntryMarks.filter((m) =>
+        requiredSubjectIds.has(String(m?.subject_id || ''))
+      ).length;
       const isFullyEvaluated =
-        requiredSubjectsCount > 0 ? agg.enteredCount >= requiredSubjectsCount : agg.enteredCount > 0;
+        requiredSubjectsCount > 0 ? requiredEnteredCount >= requiredSubjectsCount : agg.enteredCount > 0;
 
       return {
         ...entry,

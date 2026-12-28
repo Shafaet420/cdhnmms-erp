@@ -77,7 +77,7 @@ export const ExamResultManagement: React.FC = () => {
           institution={s.institution}
           exams={s.exams}
           classes={s.classes}
-          classSubjects={s.classSubjects}
+          classSubjects={s.tabulationSubjects}
           selectedExamId={s.selectedExamId}
           setSelectedExamId={(id) => s.requestScopeChange('exam', id)}
           selectedClassId={s.selectedClassId}
@@ -94,8 +94,7 @@ export const ExamResultManagement: React.FC = () => {
           institution={s.institution}
           exams={s.exams}
           setCurrentView={s.setCurrentView}
-          setSelectedExamId={s.setSelectedExamId}
-          setActiveTab={s.setActiveTab}
+          onOpenMarksEntry={(examId) => s.requestScopeChange('exam_marks', examId)}
           onOpenAddExamModal={() => s.setShowAddExamModal(true)}
           onOpenEditExam={s.handleOpenEditExam}
           lockExamResults={s.lockExamResults}
@@ -123,6 +122,7 @@ export const ExamResultManagement: React.FC = () => {
           isExamLocked={s.isExamLocked}
           canEnterMarks={s.canEnterRemarksForCurrentClass}
           tabulationData={s.tabulationData}
+          draftRemarks={s.draftRemarks}
           getActiveRemarkValue={s.getActiveRemarkValue}
           setDraftRemarks={s.setDraftRemarks}
           saveExamRemark={s.saveExamRemark}
@@ -152,12 +152,14 @@ export const ExamResultManagement: React.FC = () => {
         onClose={() => s.setShowMarksheetModal(false)}
         selectedStudentForMarksheet={s.selectedStudentForMarksheet}
         selectedExamId={s.selectedExamId}
+        selectedClassId={s.selectedClassId}
         selectedSubjectId={s.selectedSubjectId}
         exams={s.exams}
         classes={s.classes}
         subjects={s.subjects}
         examMarks={s.examMarks}
         resultSummaries={s.resultSummaries}
+        tabulationData={s.tabulationData}
         marksState={s.marksState}
         dirtyMarksMap={s.dirtyMarksMap}
         isMadrasa={s.isMadrasa}

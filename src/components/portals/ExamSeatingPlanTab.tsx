@@ -104,7 +104,9 @@ export const ExamSeatingPlanTab: React.FC = () => {
       students.filter(
         (s) =>
           selectedClassIds.includes(s.class_id) &&
-          (!s.status || String(s.status).toLowerCase() === 'active')
+          (!s.status ||
+            String(s.status).trim().toLowerCase() === 'active' ||
+            String(s.status).trim() === 'সক্রিয়')
       ).length,
     [students, selectedClassIds]
   );
@@ -162,8 +164,10 @@ export const ExamSeatingPlanTab: React.FC = () => {
       return;
     }
 
-    generateSeatingPlan(targetExamId, roomsConfig, selectedClassIds);
-    setShowGenerateModal(false);
+    const generated = generateSeatingPlan(targetExamId, roomsConfig, selectedClassIds);
+    if (Array.isArray(generated) && generated.length > 0) {
+      setShowGenerateModal(false);
+    }
   };
 
   const handleOpenPrint = (plan: ExamSeatingPlan, type: 'gate_notice' | 'bench_stickers') => {

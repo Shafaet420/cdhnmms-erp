@@ -43,12 +43,50 @@ const MiniTemplateThumbnail: React.FC<{
   secondaryColor: string;
   accentColor: string;
 }> = ({ tpl, institution, useBrandColors, primaryColor, secondaryColor, accentColor }) => {
+  const [logoBroken, setLogoBroken] = useState(false);
+  const rawLogo = institution?.logo_url || '';
+  const safeLogoUrl = rawLogo && isSafeClientUrl(rawLogo, true) ? rawLogo : '';
+
+  useEffect(() => {
+    setLogoBroken(false);
+  }, [safeLogoUrl]);
+
   const p = resolveIdCardPalette(tpl.id, institution, {
     useBrandColors,
     primaryColor,
     secondaryColor,
     accentColor,
   });
+
+  const initialChar = Array.from((institution?.name_bn || 'ম').trim())[0] || 'ম';
+  const showLogoImg = Boolean(safeLogoUrl) && !logoBroken;
+
+  const miniLogo = (onDark = true) => (
+    <div
+      className="w-3 h-3 rounded-full shrink-0 flex items-center justify-center overflow-hidden border relative z-10"
+      style={{
+        backgroundColor: showLogoImg ? '#ffffff' : onDark ? 'rgba(255,255,255,0.94)' : p.primary,
+        borderColor: p.goldFoil,
+      }}
+    >
+      {showLogoImg ? (
+        <img
+          src={safeLogoUrl}
+          alt=""
+          className="w-full h-full object-contain"
+          referrerPolicy="no-referrer"
+          onError={() => setLogoBroken(true)}
+        />
+      ) : (
+        <span
+          className="text-[5.5px] font-extrabold leading-none"
+          style={{ color: onDark ? p.primary : '#ffffff' }}
+        >
+          {initialChar}
+        </span>
+      )}
+    </div>
+  );
 
   const miniStarSvg = (
     <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-25" viewBox="0 0 40 40" aria-hidden="true">
@@ -83,9 +121,12 @@ const MiniTemplateThumbnail: React.FC<{
                 <div className="w-5 h-1 rounded relative z-10" style={{ backgroundColor: p.goldFoil }} />
               </div>
               <div className="flex-1 p-2 flex flex-col justify-between">
-                <div className="space-y-1">
-                  <div className="h-1.5 w-16 rounded" style={{ backgroundColor: p.primary }} />
-                  <div className="h-1 w-10 rounded" style={{ backgroundColor: p.accent, opacity: 0.7 }} />
+                <div className="flex items-center justify-center gap-1">
+                  {miniLogo(false)}
+                  <div className="space-y-0.5 flex flex-col items-center">
+                    <div className="h-1.5 w-12 rounded" style={{ backgroundColor: p.primary }} />
+                    <div className="h-1 w-8 rounded" style={{ backgroundColor: p.accent, opacity: 0.7 }} />
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-1">
                   <div className="h-3 rounded border" style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }} />
@@ -96,15 +137,16 @@ const MiniTemplateThumbnail: React.FC<{
           ) : (
             <>
               <div
-                className="h-5 w-full px-2 flex items-center justify-between relative overflow-hidden border-b"
+                className="h-5 w-full px-1.5 flex items-center justify-between gap-1 relative overflow-hidden border-b"
                 style={{
                   background: `linear-gradient(120deg, ${p.headerStart}, ${p.headerEnd})`,
                   borderColor: p.goldFoil,
                 }}
               >
                 {miniStarSvg}
-                <div className="h-1.5 w-16 rounded bg-white/90 relative z-10" />
-                <div className="h-2 w-5 rounded-xs relative z-10" style={{ backgroundColor: p.goldFoil }} />
+                {miniLogo(true)}
+                <div className="h-1.5 flex-1 max-w-14 mx-auto rounded bg-white/90 relative z-10" />
+                <div className="h-2 w-4 rounded-xs relative z-10 shrink-0" style={{ backgroundColor: p.goldFoil }} />
               </div>
               <div className="flex-1 p-2 flex items-center gap-2">
                 <div
@@ -145,13 +187,14 @@ const MiniTemplateThumbnail: React.FC<{
           <>
             {miniStarSvg}
             <div
-              className="w-full h-7 rounded-b-[50%] flex items-center justify-center relative z-10 border-b"
+              className="w-full h-8 rounded-b-[50%] flex flex-col items-center justify-center gap-0.5 pb-1 relative z-10 border-b"
               style={{ backgroundColor: p.paperBg, borderColor: p.goldFoil }}
             >
-              <div className="w-8 h-1.5 rounded" style={{ backgroundColor: p.primary }} />
+              {miniLogo(false)}
+              <div className="w-8 h-1 rounded" style={{ backgroundColor: p.primary }} />
             </div>
             <div
-              className="w-6 h-7 -mt-2 rounded-t-full rounded-b-xs bg-white border relative z-10"
+              className="w-6 h-6 -mt-2 rounded-t-full rounded-b-xs bg-white border relative z-10"
               style={{ borderColor: p.goldFoil }}
             />
             <div className="w-10 h-1.5 rounded bg-white/90 mt-1.5 relative z-10" />
@@ -164,19 +207,21 @@ const MiniTemplateThumbnail: React.FC<{
         ) : tpl.id === 'golden_crescent' ? (
           <>
             <div
-              className="w-full h-7 relative overflow-hidden"
+              className="w-full h-8 pt-0.5 flex flex-col items-center gap-0.5 relative overflow-hidden"
               style={{
                 background: `linear-gradient(135deg, ${p.headerStart}, ${p.headerEnd})`,
                 clipPath: 'polygon(0 0, 100% 0, 100% 72%, 50% 100%, 0 72%)',
               }}
             >
               {miniStarSvg}
+              {miniLogo(true)}
+              <div className="w-8 h-1 rounded bg-white/90 relative z-10" />
             </div>
             <div
-              className="w-6 h-6 -mt-3 rounded-full bg-white border-2 relative z-10"
+              className="w-6 h-6 -mt-2.5 rounded-full bg-white border-2 relative z-10"
               style={{ borderColor: p.goldFoil }}
             />
-            <div className="w-9 h-1.5 rounded bg-slate-800 mt-1.5" />
+            <div className="w-9 h-1.5 rounded bg-slate-800 mt-1" />
             <div
               className="w-11 h-5 rounded mt-1 border"
               style={{ backgroundColor: p.surfaceTint, borderColor: p.borderTint }}
@@ -186,7 +231,7 @@ const MiniTemplateThumbnail: React.FC<{
         ) : tpl.id === 'sunset_coral' ? (
           <>
             <div
-              className="w-full h-7 relative overflow-hidden border-b"
+              className="w-full h-8 pt-0.5 flex flex-col items-center gap-0.5 relative overflow-hidden border-b"
               style={{
                 background: `linear-gradient(125deg, ${p.headerStart}, ${p.headerEnd})`,
                 borderColor: p.goldFoil,
@@ -194,9 +239,11 @@ const MiniTemplateThumbnail: React.FC<{
               }}
             >
               {miniStarSvg}
+              {miniLogo(true)}
+              <div className="w-8 h-1 rounded bg-white/90 relative z-10" />
             </div>
             <div
-              className="w-6 h-7 -mt-3 rounded-t-full rounded-b-xs bg-white border-2 relative z-10"
+              className="w-6 h-6 -mt-2.5 rounded-t-full rounded-b-xs bg-white border-2 relative z-10"
               style={{ borderColor: p.goldFoil }}
             />
             <div className="w-10 h-1.5 rounded bg-slate-800 mt-1" />
@@ -210,16 +257,18 @@ const MiniTemplateThumbnail: React.FC<{
         ) : (
           <>
             <div
-              className="w-full h-7 relative overflow-hidden"
+              className="w-full h-8 pt-0.5 flex flex-col items-center gap-0.5 relative overflow-hidden"
               style={{
                 background: `linear-gradient(140deg, ${p.headerStart}, ${p.headerEnd})`,
                 clipPath: 'polygon(0 0, 100% 0, 100% 76%, 50% 100%, 0 76%)',
               }}
             >
               {miniStarSvg}
+              {miniLogo(true)}
+              <div className="w-8 h-1 rounded bg-white/90 relative z-10" />
             </div>
             <div
-              className="w-6 h-7 -mt-3 rounded-md bg-white border-2 shadow-2xs relative z-10"
+              className="w-6 h-6 -mt-2.5 rounded-md bg-white border-2 shadow-2xs relative z-10"
               style={{ borderColor: p.goldFoil }}
             />
             <div className="w-9 h-1.5 rounded bg-slate-800 mt-1" />
