@@ -15,7 +15,11 @@ import { UnifiedKpiAndLauncher } from './student-guardian-unified/UnifiedKpiAndL
 import { UnifiedDiaryAndRoutineColumn } from './student-guardian-unified/UnifiedDiaryAndRoutineColumn';
 import { UnifiedFinanceResultsNoticesColumn } from './student-guardian-unified/UnifiedFinanceResultsNoticesColumn';
 import { UnifiedDashboardModals } from './student-guardian-unified/UnifiedDashboardModals';
-import { doesMarkMatchStudent } from '../../utils/examGradingEngine';
+import {
+  doesMarkMatchStudent,
+  filterMarksToActiveCurriculum,
+  resolveHistoricalExamClassId,
+} from '../../utils/examGradingEngine';
 import { isMadrasaCategory } from '../../utils/institutionCategory';
 import {
   getInvoiceDueAmount,
@@ -222,7 +226,7 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
     return publishedExams[publishedExams.length - 1];
   }, [publishedExams, examMarks, activeStudent]);
 
-  const studentMarks = useMemo(() => {
+  const rawStudentMarks = useMemo(() => {
     if (!activeStudent || !latestPublishedExam) return [];
     const targetExamId = String(latestPublishedExam.id || '');
     return examMarks.filter(
@@ -231,6 +235,16 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
         doesMarkMatchStudent(m, activeStudent)
     );
   }, [examMarks, activeStudent, latestPublishedExam]);
+
+  const studentMarksClassId = useMemo(
+    () => resolveHistoricalExamClassId(rawStudentMarks, activeStudent),
+    [rawStudentMarks, activeStudent]
+  );
+
+  const studentMarks = useMemo(
+    () => filterMarksToActiveCurriculum(rawStudentMarks, subjects, studentMarksClassId || undefined),
+    [rawStudentMarks, subjects, studentMarksClassId]
+  );
 
   const matchedResultSummary = useMemo(() => {
     if (!activeStudent || !latestPublishedExam) return null;
@@ -446,6 +460,7 @@ export const StudentGuardianUnifiedDashboard: React.FC = () => {
           exams={publishedExams}
           latestExam={latestPublishedExam}
           subjects={subjects}
+          studentClassId={studentMarksClassId}
           examStats={examStats}
           studentMarks={studentMarks}
           studentAchievements={studentAchievements}

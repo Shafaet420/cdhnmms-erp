@@ -1,6 +1,6 @@
 import { AcademicSubject, ExamMarkItem, Student } from '../../../types';
 import { calculateGradeAndPoint, MarkEntryRowState } from './examResultHelpers';
-import { doesMarkMatchStudent } from '../../../utils/examGradingEngine';
+import { doesMarkMatchStudent, normalizeSubjectNameKey } from '../../../utils/examGradingEngine';
 
 export function buildMarksHydrationMap(params: {
   classStudents: Student[];
@@ -8,6 +8,7 @@ export function buildMarksHydrationMap(params: {
   selectedExamId: string;
   selectedClassId?: string;
   selectedSubjectId: string;
+  activeSubject?: AcademicSubject;
   isScopeChanged: boolean;
   dirtyMarks: Record<string, boolean>;
   prevMarks: Record<string, MarkEntryRowState>;
@@ -18,11 +19,14 @@ export function buildMarksHydrationMap(params: {
     selectedExamId,
     selectedClassId,
     selectedSubjectId,
+    activeSubject,
     isScopeChanged,
     dirtyMarks,
     prevMarks,
   } = params;
   const next: Record<string, MarkEntryRowState> = {};
+  const targetNameBn = normalizeSubjectNameKey(activeSubject?.name_bn);
+  const targetNameEn = normalizeSubjectNameKey(activeSubject?.name_en);
 
   classStudents.forEach((s) => {
     if (!isScopeChanged && dirtyMarks[s.id] && prevMarks[s.id]) {
@@ -41,6 +45,24 @@ export function buildMarksHydrationMap(params: {
       ) {
         existing = m;
         break;
+      }
+    }
+    if (!existing && (targetNameBn || targetNameEn)) {
+      for (let i = examMarks.length - 1; i >= 0; i--) {
+        const m = examMarks[i];
+        if (
+          !m ||
+          m.exam_id !== selectedExamId ||
+          (selectedClassId && m.class_id && m.class_id !== selectedClassId) ||
+          !doesMarkMatchStudent(m, s)
+        ) {
+          continue;
+        }
+        const mName = normalizeSubjectNameKey(m.subject_name);
+        if (mName && ((targetNameBn && mName === targetNameBn) || (targetNameEn && mName === targetNameEn))) {
+          existing = m;
+          break;
+        }
       }
     }
     if (existing) {
@@ -113,6 +135,7 @@ export function buildClearedMarksState(params: {
   selectedExamId: string;
   selectedClassId?: string;
   selectedSubjectId: string;
+  activeSubject?: AcademicSubject;
 }): { next: Record<string, MarkEntryRowState>; nextDirty: Record<string, boolean> } {
   const next = buildMarksHydrationMap({
     classStudents: params.classStudents,
@@ -120,6 +143,7 @@ export function buildClearedMarksState(params: {
     selectedExamId: params.selectedExamId,
     selectedClassId: params.selectedClassId,
     selectedSubjectId: params.selectedSubjectId,
+    activeSubject: params.activeSubject,
     isScopeChanged: true,
     dirtyMarks: {},
     prevMarks: {},

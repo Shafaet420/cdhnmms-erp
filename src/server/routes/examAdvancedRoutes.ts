@@ -30,6 +30,7 @@ import {
 import {
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
+  filterMarksToActiveCurriculum,
   findSubjectMetaForMark,
   resolveFullMarks,
   resolveObtainedMarks,
@@ -251,21 +252,35 @@ export function registerExamAdvancedRoutes(app: Express) {
                     return !exSess || !targetSessionKey || exSess !== targetSessionKey;
                   });
 
-            // Deduplicate per (exam_id, subject_id) so duplicate rows never inflate limits
-            const dedupMarkMap = new Map<string, any>();
-            scopedRawMarks.forEach((m: any, idx: number) => {
+            // Group marks by exam and filter each exam strictly to active curriculum subjects of source class
+            const rawMarksByExam = new Map<string, any[]>();
+            scopedRawMarks.forEach((m: any) => {
               const exId = String(m.exam_id || m.examId || 'unknown');
-              const subId = String(m.subject_id || m.subjectId || m.subject_name || `s-${idx}`);
-              dedupMarkMap.set(`${exId}::${subId}`, m);
+              const bucket = rawMarksByExam.get(exId) || [];
+              bucket.push(m);
+              rawMarksByExam.set(exId, bucket);
             });
-            const studentStoredMarks = Array.from(dedupMarkMap.values());
+            const sourceClassId = currentClassId || undefined;
+            const marksByExam = new Map<string, any[]>();
+            const studentStoredMarks: any[] = [];
+            rawMarksByExam.forEach((examRows, exId) => {
+              const activeExamRows = filterMarksToActiveCurriculum(
+                examRows,
+                tenantSubjects,
+                sourceClassId
+              );
+              if (activeExamRows.length > 0) {
+                marksByExam.set(exId, activeExamRows);
+                studentStoredMarks.push(...activeExamRows);
+              }
+            });
 
             let safeTotalMarks = Number.isFinite(rawTotal) ? Math.round(rawTotal * 100) / 100 : undefined;
             let safeGpa = Number.isFinite(rawGpa) ? Math.round(rawGpa * 100) / 100 : undefined;
 
             if (studentStoredMarks.length > 0) {
               const maxPossibleSum = studentStoredMarks.reduce((acc: number, m: any) => {
-                const subMeta = findSubjectMetaForMark(m, tenantSubjects);
+                const subMeta = findSubjectMetaForMark(m, tenantSubjects, sourceClassId);
                 return acc + resolveFullMarks(subMeta, m, 100);
               }, 0);
               const actualSum = studentStoredMarks.reduce(
@@ -277,18 +292,12 @@ export function registerExamAdvancedRoutes(app: Express) {
               }
 
               // Compute per-exam canonical GPA to prevent GPA spoofing above earned exam results
-              const marksByExam = new Map<string, any[]>();
-              studentStoredMarks.forEach((m: any) => {
-                const exId = String(m.exam_id || m.examId || 'unknown');
-                const bucket = marksByExam.get(exId) || [];
-                bucket.push(m);
-                marksByExam.set(exId, bucket);
-              });
               let maxEarnedExamGpa = 0;
               marksByExam.forEach((examRows) => {
                 const agg = evaluateStudentMarksAggregate({
                   marks: examRows,
                   subjects: tenantSubjects,
+                  classId: sourceClassId,
                   isMadrasa,
                 });
                 if (agg.gpa > maxEarnedExamGpa) {

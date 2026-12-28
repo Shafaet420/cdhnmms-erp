@@ -1,8 +1,11 @@
 import { Exam, ExamMarkItem, Student, StudentResultSummary } from '../../../types';
 import {
   compareMeritCandidates,
+  deduplicateClassSubjects,
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
+  filterMarksToActiveCurriculum,
+  findMarkForSubject,
 } from '../../../utils/examGradingEngine';
 
 export function computeResultSummaries(
@@ -11,7 +14,7 @@ export function computeResultSummaries(
   manualResultSummaries: StudentResultSummary[],
   subjects?: any[],
   isMadrasa = false,
-  exams?: Exam[]
+  _exams?: Exam[]
 ): StudentResultSummary[] {
   // Pre-index students per tenant by both primary id and student_id code for O(1) lookup
   const studentByInstKey = new Map<string, Student>();
@@ -110,58 +113,29 @@ export function computeResultSummaries(
   const computed: Array<StudentResultSummary & { institution_id?: string }> = [];
   const computedKeys = new Set<string>();
 
-  const subjectById = new Map<string, any>();
-  (subjects || []).forEach((sub: any) => {
-    if (sub?.id) subjectById.set(String(sub.id), sub);
-  });
-  const hasExamMetadata = Array.isArray(exams) && exams.length > 0;
-  const lockedOrPublishedExamIds = new Set<string>();
-  (exams || []).forEach((ex: any) => {
-    if (ex?.status === 'Marks Locked' || ex?.status === 'Published' || ex?.approved_by_principal) {
-      if (ex?.id) lockedOrPublishedExamIds.add(String(ex.id));
-    }
-  });
-
   groupedByExamClass.forEach((entries) => {
     const sampleClassId = entries[0]?.classId || '';
-    const classRequiredSubjects = (subjects || []).filter(
-      (sub: any) => !sub?.class_id || sub.class_id === 'all' || String(sub.class_id) === sampleClassId
-    );
+    const validClassId = sampleClassId && sampleClassId !== 'unknown' ? sampleClassId : undefined;
+    const classRequiredSubjects = deduplicateClassSubjects(subjects || [], validClassId);
     const requiredSubjectsCount = classRequiredSubjects.length;
-    const requiredSubjectIds = new Set(classRequiredSubjects.map((sub: any) => String(sub?.id || '')));
 
     const evaluated = entries.map((entry) => {
-      const includeArchived = !hasExamMetadata || lockedOrPublishedExamIds.has(String(entry.examId));
-      const scopedEntryMarks =
-        subjectById.size > 0
-          ? entry.marks.filter((m) => {
-              const subId = String(m?.subject_id || '');
-              const meta = subId ? subjectById.get(subId) : undefined;
-              if (
-                meta &&
-                meta.class_id &&
-                meta.class_id !== 'all' &&
-                sampleClassId &&
-                sampleClassId !== 'unknown' &&
-                String(meta.class_id) !== sampleClassId
-              ) {
-                return false;
-              }
-              if (!meta && !includeArchived) {
-                return false;
-              }
-              return true;
-            })
-          : entry.marks;
+      const scopedEntryMarks = filterMarksToActiveCurriculum(
+        entry.marks,
+        subjects || [],
+        validClassId
+      );
 
       const agg = evaluateStudentMarksAggregate({
         marks: scopedEntryMarks,
         subjects,
+        classId: validClassId,
         isMadrasa,
       });
-      const requiredEnteredCount = scopedEntryMarks.filter((m) =>
-        requiredSubjectIds.has(String(m?.subject_id || ''))
-      ).length;
+      const requiredEnteredCount =
+        requiredSubjectsCount > 0
+          ? classRequiredSubjects.filter((sub) => Boolean(findMarkForSubject(scopedEntryMarks, sub))).length
+          : agg.enteredCount;
       const isFullyEvaluated =
         requiredSubjectsCount > 0 ? requiredEnteredCount >= requiredSubjectsCount : agg.enteredCount > 0;
 

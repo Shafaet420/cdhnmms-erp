@@ -11,6 +11,7 @@ import {
 } from '../../../types';
 import {
   compareMeritCandidates,
+  deduplicateClassSubjects,
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
   formatBengaliOrdinal,
@@ -206,12 +207,11 @@ export function computeBotReply({
     }
 
     const effectiveClassId = resolveHistoricalExamClassId(studentMarks, studentObj);
-    const classSubjects = (subjects || []).filter(
-      (s) => !s.class_id || s.class_id === 'all' || s.class_id === effectiveClassId
-    );
+    const classSubjects = deduplicateClassSubjects(subjects || [], effectiveClassId || undefined);
     const agg = evaluateStudentMarksAggregate({
       marks: studentMarks,
       subjects,
+      classId: effectiveClassId || undefined,
       isMadrasa,
     });
     const hasFailed = !agg.isPassed;
@@ -240,6 +240,7 @@ export function computeBotReply({
         const cmAgg = evaluateStudentMarksAggregate({
           marks: cmMarks,
           subjects,
+          classId: effectiveClassId || undefined,
           isMadrasa,
         });
         return {

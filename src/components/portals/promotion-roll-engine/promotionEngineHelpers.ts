@@ -3,6 +3,7 @@ import {
   doesMarkMatchStudent,
   escapeSafeCsvCell,
   evaluateStudentMarksAggregate,
+  filterMarksToActiveCurriculum,
   toBnDigits,
 } from '../../../utils/examGradingEngine';
 import { normalizeBengaliDigits } from '../../../utils/numberValidation';
@@ -74,8 +75,13 @@ export function findDefaultTargetClass(classes: any[], sourceClass: any): any {
 
 const toBnNum = (n: number | string) => toBnDigits(n);
 
-const calcSemesterResult = (marksList: any[], subjects: any[] | undefined, isMadrasa: boolean) => {
-  if (marksList.length === 0) return { total: 0, gpa: 0, hasFailed: false };
+const calcSemesterResult = (
+  marksList: any[],
+  subjects: any[] | undefined,
+  isMadrasa: boolean,
+  classId?: string
+) => {
+  if (marksList.length === 0) return { total: 0, gpa: 0, hasFailed: false, hasMarks: false };
   const marksByExam = new Map<string, any[]>();
   for (const m of marksList) {
     const eid = String(m?.exam_id || 'default');
@@ -84,15 +90,20 @@ const calcSemesterResult = (marksList: any[], subjects: any[] | undefined, isMad
     marksByExam.set(eid, list);
   }
   if (marksByExam.size <= 1) {
-    const agg = evaluateStudentMarksAggregate({ marks: marksList, subjects, isMadrasa });
-    return { total: agg.totalObtained, gpa: agg.gpa, hasFailed: agg.failCount > 0 };
+    const scoped = filterMarksToActiveCurriculum(marksList, subjects, classId);
+    if (scoped.length === 0) return { total: 0, gpa: 0, hasFailed: false, hasMarks: false };
+    const agg = evaluateStudentMarksAggregate({ marks: scoped, subjects, classId, isMadrasa });
+    return { total: agg.totalObtained, gpa: agg.gpa, hasFailed: agg.failCount > 0, hasMarks: agg.enteredCount > 0 };
   }
   let total = 0;
   let gpaSum = 0;
   let examCount = 0;
   let hasFailed = false;
   marksByExam.forEach((examMarksList) => {
-    const agg = evaluateStudentMarksAggregate({ marks: examMarksList, subjects, isMadrasa });
+    const scoped = filterMarksToActiveCurriculum(examMarksList, subjects, classId);
+    if (scoped.length === 0) return;
+    const agg = evaluateStudentMarksAggregate({ marks: scoped, subjects, classId, isMadrasa });
+    if (agg.enteredCount === 0) return;
     total += agg.totalObtained;
     gpaSum += agg.gpa;
     examCount += 1;
@@ -102,6 +113,7 @@ const calcSemesterResult = (marksList: any[], subjects: any[] | undefined, isMad
     total: Math.round(total * 100) / 100,
     gpa: hasFailed || examCount === 0 ? 0 : Number((gpaSum / examCount).toFixed(2)),
     hasFailed,
+    hasMarks: examCount > 0,
   };
 };
 
@@ -179,6 +191,7 @@ export function evaluatePromotionStudents(params: {
   };
 
   const calculated = classStudents.map((std) => {
+    const evalClassId = String(sourceClass?.id || std?.class_id || '').trim() || undefined;
     const stdMarks = examMarks.filter(
       (m) =>
         doesMarkMatchStudent(m, std) &&
@@ -197,7 +210,7 @@ export function evaluatePromotionStudents(params: {
         m.exam_id === 'ex-kg-01'
       );
     });
-    const s1Res = calcSemesterResult(s1Marks, subjects, isMadrasa);
+    const s1Res = calcSemesterResult(s1Marks, subjects, isMadrasa, evalClassId);
     const s1Total = s1Res.total;
     const s1Gpa = s1Res.gpa;
 
@@ -216,7 +229,7 @@ export function evaluatePromotionStudents(params: {
         m.exam_id === 'ex-tec-02'
       );
     });
-    const s2Res = calcSemesterResult(s2Marks, subjects, isMadrasa);
+    const s2Res = calcSemesterResult(s2Marks, subjects, isMadrasa, evalClassId);
     const s2Total = s2Res.total;
     const s2Gpa = s2Res.gpa;
 
@@ -234,7 +247,7 @@ export function evaluatePromotionStudents(params: {
         m.exam_id === 'ex-tec-03'
       );
     });
-    const s3Res = calcSemesterResult(s3Marks, subjects, isMadrasa);
+    const s3Res = calcSemesterResult(s3Marks, subjects, isMadrasa, evalClassId);
     const s3Total = s3Res.total;
     const s3Gpa = s3Res.gpa;
 
@@ -248,7 +261,7 @@ export function evaluatePromotionStudents(params: {
         (currentMode === '4-semester' && (isAnnualMark(m) || m.exam_id === 'ex-tec-04'))
       );
     });
-    const s4Res = calcSemesterResult(s4Marks, subjects, isMadrasa);
+    const s4Res = calcSemesterResult(s4Marks, subjects, isMadrasa, evalClassId);
     const s4Total = s4Res.total;
     const s4Gpa = s4Res.gpa;
 
@@ -265,7 +278,7 @@ export function evaluatePromotionStudents(params: {
     if (is4Semester) {
       evaluatedTotal = Math.round((s1Total + s2Total + s3Total + s4Total) * 100) / 100;
       hasAnyFailure = s1Res.hasFailed || s2Res.hasFailed || s3Res.hasFailed || s4Res.hasFailed;
-      const completedSemestersCount = [s1Marks, s2Marks, s3Marks, s4Marks].filter((m) => m.length > 0).length;
+      const completedSemestersCount = [s1Res, s2Res, s3Res, s4Res].filter((r) => r.hasMarks).length;
       hasMarks = completedSemestersCount > 0;
       evaluatedGpa =
         hasAnyFailure || completedSemestersCount === 0
@@ -277,7 +290,7 @@ export function evaluatePromotionStudents(params: {
           : '৪টি সেমিস্টারের প্রাপ্ত নম্বর যোগ করে';
     } else {
       hasAnyFailure = currentMode === '2-semester' ? s2Res.hasFailed : s3Res.hasFailed;
-      hasMarks = currentMode === '2-semester' ? s2Marks.length > 0 : s3Marks.length > 0;
+      hasMarks = currentMode === '2-semester' ? s2Res.hasMarks : s3Res.hasMarks;
       evaluatedTotal = Math.round(finalExamTotal * 100) / 100;
       evaluatedGpa = Number(finalExamGpa.toFixed(2));
       basisText =

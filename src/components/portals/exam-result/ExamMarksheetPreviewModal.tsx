@@ -10,8 +10,12 @@ import {
   TabulationRowItem,
 } from './examResultHelpers';
 import {
-  deduplicateStudentMarksBySubject,
+  deduplicateClassSubjects,
   doesMarkMatchStudent,
+  filterMarksToActiveCurriculum,
+  findMarkForSubject,
+  findSubjectMetaForMark,
+  normalizeSubjectNameKey,
   resolveFullMarks,
   resolveHistoricalExamClassId,
   resolveObtainedMarks,
@@ -58,30 +62,26 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
   if (!showMarksheetModal || !selectedStudentForMarksheet) return null;
 
   const selectedExam = exams.find((e) => e.id === selectedExamId);
-  const isExamLockedOrPublished = Boolean(
-    selectedExam &&
-      (selectedExam.status === 'Marks Locked' ||
-        selectedExam.status === 'Published' ||
-        selectedExam.approved_by_principal)
-  );
 
-  const stdMarks = deduplicateStudentMarksBySubject(
-    examMarks.filter(
-      (m) =>
-        doesMarkMatchStudent(m, selectedStudentForMarksheet) &&
-        m.exam_id === selectedExamId &&
-        (!selectedClassId || !m.class_id || m.class_id === selectedClassId)
-    )
+  const rawStdMarks = examMarks.filter(
+    (m) =>
+      doesMarkMatchStudent(m, selectedStudentForMarksheet) &&
+      m.exam_id === selectedExamId &&
+      (!selectedClassId || !m.class_id || m.class_id === selectedClassId)
   );
 
   const effectiveClassId =
     selectedClassId ||
-    resolveHistoricalExamClassId(stdMarks, selectedStudentForMarksheet, selectedClassId);
+    resolveHistoricalExamClassId(rawStdMarks, selectedStudentForMarksheet, selectedClassId);
 
-  const classSubs = subjects.filter(
-    (s) => !s.class_id || s.class_id === 'all' || s.class_id === effectiveClassId
+  const stdMarks = filterMarksToActiveCurriculum(
+    rawStdMarks,
+    subjects,
+    effectiveClassId || undefined
   );
-  const currentSubjs = effectiveClassId ? classSubs : subjects;
+
+  const classSubs = deduplicateClassSubjects(subjects, effectiveClassId || undefined);
+  const currentSubjs = effectiveClassId ? classSubs : deduplicateClassSubjects(subjects);
 
   let totalObtained = 0;
   let totalFull = 0;
@@ -90,8 +90,23 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
   let totalGpaPoints = 0;
   let enteredCount = 0;
 
+  const usedMarkIds = new Set<string>();
+  const mappedSubjectIds = new Set<string>();
+  const mappedSubjectNames = new Set<string>();
+
   const subjectsData = currentSubjs.map((sub) => {
-    const found = stdMarks.find((m) => m.subject_id === sub.id);
+    const found = findMarkForSubject(stdMarks, sub);
+    if (sub?.id) mappedSubjectIds.add(String(sub.id));
+    const subNameBn = normalizeSubjectNameKey(sub?.name_bn);
+    const subNameEn = normalizeSubjectNameKey(sub?.name_en);
+    if (subNameBn) mappedSubjectNames.add(subNameBn);
+    if (subNameEn) mappedSubjectNames.add(subNameEn);
+    if (found) {
+      if (found.id) usedMarkIds.add(found.id);
+      if (found.subject_id) mappedSubjectIds.add(String(found.subject_id));
+      const foundName = normalizeSubjectNameKey(found.subject_name);
+      if (foundName) mappedSubjectNames.add(foundName);
+    }
     const isDirtyLive =
       selectedSubjectId === sub.id && Boolean(dirtyMarksMap[selectedStudentForMarksheet.id]);
     const rawLiveEntry = isDirtyLive ? marksState[selectedStudentForMarksheet.id] : undefined;
@@ -169,28 +184,30 @@ export const ExamMarksheetPreviewModal: React.FC<ExamMarksheetPreviewModalProps>
     };
   });
 
-  // Include extra/archived subject marks matching computeTabulationData & resultSummaryCalculator
-  const mappedSubjectIds = new Set(currentSubjs.map((s) => s.id));
+  // Only include remaining active marks when class has no configured curriculum yet (deleted subjects are already excluded by filterMarksToActiveCurriculum)
   const seenExtraSubjects = new Set<string>();
   for (const extraMark of stdMarks) {
     const extraSubId = String(extraMark?.subject_id || '');
-    if (!extraSubId || mappedSubjectIds.has(extraSubId) || seenExtraSubjects.has(extraSubId)) {
-      continue;
-    }
-    const matchedSubMeta = subjects.find((s) => s.id === extraSubId);
+    const matchedSubMeta = findSubjectMetaForMark(
+      extraMark,
+      subjects,
+      currentSubjs.length > 0 ? effectiveClassId || undefined : undefined
+    );
+    const extraNameKey = normalizeSubjectNameKey(
+      matchedSubMeta?.name_bn || matchedSubMeta?.name_en || extraMark?.subject_name
+    );
     if (
-      matchedSubMeta &&
-      matchedSubMeta.class_id &&
-      matchedSubMeta.class_id !== 'all' &&
-      effectiveClassId &&
-      matchedSubMeta.class_id !== effectiveClassId
+      (extraMark?.id && usedMarkIds.has(extraMark.id)) ||
+      (extraSubId && (mappedSubjectIds.has(extraSubId) || seenExtraSubjects.has(extraSubId))) ||
+      (extraNameKey && mappedSubjectNames.has(extraNameKey))
     ) {
       continue;
     }
-    if (!matchedSubMeta && !isExamLockedOrPublished) {
+    if (subjects.length > 0 && !matchedSubMeta) {
       continue;
     }
-    seenExtraSubjects.add(extraSubId);
+    if (extraSubId) seenExtraSubjects.add(extraSubId);
+    if (extraNameKey) mappedSubjectNames.add(extraNameKey);
     const extraFull = resolveFullMarks(matchedSubMeta, extraMark, 100);
     const extraPass = resolvePassMarks(extraFull, matchedSubMeta?.pass_marks, extraMark?.pass_marks);
     const isExtraAbsent = Boolean(extraMark?.is_absent);

@@ -2,11 +2,15 @@ import {
   calculateCanonicalOverallGrade,
   calculateCanonicalSubjectGrade,
   compareMeritCandidates,
+  deduplicateClassSubjects,
   deduplicateStudentMarksBySubject,
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
+  filterMarksToActiveCurriculum,
+  findMarkForSubject,
   findSubjectMetaForMark,
   formatBengaliOrdinal,
+  normalizeSubjectNameKey,
   resolveFullMarks,
   resolveHistoricalExamClassId,
   resolveObtainedMarks,
@@ -354,7 +358,6 @@ function buildClassCohortState(params: {
     slotExams,
     examById,
     marksByExamId,
-    subjectById,
   } = scope;
 
   // Build peer cohort strictly for this class & tenant (including historical classmates with marks in these 4 slots)
@@ -392,32 +395,15 @@ function buildClassCohortState(params: {
   }
   const classCohort = Array.from(cohortMap.values());
 
-  const classCurriculumSubjects = scopedSubjects.filter(
-    (s) => !s?.class_id || s.class_id === 'all' || String(s.class_id) === effectiveClassId
-  );
-  const baseCurriculum = classCurriculumSubjects.length > 0 ? classCurriculumSubjects : scopedSubjects;
-  const requiredSubjectIds = new Set(baseCurriculum.map((s) => String(s?.id || '')).filter(Boolean));
-  const requiredCount = requiredSubjectIds.size;
+  const classCurriculumSubjects = deduplicateClassSubjects(scopedSubjects, effectiveClassId || undefined);
+  const baseCurriculum = effectiveClassId
+    ? classCurriculumSubjects
+    : deduplicateClassSubjects(scopedSubjects);
+  const requiredCount = baseCurriculum.length;
 
-  const scopeMarksToClass = (rawMarks: any[], slotExam: any | null): any[] => {
-    if (subjectById.size === 0 || !effectiveClassId) return rawMarks;
-    const includeArchived = Boolean(
-      !slotExam ||
-        slotExam.status === 'Marks Locked' ||
-        slotExam.status === 'Published' ||
-        slotExam.approved_by_principal
-    );
-    return rawMarks.filter((m) => {
-      const subId = String(m?.subject_id || '');
-      const meta = subId ? subjectById.get(subId) : undefined;
-      if (meta && meta.class_id && meta.class_id !== 'all' && String(meta.class_id) !== effectiveClassId) {
-        return false;
-      }
-      if (!meta && !includeArchived) {
-        return false;
-      }
-      return true;
-    });
+  const scopeMarksToClass = (rawMarks: any[], _slotExam: any | null): any[] => {
+    if (scopedSubjects.length === 0) return deduplicateStudentMarksBySubject(rawMarks);
+    return filterMarksToActiveCurriculum(rawMarks, scopedSubjects, effectiveClassId || undefined);
   };
 
   // Evaluate every cohort student across all 4 slots using canonical engine + existing promotion engine rules
@@ -425,8 +411,16 @@ function buildClassCohortState(params: {
     const perSlot = SLOT_META.map((_, idx) => {
       const rawMarks = collectStudentSlotMarks(std, idx, slotExams[idx], scopedExamMarks, marksByExamId, examById);
       const sMarks = scopeMarksToClass(rawMarks, slotExams[idx]);
-      const agg = evaluateStudentMarksAggregate({ marks: sMarks, subjects: scopedSubjects, isMadrasa });
-      const requiredEntered = sMarks.filter((m) => requiredSubjectIds.has(String(m?.subject_id || ''))).length;
+      const agg = evaluateStudentMarksAggregate({
+        marks: sMarks,
+        subjects: scopedSubjects,
+        classId: effectiveClassId || undefined,
+        isMadrasa,
+      });
+      const requiredEntered =
+        requiredCount > 0
+          ? baseCurriculum.filter((sub) => Boolean(findMarkForSubject(sMarks, sub))).length
+          : agg.enteredCount;
       const isFullyEvaluated = requiredCount > 0 ? requiredEntered >= requiredCount : agg.enteredCount > 0;
       return {
         marks: sMarks,
@@ -538,9 +532,12 @@ function buildClassCohortState(params: {
     }
   }
 
-  // Single-pass precomputation of per-semester class highest obtained mark by subject ID & name
+  // Single-pass precomputation of per-semester class highest obtained mark by canonical subject ID & normalized name
   const slotHighestBySubId: Array<Map<string, number>> = SLOT_META.map(() => new Map<string, number>());
   const slotHighestBySubName: Array<Map<string, number>> = SLOT_META.map(() => new Map<string, number>());
+
+  const activeSubjectLookup = baseCurriculum.length > 0 ? baseCurriculum : scopedSubjects;
+  const activeLookupClassId = baseCurriculum.length > 0 ? effectiveClassId || undefined : undefined;
 
   for (const peer of cohortEvaluations) {
     for (let slotIdx = 0; slotIdx < SLOT_META.length; slotIdx++) {
@@ -549,13 +546,16 @@ function buildClassCohortState(params: {
       for (const m of peer.perSlot[slotIdx]?.marks || []) {
         if (!m || Boolean(m.is_absent)) continue;
         const peerOb = resolveObtainedMarks(m);
-        if (m.subject_id) {
-          const sid = String(m.subject_id);
+        const meta = findSubjectMetaForMark(m, activeSubjectLookup, activeLookupClassId);
+        const idKeys = [m.subject_id, meta?.id].map((v) => String(v ?? '').trim()).filter(Boolean);
+        for (const sid of idKeys) {
           const prev = idMap.get(sid);
           if (prev === undefined || peerOb > prev) idMap.set(sid, peerOb);
         }
-        if (m.subject_name) {
-          const sname = String(m.subject_name);
+        const nameKeys = [m.subject_name, meta?.name_bn, meta?.name_en]
+          .map((v) => normalizeSubjectNameKey(v))
+          .filter(Boolean);
+        for (const sname of nameKeys) {
           const prev = nameMap.get(sname);
           if (prev === undefined || peerOb > prev) nameMap.set(sname, peerOb);
         }
@@ -711,14 +711,19 @@ export function evaluateFourSemesterResult(params: {
     };
   });
 
-  // Build unified subject matrix across all 4 semesters
+  // Build unified subject matrix across all 4 semesters (strictly deduplicated by ID & normalized name)
   const subjectEntries: Array<{ key: string; name: string; fullMarks: number; meta?: any }> = [];
   const seenKeys = new Set<string>();
+  const seenNames = new Set<string>();
 
   const registerSubject = (key: string, name: string, fullMarks: number, meta?: any) => {
-    const normKey = key || name.trim().toLowerCase();
-    if (!normKey || seenKeys.has(normKey)) return;
+    const normName = normalizeSubjectNameKey(name);
+    const normKey = String(key || '').trim() || normName;
+    if (!normKey || seenKeys.has(normKey) || (normName && seenNames.has(normName))) return;
     seenKeys.add(normKey);
+    if (normName) seenNames.add(normName);
+    const altNameEn = normalizeSubjectNameKey(meta?.name_en);
+    if (altNameEn) seenNames.add(altNameEn);
     subjectEntries.push({ key: normKey, name, fullMarks, meta });
   };
 
@@ -729,22 +734,14 @@ export function evaluateFourSemesterResult(params: {
   });
 
   const targetScopedMarks = SLOT_META.map((_, idx) => scopeMarksToClass(targetSlotMarks[idx] || [], slotExams[idx]));
+  const markLookupPool = baseCurriculum.length > 0 ? baseCurriculum : scopedSubjects;
+  const markLookupClass = baseCurriculum.length > 0 ? effectiveClassId || undefined : undefined;
   targetScopedMarks.flat().forEach((m, idx) => {
-    const meta = findSubjectMetaForMark(m, scopedSubjects);
+    const meta = findSubjectMetaForMark(m, markLookupPool, markLookupClass);
     const key = String(meta?.id || m?.subject_id || m?.subject_name || `extra-${idx}`);
-    const name = String(m?.subject_name || meta?.name_bn || meta?.name_en || `বিষয় ${toBnDigits(idx + 1)}`);
+    const name = String(meta?.name_bn || meta?.name_en || m?.subject_name || `বিষয় ${toBnDigits(idx + 1)}`);
     registerSubject(key, name, resolveFullMarks(meta, m, 100), meta);
   });
-
-  const matchesSubjectEntry = (m: any, entry: { key: string; name: string; meta?: any }): boolean => {
-    if (!m) return false;
-    if (entry.meta?.id && String(m?.subject_id || '') === String(entry.meta.id)) return true;
-    if (String(m?.subject_id || '') === entry.key) return true;
-    if (m?.subject_name && (m.subject_name === entry.name || m.subject_name === entry.meta?.name_en)) {
-      return true;
-    }
-    return false;
-  };
 
   const resolveSlotHighestForEntry = (
     slotIdx: number,
@@ -759,12 +756,14 @@ export function evaluateFourSemesterResult(params: {
       const byMetaId = idMap.get(String(entry.meta.id));
       if (byMetaId !== undefined) candidates.push(byMetaId);
     }
-    if (entry.name) {
-      const byName = nameMap.get(entry.name);
+    const normEntryName = normalizeSubjectNameKey(entry.name);
+    if (normEntryName) {
+      const byName = nameMap.get(normEntryName);
       if (byName !== undefined) candidates.push(byName);
     }
-    if (entry.meta?.name_en) {
-      const byNameEn = nameMap.get(String(entry.meta.name_en));
+    const normEntryNameEn = normalizeSubjectNameKey(entry.meta?.name_en);
+    if (normEntryNameEn) {
+      const byNameEn = nameMap.get(normEntryNameEn);
       if (byNameEn !== undefined) candidates.push(byNameEn);
     }
     return candidates.length > 0 ? Math.max(...candidates) : null;
@@ -787,7 +786,10 @@ export function evaluateFourSemesterResult(params: {
       const slotHighestDisplay = slotHighest !== null ? toBnDigits(slotHighest) : '—';
 
       const slotMarks = targetScopedMarks[slotIdx] || [];
-      const matchedMark = slotMarks.find((m) => matchesSubjectEntry(m, entry));
+      const matchedMark = findMarkForSubject(
+        slotMarks,
+        entry.meta || { id: entry.key, name_bn: entry.name }
+      );
 
       if (!matchedMark) {
         return {

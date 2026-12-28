@@ -12,8 +12,10 @@ import {
 import { getExamPermissions } from '../../../utils/examRoleGuards';
 import { isMadrasaCategory } from '../../../utils/institutionCategory';
 import {
+  deduplicateClassSubjects,
   doesMarkMatchStudent,
   findSubjectMetaForMark,
+  normalizeSubjectNameKey,
   resolveFullMarks,
 } from '../../../utils/examGradingEngine';
 import { sortStudentsList, StudentSortMode } from '../../../utils/studentSort';
@@ -108,10 +110,7 @@ export const useExamResultState = () => {
   }, [classes, selectedClassId]);
 
   useEffect(() => {
-    const classSubs = subjects.filter(
-      (s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId
-    );
-    const validSubs = selectedClassId ? classSubs : subjects;
+    const validSubs = deduplicateClassSubjects(subjects, selectedClassId || undefined);
     if (validSubs.length === 0) {
       if (selectedSubjectId !== '') setSelectedSubjectId('');
       return;
@@ -147,10 +146,7 @@ export const useExamResultState = () => {
   }, [students, selectedClassId, classes, examMarks, selectedExamId, studentSortBy]);
 
   const classSubjects = useMemo(() => {
-    if (!selectedClassId) return subjects;
-    return subjects.filter(
-      (s) => !s.class_id || s.class_id === 'all' || s.class_id === selectedClassId
-    );
+    return deduplicateClassSubjects(subjects, selectedClassId || undefined);
   }, [subjects, selectedClassId]);
 
   const currentExam = useMemo(() => exams.find((e) => e.id === selectedExamId), [exams, selectedExamId]);
@@ -278,6 +274,7 @@ export const useExamResultState = () => {
         selectedExamId,
         selectedClassId,
         selectedSubjectId,
+        activeSubject,
         isScopeChanged,
         dirtyMarks: dirtyMarksRef.current,
         prevMarks: prev,
@@ -287,7 +284,7 @@ export const useExamResultState = () => {
     if (isScopeChanged) {
       setDirtyMarksMap({});
     }
-  }, [selectedExamId, selectedClassId, selectedSubjectId, classStudents, examMarks]);
+  }, [selectedExamId, selectedClassId, selectedSubjectId, activeSubject, classStudents, examMarks]);
 
   const applyScopeChange = (type: 'exam' | 'class' | 'subject' | 'tab' | 'exam_marks', value: string) => {
     setDirtyMarksMap({});
@@ -482,6 +479,7 @@ export const useExamResultState = () => {
       selectedExamId,
       selectedClassId,
       selectedSubjectId,
+      activeSubject,
     });
     setMarksState(next);
     setDirtyMarksMap(nextDirty);
@@ -605,15 +603,42 @@ export const useExamResultState = () => {
       }
 
       if (studentsToDelete.length > 0) {
-        const deleteTargets = studentsToDelete.map((s) => ({
-          institution_id: resolvedInstitutionId,
-          exam_id: selectedExamId,
-          subject_id: activeSubject.id || selectedSubjectId,
-          subject_name: activeSubject.name_bn,
-          class_id: selectedClassId,
-          student_id: s.student_id || s.id,
-          student_record_id: s.id,
-        }));
+        const canonicalSubId = activeSubject.id || selectedSubjectId;
+        const activeBnKey = normalizeSubjectNameKey(activeSubject?.name_bn);
+        const activeEnKey = normalizeSubjectNameKey(activeSubject?.name_en);
+        const deleteTargets: any[] = [];
+        studentsToDelete.forEach((s) => {
+          const targetSubIds = new Set<string>();
+          if (canonicalSubId) targetSubIds.add(canonicalSubId);
+          // Also include any legacy subject_id mark for this exact exam, class, student, and canonical subject name
+          if (activeBnKey || activeEnKey) {
+            examMarks.forEach((m) => {
+              if (
+                !m?.subject_id ||
+                m.exam_id !== selectedExamId ||
+                (selectedClassId && m.class_id && m.class_id !== selectedClassId) ||
+                !doesMarkMatchStudent(m, s)
+              ) {
+                return;
+              }
+              const mName = normalizeSubjectNameKey(m.subject_name);
+              if (mName && ((activeBnKey && mName === activeBnKey) || (activeEnKey && mName === activeEnKey))) {
+                targetSubIds.add(String(m.subject_id));
+              }
+            });
+          }
+          targetSubIds.forEach((sid) => {
+            deleteTargets.push({
+              institution_id: resolvedInstitutionId,
+              exam_id: selectedExamId,
+              subject_id: sid,
+              subject_name: activeSubject.name_bn,
+              class_id: selectedClassId,
+              student_id: s.student_id || s.id,
+              student_record_id: s.id,
+            });
+          });
+        });
         const delRes = await deleteMarks(deleteTargets, { silentToast: bothOps });
         deleteOk = Boolean(delRes?.success);
         if (deleteOk) {
@@ -666,9 +691,12 @@ export const useExamResultState = () => {
   };
 
   const tabulationSubjects = useMemo(() => {
-    const mappedIds = new Set(classSubjects.map((sub) => String(sub?.id || '')));
+    // When this class has active curriculum subjects, use them strictly (excludes deleted subjects and prevents duplicates)
+    if (classSubjects.length > 0) return classSubjects;
+
     const extras: any[] = [];
     const seenExtraIds = new Set<string>();
+    const seenExtraNames = new Set<string>();
     const selectedMarks = examMarks.filter(
       (m) =>
         m.exam_id === selectedExamId &&
@@ -677,20 +705,16 @@ export const useExamResultState = () => {
     for (const std of classStudents) {
       for (const m of selectedMarks) {
         if (!doesMarkMatchStudent(m, std)) continue;
-        const subId = String(m?.subject_id || '');
-        if (!subId || mappedIds.has(subId) || seenExtraIds.has(subId)) continue;
         const meta = findSubjectMetaForMark(m, subjects);
-        if (meta && meta.class_id && meta.class_id !== 'all' && selectedClassId && meta.class_id !== selectedClassId) {
-          continue;
-        }
-        // Exclude deleted orphan subjects from active editable exams while preserving them on locked/published historical transcripts
-        if (!meta && !isExamLocked) {
-          continue;
-        }
-        seenExtraIds.add(subId);
+        if (subjects.length > 0 && !meta) continue;
+        const subId = String(meta?.id || m?.subject_id || '');
+        const nameKey = normalizeSubjectNameKey(meta?.name_bn || meta?.name_en || m?.subject_name);
+        if ((subId && seenExtraIds.has(subId)) || (nameKey && seenExtraNames.has(nameKey))) continue;
+        if (subId) seenExtraIds.add(subId);
+        if (nameKey) seenExtraNames.add(nameKey);
         extras.push(
           meta || {
-            id: subId,
+            id: subId || `extra-${extras.length}`,
             name_bn: m.subject_name || 'অতিরিক্ত বিষয়',
             name_en: m.subject_name || 'Extra Subject',
             full_marks: resolveFullMarks(undefined, m, 100),
@@ -699,8 +723,8 @@ export const useExamResultState = () => {
         );
       }
     }
-    return extras.length > 0 ? [...classSubjects, ...extras] : classSubjects;
-  }, [classSubjects, examMarks, selectedExamId, selectedClassId, classStudents, subjects, isExamLocked]);
+    return extras;
+  }, [classSubjects, examMarks, selectedExamId, selectedClassId, classStudents, subjects]);
 
   const tabulationData = useMemo(
     () =>
@@ -713,7 +737,7 @@ export const useExamResultState = () => {
         allSubjects: subjects,
         requiredSubjectsCountOverride: classSubjects.length,
         requiredSubjectIds: classSubjects.map((s) => String(s?.id || '')).filter(Boolean),
-        includeArchivedSubjects: isExamLocked,
+        includeArchivedSubjects: false,
         marksState,
         dirtyMarksMap,
         selectedSubjectId,
@@ -727,7 +751,6 @@ export const useExamResultState = () => {
       tabulationSubjects,
       subjects,
       classSubjects,
-      isExamLocked,
       marksState,
       dirtyMarksMap,
       selectedSubjectId,

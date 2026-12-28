@@ -125,25 +125,168 @@ export function resolveFullMarks(subject?: any, mark?: any, fallbackFull: number
   return 100;
 }
 
+export function normalizeSubjectNameKey(name?: unknown): string {
+  return String(name ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 /**
- * Deduplicates a student's marks for a single exam by subject key, keeping the latest entry.
- * Shared across Tabulation, Marksheet, Student/Guardian, Document Engine & Public Portal so every view agrees.
+ * Returns active curriculum subjects for a class (or institution if classId omitted),
+ * deduplicating by exact subject ID and normalized subject name (preferring class-specific over 'all').
  */
-export function deduplicateStudentMarksBySubject<T = any>(marks: T[]): T[] {
+export function deduplicateClassSubjects<T = any>(
+  subjects: T[] | undefined,
+  classId?: string | null
+): T[] {
+  if (!Array.isArray(subjects) || subjects.length === 0) return [];
+  const normClassId = String(classId ?? '').trim();
+  const filtered = normClassId
+    ? subjects.filter(
+        (s: any) =>
+          !s?.class_id ||
+          s.class_id === 'all' ||
+          String(s.class_id).trim() === normClassId
+      )
+    : subjects.slice();
+
+  const result: T[] = [];
+  const seenIds = new Set<string>();
+  const nameToIdx = new Map<string, number>();
+
+  for (const sub of filtered as any[]) {
+    if (!sub) continue;
+    const subId = String(sub.id ?? '').trim();
+    if (subId && seenIds.has(subId)) continue;
+
+    const nameKey =
+      normalizeSubjectNameKey(sub.name_bn) || normalizeSubjectNameKey(sub.name_en);
+    const existingIdx = nameKey ? nameToIdx.get(nameKey) : undefined;
+
+    if (existingIdx !== undefined) {
+      const existing: any = result[existingIdx];
+      const existingIsExact = Boolean(
+        normClassId && String(existing?.class_id ?? '').trim() === normClassId
+      );
+      const currentIsExact = Boolean(
+        normClassId && String(sub.class_id ?? '').trim() === normClassId
+      );
+      // Prefer class-specific subject definition over global 'all' subject with the same name
+      if (currentIsExact && !existingIsExact) {
+        result[existingIdx] = sub;
+        if (subId) seenIds.add(subId);
+      }
+      continue;
+    }
+
+    if (subId) seenIds.add(subId);
+    if (nameKey) nameToIdx.set(nameKey, result.length);
+    result.push(sub);
+  }
+
+  return result;
+}
+
+/**
+ * Matches a student's mark to a curriculum subject: exact subject_id first, then normalized subject name.
+ */
+export function findMarkForSubject<T = any>(
+  marks: T[] | undefined,
+  subject: any
+): T | undefined {
+  if (!Array.isArray(marks) || marks.length === 0 || !subject) return undefined;
+  const subId = String(subject.id ?? '').trim();
+  if (subId) {
+    const exact = marks.find((m: any) => String(m?.subject_id ?? '').trim() === subId);
+    if (exact) return exact;
+  }
+  const subNameBn = normalizeSubjectNameKey(subject.name_bn);
+  const subNameEn = normalizeSubjectNameKey(subject.name_en);
+  if (!subNameBn && !subNameEn) return undefined;
+  return marks.find((m: any) => {
+    const markName = normalizeSubjectNameKey(m?.subject_name);
+    return Boolean(
+      markName &&
+        ((subNameBn && markName === subNameBn) || (subNameEn && markName === subNameEn))
+    );
+  });
+}
+
+/**
+ * Deduplicates a student's marks for a single exam by canonical subject key.
+ * When activeSubjects is provided, marks with legacy/recreated subject IDs for the same
+ * subject name merge into the single canonical subject (exact subject_id match wins over name-only match).
+ */
+export function deduplicateStudentMarksBySubject<T = any>(
+  marks: T[],
+  activeSubjects?: any[],
+  preferredClassId?: string | null
+): T[] {
   const deduped: T[] = [];
-  const keyToIdx = new Map<string, number>();
+  const keyToMeta = new Map<string, { idx: number; isExactId: boolean }>();
+  const hasActiveSubjects = Array.isArray(activeSubjects) && activeSubjects.length > 0;
+
   (marks || []).forEach((m: any, idx) => {
     if (!m) return;
-    const key = String(m.subject_id || m.subject_name || `row-${idx}`);
-    const existingIdx = keyToIdx.get(key);
-    if (existingIdx !== undefined) {
-      deduped[existingIdx] = m;
+    const matchedSub = hasActiveSubjects
+      ? findSubjectMetaForMark(m, activeSubjects, preferredClassId)
+      : undefined;
+    const isExactId = Boolean(
+      matchedSub?.id && String(m.subject_id ?? '').trim() === String(matchedSub.id).trim()
+    );
+    const key = matchedSub?.id
+      ? `sub:${String(matchedSub.id).trim()}`
+      : normalizeSubjectNameKey(m.subject_name)
+      ? `name:${normalizeSubjectNameKey(m.subject_name)}`
+      : String(m.subject_id || `row-${idx}`);
+
+    const existing = keyToMeta.get(key);
+    if (existing !== undefined) {
+      // Never let a name-only fallback overwrite an exact subject_id match
+      if (existing.isExactId && !isExactId) return;
+      deduped[existing.idx] = m;
+      existing.isExactId = isExactId;
     } else {
-      keyToIdx.set(key, deduped.length);
+      keyToMeta.set(key, { idx: deduped.length, isExactId });
       deduped.push(m);
     }
   });
   return deduped;
+}
+
+/**
+ * Filters a student's marks to only active curriculum subjects (excluding deleted subjects
+ * and subjects from unrelated classes) and deduplicates merged legacy IDs cleanly.
+ * Historical DB rows remain untouched; this operates purely in evaluation/rendering logic.
+ */
+export function filterMarksToActiveCurriculum<T = any>(
+  marks: T[] | undefined,
+  allSubjects?: any[],
+  classId?: string | null
+): T[] {
+  const safeMarks = Array.isArray(marks) ? marks : [];
+  if (safeMarks.length === 0) return [];
+  const safeSubjects = Array.isArray(allSubjects) ? allSubjects : [];
+  if (safeSubjects.length === 0) {
+    return deduplicateStudentMarksBySubject(safeMarks);
+  }
+
+  const normClassId = String(classId ?? '').trim();
+  const classSubjects = normClassId
+    ? deduplicateClassSubjects(safeSubjects, normClassId)
+    : deduplicateClassSubjects(safeSubjects);
+
+  // When this class has active curriculum subjects configured, strictly scope to them.
+  // When the class has 0 subjects configured yet, still exclude deleted subjects not in institution subjects.
+  const useClassScope = Boolean(normClassId && classSubjects.length > 0);
+  const lookupPool = useClassScope ? classSubjects : deduplicateClassSubjects(safeSubjects);
+  const scopeClassArg = useClassScope ? normClassId : undefined;
+
+  const filtered = safeMarks.filter((m: any) =>
+    Boolean(findSubjectMetaForMark(m, lookupPool, scopeClassArg))
+  );
+  return deduplicateStudentMarksBySubject(filtered, lookupPool, scopeClassArg);
 }
 
 /**
@@ -384,32 +527,96 @@ export function calculateCanonicalOverallGrade(params: {
   return { grade: 'D (উত্তীর্ণ)', letter: 'D', color: 'text-orange-600', isPassed: true };
 }
 
-export function findSubjectMetaForMark(mark: any, subjects?: any[]): any | undefined {
+export function findSubjectMetaForMark(
+  mark: any,
+  subjects?: any[],
+  preferredClassId?: string | null
+): any | undefined {
   if (!mark || !Array.isArray(subjects) || subjects.length === 0) return undefined;
-  return subjects.find(
-    (s) =>
-      (mark.subject_id && s.id === mark.subject_id) ||
-      (mark.subject_name && (s.name_bn === mark.subject_name || s.name_en === mark.subject_name))
-  );
+  const normClassId = String(preferredClassId ?? '').trim();
+  const markSubId = String(mark.subject_id ?? '').trim();
+  const markName = normalizeSubjectNameKey(mark.subject_name);
+
+  const isExactClass = (s: any) =>
+    Boolean(normClassId && String(s?.class_id ?? '').trim() === normClassId);
+  const isClassCompatible = (s: any) =>
+    !normClassId ||
+    !s?.class_id ||
+    s.class_id === 'all' ||
+    String(s.class_id).trim() === normClassId;
+  const nameMatches = (s: any) => {
+    if (!markName) return false;
+    const bn = normalizeSubjectNameKey(s?.name_bn);
+    const en = normalizeSubjectNameKey(s?.name_en);
+    return Boolean((bn && bn === markName) || (en && en === markName));
+  };
+
+  if (normClassId) {
+    // 1. Exact subject_id match within exact class, then class-compatible ('all')
+    if (markSubId) {
+      const exactClassId = subjects.find(
+        (s) => isExactClass(s) && String(s?.id ?? '').trim() === markSubId
+      );
+      if (exactClassId) return exactClassId;
+      const compatId = subjects.find(
+        (s) => isClassCompatible(s) && String(s?.id ?? '').trim() === markSubId
+      );
+      if (compatId) return compatId;
+    }
+    // 2. Normalized subject_name match within exact class, then class-compatible ('all')
+    if (markName) {
+      const exactClassName = subjects.find((s) => isExactClass(s) && nameMatches(s));
+      if (exactClassName) return exactClassName;
+      const compatName = subjects.find((s) => isClassCompatible(s) && nameMatches(s));
+      if (compatName) return compatName;
+    }
+    return undefined;
+  }
+
+  // Without preferredClassId: exact subject_id match first, then normalized subject_name match
+  if (markSubId) {
+    const exactId = subjects.find((s) => String(s?.id ?? '').trim() === markSubId);
+    if (exactId) return exactId;
+  }
+  if (markName) {
+    return subjects.find((s) => nameMatches(s));
+  }
+  return undefined;
 }
 
 export function evaluateStudentMarksAggregate(params: {
   marks: any[];
   subjects?: any[];
+  classId?: string | null;
   isMadrasa?: boolean;
 }): StudentAggregateEvaluation {
-  const { marks, subjects, isMadrasa = false } = params;
+  const { marks, subjects, classId, isMadrasa = false } = params;
   let totalObtained = 0;
   let totalFull = 0;
   let failCount = 0;
   let absentCount = 0;
   let totalGpaPoints = 0;
 
-  // Deduplicate by subject_id (keep latest entry)
-  const dedupedMarks = deduplicateStudentMarksBySubject(marks || []);
+  const inferredClassId =
+    String(classId ?? '').trim() ||
+    String((marks || []).find((m: any) => Boolean(m?.class_id))?.class_id ?? '').trim();
+  const hasSubjects = Array.isArray(subjects) && subjects.length > 0;
+  const dedupedMarks = hasSubjects
+    ? filterMarksToActiveCurriculum(marks || [], subjects, inferredClassId || undefined)
+    : deduplicateStudentMarksBySubject(marks || []);
+
+  const activeLookup = hasSubjects
+    ? inferredClassId && deduplicateClassSubjects(subjects, inferredClassId).length > 0
+      ? deduplicateClassSubjects(subjects, inferredClassId)
+      : deduplicateClassSubjects(subjects)
+    : undefined;
+  const lookupClassArg =
+    inferredClassId && hasSubjects && deduplicateClassSubjects(subjects, inferredClassId).length > 0
+      ? inferredClassId
+      : undefined;
 
   const evaluatedMarks: EvaluatedMarkEntry[] = dedupedMarks.map((m, idx) => {
-    const subMeta = findSubjectMetaForMark(m, subjects);
+    const subMeta = findSubjectMetaForMark(m, activeLookup || subjects, lookupClassArg);
     const isAbsent = Boolean(m.is_absent);
     const fullMarks = resolveFullMarks(subMeta, m, 100);
     const passMarks = resolvePassMarks(fullMarks, subMeta?.pass_marks, m.pass_marks);
@@ -435,8 +642,8 @@ export function evaluateStudentMarksAggregate(params: {
 
     return {
       raw: m,
-      subjectId: String(m.subject_id || subMeta?.id || `sub-${idx}`),
-      subjectName: String(m.subject_name || subMeta?.name_bn || subMeta?.name_en || `বিষয় ${idx + 1}`),
+      subjectId: String(subMeta?.id || m.subject_id || `sub-${idx}`),
+      subjectName: String(subMeta?.name_bn || subMeta?.name_en || m.subject_name || `বিষয় ${idx + 1}`),
       fullMarks,
       passMarks,
       obtainedMarks,

@@ -3,9 +3,12 @@ import { formatMeritOrdinalBn } from './documentOptions';
 import {
   calculateCanonicalOverallGrade,
   calculateCanonicalSubjectGrade,
-  deduplicateStudentMarksBySubject,
+  deduplicateClassSubjects,
   doesMarkMatchStudent,
+  filterMarksToActiveCurriculum,
+  findMarkForSubject,
   findSubjectMetaForMark,
+  normalizeSubjectNameKey,
   resolveFullMarks,
   resolveHistoricalExamClassId,
   resolveObtainedMarks,
@@ -36,17 +39,20 @@ export function evaluateStudentExamResult(params: {
     activeExam && activeExam.status !== 'Published' && !activeExam.approved_by_principal
   );
 
-  const studentExamMarks = deduplicateStudentMarksBySubject(
-    (examMarks || []).filter(
-      (m) => (!activeExam?.id || m.exam_id === activeExam.id) && doesMarkMatchStudent(m, student)
-    )
+  const rawStudentExamMarks = (examMarks || []).filter(
+    (m) => (!activeExam?.id || m.exam_id === activeExam.id) && doesMarkMatchStudent(m, student)
+  );
+  const effectiveClassId = resolveHistoricalExamClassId(rawStudentExamMarks, student);
+  const studentExamMarks = filterMarksToActiveCurriculum(
+    rawStudentExamMarks,
+    subjects || [],
+    effectiveClassId || undefined
   );
 
-  const effectiveClassId = resolveHistoricalExamClassId(studentExamMarks, student);
-  const classCurriculumSubjects = (subjects || []).filter(
-    (s) => !s.class_id || s.class_id === effectiveClassId || s.class_id === 'all'
-  );
-  const baseCurriculum = classCurriculumSubjects.length > 0 ? classCurriculumSubjects : (subjects || []);
+  const classCurriculumSubjects = deduplicateClassSubjects(subjects || [], effectiveClassId || undefined);
+  const baseCurriculum = effectiveClassId
+    ? classCurriculumSubjects
+    : deduplicateClassSubjects(subjects || []);
 
   let calcTotalObtained = 0;
   let calcTotalFull = 0;
@@ -82,7 +88,7 @@ export function evaluateStudentExamResult(params: {
     }
 
     return {
-      subject_name: m.subject_name || subjectMeta?.name_bn || subjectMeta?.name_en || `বিষয় ${idx + 1}`,
+      subject_name: subjectMeta?.name_bn || subjectMeta?.name_en || m.subject_name || `বিষয় ${idx + 1}`,
       full_marks: maxM,
       obtained_marks: isAbsent ? 'অনুপস্থিত' : ob,
       grade: subEval.letter,
@@ -95,15 +101,19 @@ export function evaluateStudentExamResult(params: {
 
   const usedMarkIds = new Set<string>();
   const usedSubjectKeys = new Set<string>();
+  const usedSubjectNames = new Set<string>();
   const liveSubjects: any[] = baseCurriculum.map((sub, idx) => {
-    const matchedMark = studentExamMarks.find(
-      (m) =>
-        m.subject_id === sub.id ||
-        (m.subject_name && (m.subject_name === sub.name_bn || m.subject_name === sub.name_en))
-    );
+    const matchedMark = findMarkForSubject(studentExamMarks, sub);
+    if (sub?.id) usedSubjectKeys.add(String(sub.id));
+    const subNameBn = normalizeSubjectNameKey(sub?.name_bn);
+    const subNameEn = normalizeSubjectNameKey(sub?.name_en);
+    if (subNameBn) usedSubjectNames.add(subNameBn);
+    if (subNameEn) usedSubjectNames.add(subNameEn);
     if (matchedMark) {
-      usedMarkIds.add(matchedMark.id);
+      if (matchedMark.id) usedMarkIds.add(matchedMark.id);
       if (matchedMark.subject_id) usedSubjectKeys.add(String(matchedMark.subject_id));
+      const matchedName = normalizeSubjectNameKey(matchedMark.subject_name);
+      if (matchedName) usedSubjectNames.add(matchedName);
       return evaluateMark(matchedMark, sub, idx);
     }
     return {
@@ -120,10 +130,18 @@ export function evaluateStudentExamResult(params: {
 
   studentExamMarks.forEach((m, idx) => {
     const subKey = String(m.subject_id || '');
-    if (!usedMarkIds.has(m.id) && (!subKey || !usedSubjectKeys.has(subKey))) {
-      if (subKey) usedSubjectKeys.add(subKey);
-      liveSubjects.push(evaluateMark(m, findSubjectMetaForMark(m, subjects), idx));
+    const meta = findSubjectMetaForMark(m, subjects || [], baseCurriculum.length > 0 ? effectiveClassId || undefined : undefined);
+    const nameKey = normalizeSubjectNameKey(meta?.name_bn || meta?.name_en || m.subject_name);
+    if (
+      (m.id && usedMarkIds.has(m.id)) ||
+      (subKey && usedSubjectKeys.has(subKey)) ||
+      (nameKey && usedSubjectNames.has(nameKey))
+    ) {
+      return;
     }
+    if (subKey) usedSubjectKeys.add(subKey);
+    if (nameKey) usedSubjectNames.add(nameKey);
+    liveSubjects.push(evaluateMark(m, meta, idx));
   });
 
   const computedAvgGpa =

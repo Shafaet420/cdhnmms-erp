@@ -1,11 +1,14 @@
 import {
   calculateCanonicalSubjectGrade,
   compareMeritCandidates,
-  deduplicateStudentMarksBySubject,
+  deduplicateClassSubjects,
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
+  filterMarksToActiveCurriculum,
+  findMarkForSubject,
   findSubjectMetaForMark,
   formatBengaliOrdinal,
+  normalizeSubjectNameKey,
   resolveExamClassCohort,
   resolveFullMarks,
   resolveHistoricalExamClassId,
@@ -77,8 +80,12 @@ export function computePublicMarksheetData(params: {
   const rawMarksList = effectiveExamId
     ? allStudentMarks.filter((m) => m.exam_id === effectiveExamId)
     : [];
-  const marksList = deduplicateStudentMarksBySubject(rawMarksList);
-  const effectiveClassId = resolveHistoricalExamClassId(marksList, searchedStudent);
+  const effectiveClassId = resolveHistoricalExamClassId(rawMarksList, searchedStudent);
+  const marksList = filterMarksToActiveCurriculum(
+    rawMarksList,
+    subjects || [],
+    effectiveClassId || undefined
+  );
   const studentClass =
     instClasses.find((c) => c.id === effectiveClassId) ||
     classes.find((c) => c.id === effectiveClassId) ||
@@ -101,11 +108,10 @@ export function computePublicMarksheetData(params: {
     };
   }
 
-  const classCurriculum = (subjects || []).filter(
-    (s) => !s.class_id || s.class_id === 'all' || s.class_id === effectiveClassId
-  );
+  const classCurriculum = deduplicateClassSubjects(subjects || [], effectiveClassId || undefined);
   const usedMarkIds = new Set<string>();
   const usedSubjectKeys = new Set<string>();
+  const usedSubjectNames = new Set<string>();
   const displayRows: PublicMarksheetDisplayRow[] = [];
 
   const toDisplayRow = (m: any, subjectMeta?: any): PublicMarksheetDisplayRow => {
@@ -123,7 +129,7 @@ export function computePublicMarksheetData(params: {
     const writtenVal = Number(m.written_marks ?? 0) || 0;
     const mcqVal = Number(m.mcq_marks ?? 0) || 0;
     return {
-      subject_name: m.subject_name || subjectMeta?.name_bn || subjectMeta?.name_en || 'বিষয়',
+      subject_name: subjectMeta?.name_bn || subjectMeta?.name_en || m.subject_name || 'বিষয়',
       max_marks: maxM,
       written_marks: isAbsent ? '-' : mcqVal > 0 ? `${writtenVal} + ${mcqVal}` : writtenVal,
       viva_or_practical: isAbsent ? '-' : (m.viva_or_practical ?? m.practical_marks ?? 0),
@@ -136,14 +142,17 @@ export function computePublicMarksheetData(params: {
   };
 
   classCurriculum.forEach((sub) => {
-    const matched = marksList.find(
-      (m) =>
-        m.subject_id === sub.id ||
-        (m.subject_name && (m.subject_name === sub.name_bn || m.subject_name === sub.name_en))
-    );
+    const matched = findMarkForSubject(marksList, sub);
+    if (sub?.id) usedSubjectKeys.add(String(sub.id));
+    const subBn = normalizeSubjectNameKey(sub?.name_bn);
+    const subEn = normalizeSubjectNameKey(sub?.name_en);
+    if (subBn) usedSubjectNames.add(subBn);
+    if (subEn) usedSubjectNames.add(subEn);
     if (matched) {
-      usedMarkIds.add(matched.id);
+      if (matched.id) usedMarkIds.add(matched.id);
       if (matched.subject_id) usedSubjectKeys.add(String(matched.subject_id));
+      const matchedName = normalizeSubjectNameKey(matched.subject_name);
+      if (matchedName) usedSubjectNames.add(matchedName);
       displayRows.push(toDisplayRow(matched, sub));
     } else {
       displayRows.push({
@@ -162,15 +171,28 @@ export function computePublicMarksheetData(params: {
 
   marksList.forEach((m) => {
     const subKey = String(m.subject_id || '');
-    if (!usedMarkIds.has(m.id) && (!subKey || !usedSubjectKeys.has(subKey))) {
-      if (subKey) usedSubjectKeys.add(subKey);
-      displayRows.push(toDisplayRow(m, findSubjectMetaForMark(m, subjects)));
+    const meta = findSubjectMetaForMark(
+      m,
+      subjects,
+      classCurriculum.length > 0 ? effectiveClassId || undefined : undefined
+    );
+    const nameKey = normalizeSubjectNameKey(meta?.name_bn || meta?.name_en || m.subject_name);
+    if (
+      (m.id && usedMarkIds.has(m.id)) ||
+      (subKey && usedSubjectKeys.has(subKey)) ||
+      (nameKey && usedSubjectNames.has(nameKey))
+    ) {
+      return;
     }
+    if (subKey) usedSubjectKeys.add(subKey);
+    if (nameKey) usedSubjectNames.add(nameKey);
+    displayRows.push(toDisplayRow(m, meta));
   });
 
   const agg = evaluateStudentMarksAggregate({
     marks: marksList,
     subjects,
+    classId: effectiveClassId || undefined,
     isMadrasa,
   });
 
@@ -198,11 +220,16 @@ export function computePublicMarksheetData(params: {
     const requiredSubjectsCount = classCurriculum.length;
     const rankedTotals = classmates
       .map((cm) => {
-        const cmMarks = examMarksForExam.filter((m) => doesMarkMatchStudent(m, cm));
+        const cmMarks = filterMarksToActiveCurriculum(
+          examMarksForExam.filter((m) => doesMarkMatchStudent(m, cm)),
+          subjects || [],
+          effectiveClassId || undefined
+        );
         if (cmMarks.length > 0) {
           const cmAgg = evaluateStudentMarksAggregate({
             marks: cmMarks,
             subjects,
+            classId: effectiveClassId || undefined,
             isMadrasa,
           });
           return {

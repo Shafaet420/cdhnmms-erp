@@ -17,9 +17,10 @@ import { findInstitutionByIdExact } from '../../db/institutions.ts';
 import { isMadrasaCategory } from '../../utils/institutionCategory.ts';
 import {
   compareMeritCandidates,
-  deduplicateStudentMarksBySubject,
+  deduplicateClassSubjects,
   doesMarkMatchStudent,
   evaluateStudentMarksAggregate,
+  filterMarksToActiveCurriculum,
   resolveExamClassCohort,
   resolveHistoricalExamClassId,
 } from '../../utils/examGradingEngine.ts';
@@ -168,8 +169,9 @@ function computeMeritPosition(
     targetClassId,
     targetStudent
   );
-  const requiredSubjectsCount = (tenantSubjects || []).filter(
-    (sub: any) => !sub?.class_id || sub.class_id === 'all' || String(sub.class_id) === targetClassId
+  const requiredSubjectsCount = deduplicateClassSubjects(
+    tenantSubjects || [],
+    targetClassId || undefined
   ).length;
   const marksByKey = new Map<string, any[]>();
   const addBucket = (key: string, mark: any) => {
@@ -215,6 +217,7 @@ function computeMeritPosition(
       const agg = evaluateStudentMarksAggregate({
         marks: cmMarks,
         subjects: tenantSubjects,
+        classId: targetClassId || undefined,
         isMadrasa,
       });
       const isFullyEvaluated =
@@ -561,18 +564,22 @@ export function registerPublicWebsiteRoutes(app: Express) {
           subject_id: String(raw?.subject_id || raw?.subjectId || meta.subject_id || ''),
         };
       });
-      const studentMarks = deduplicateStudentMarksBySubject(
-        normalizedMarks.filter(
-          (m: any) =>
-            examCandidateIds.has(String(m.exam_id || '')) &&
-            doesMarkMatchStudent(m, matchedStudent)
-        )
+      const rawStudentMarks = normalizedMarks.filter(
+        (m: any) =>
+          examCandidateIds.has(String(m.exam_id || '')) &&
+          doesMarkMatchStudent(m, matchedStudent)
+      );
+      const historicalClassId = resolveHistoricalExamClassId(rawStudentMarks, matchedStudent);
+      const studentMarks = filterMarksToActiveCurriculum(
+        rawStudentMarks,
+        tenantSubjects,
+        historicalClassId || undefined
       );
 
-      const historicalClassId = resolveHistoricalExamClassId(studentMarks, matchedStudent);
       const aggregate = evaluateStudentMarksAggregate({
         marks: studentMarks,
         subjects: tenantSubjects,
+        classId: historicalClassId || undefined,
         isMadrasa,
       });
       const aggregatePct =

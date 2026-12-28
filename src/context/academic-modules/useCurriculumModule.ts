@@ -21,6 +21,7 @@ import {
 } from '../../mock/initialData';
 import { isMadrasaCategory } from '../../utils/institutionCategory';
 import { isDemoSeedEnabled } from '../../utils/seedPolicy';
+import { normalizeSubjectNameKey } from '../../utils/examGradingEngine';
 
 const CLASS_INST_MAP = new Map<string, string>(
   initialClasses.map((c) => [c.id, c.institution_id || 'inst-001'])
@@ -655,6 +656,26 @@ export function useCurriculumModule({
   const addSubject = (data: Omit<AcademicSubject, 'id'>): AcademicSubject => {
     const targetInst = data.institution_id || currentInstId || 'inst-001';
     const prevSubjects = subjectsRef.current;
+    const incomingClassId = String(data.class_id || 'all').trim();
+    const incomingBn = normalizeSubjectNameKey(data.name_bn);
+    const incomingEn = normalizeSubjectNameKey(data.name_en);
+    const existingDuplicate = prevSubjects.find((s) => {
+      if (!isTargetTenantItem(s.institution_id, targetInst)) return false;
+      if (String(s.class_id || 'all').trim() !== incomingClassId) return false;
+      const sBn = normalizeSubjectNameKey(s.name_bn);
+      const sEn = normalizeSubjectNameKey(s.name_en);
+      return Boolean(
+        (incomingBn && sBn && incomingBn === sBn) ||
+          (!incomingBn && incomingEn && sEn && incomingEn === sEn)
+      );
+    });
+    if (existingDuplicate) {
+      showToast(
+        `এই শ্রেণিতে "${data.name_bn || data.name_en}" বিষয়টি ইতিমধ্যে যুক্ত আছে।`,
+        'warning'
+      );
+      return existingDuplicate;
+    }
     const newSubject: AcademicSubject = {
       ...data,
       id: `sub-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,

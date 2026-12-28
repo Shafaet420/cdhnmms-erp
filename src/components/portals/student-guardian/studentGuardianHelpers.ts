@@ -1,9 +1,12 @@
 import {
   calculateCanonicalOverallGrade,
   calculateCanonicalSubjectGrade,
-  deduplicateStudentMarksBySubject,
+  deduplicateClassSubjects,
+  filterMarksToActiveCurriculum,
+  findMarkForSubject,
   findSubjectMetaForMark,
   formatBengaliOrdinal,
+  normalizeSubjectNameKey,
   resolveFullMarks,
   resolveHistoricalExamClassId,
   resolveObtainedMarks,
@@ -211,11 +214,13 @@ export const buildStudentMarksheetSummary = (params: {
 }): StudentMarksheetSummary => {
   const { student, stdMarks, subjects, resultSummaries, selectedExamId, isMadrasa = false } = params;
 
-  const dedupedMarks = deduplicateStudentMarksBySubject(stdMarks || []);
-  const effectiveClassId = resolveHistoricalExamClassId(dedupedMarks, student);
-  const classCurriculum = (subjects || []).filter(
-    (s) => !s.class_id || s.class_id === 'all' || s.class_id === effectiveClassId
+  const effectiveClassId = resolveHistoricalExamClassId(stdMarks || [], student);
+  const dedupedMarks = filterMarksToActiveCurriculum(
+    stdMarks || [],
+    subjects || [],
+    effectiveClassId || undefined
   );
+  const classCurriculum = deduplicateClassSubjects(subjects || [], effectiveClassId || undefined);
 
   let totalObtained = 0;
   let totalFull = 0;
@@ -251,7 +256,7 @@ export const buildStudentMarksheetSummary = (params: {
     }
 
     return {
-      subject_name: m.subject_name || subjectMeta?.name_bn || subjectMeta?.name_en || 'বিষয়',
+      subject_name: subjectMeta?.name_bn || subjectMeta?.name_en || m.subject_name || 'বিষয়',
       full_marks: maxM,
       obtained_marks: isAbsent ? 'অনুপস্থিত' : ob,
       grade: subEval.letter,
@@ -263,15 +268,19 @@ export const buildStudentMarksheetSummary = (params: {
 
   const usedMarkIds = new Set<string>();
   const usedSubjectKeys = new Set<string>();
+  const usedSubjectNames = new Set<string>();
   const subjectsData: any[] = classCurriculum.map((sub) => {
-    const matched = dedupedMarks.find(
-      (m) =>
-        m.subject_id === sub.id ||
-        (m.subject_name && (m.subject_name === sub.name_bn || m.subject_name === sub.name_en))
-    );
+    const matched = findMarkForSubject(dedupedMarks, sub);
+    if (sub?.id) usedSubjectKeys.add(String(sub.id));
+    const subBn = normalizeSubjectNameKey(sub?.name_bn);
+    const subEn = normalizeSubjectNameKey(sub?.name_en);
+    if (subBn) usedSubjectNames.add(subBn);
+    if (subEn) usedSubjectNames.add(subEn);
     if (matched) {
-      usedMarkIds.add(matched.id);
+      if (matched.id) usedMarkIds.add(matched.id);
       if (matched.subject_id) usedSubjectKeys.add(String(matched.subject_id));
+      const matchedName = normalizeSubjectNameKey(matched.subject_name);
+      if (matchedName) usedSubjectNames.add(matchedName);
       return evaluateStudentMark(matched, sub);
     }
     return {
@@ -286,10 +295,22 @@ export const buildStudentMarksheetSummary = (params: {
 
   dedupedMarks.forEach((m) => {
     const subKey = String(m.subject_id || '');
-    if (!usedMarkIds.has(m.id) && (!subKey || !usedSubjectKeys.has(subKey))) {
-      if (subKey) usedSubjectKeys.add(subKey);
-      subjectsData.push(evaluateStudentMark(m, findSubjectMetaForMark(m, subjects)));
+    const meta = findSubjectMetaForMark(
+      m,
+      subjects,
+      classCurriculum.length > 0 ? effectiveClassId || undefined : undefined
+    );
+    const nameKey = normalizeSubjectNameKey(meta?.name_bn || meta?.name_en || m.subject_name);
+    if (
+      (m.id && usedMarkIds.has(m.id)) ||
+      (subKey && usedSubjectKeys.has(subKey)) ||
+      (nameKey && usedSubjectNames.has(nameKey))
+    ) {
+      return;
     }
+    if (subKey) usedSubjectKeys.add(subKey);
+    if (nameKey) usedSubjectNames.add(nameKey);
+    subjectsData.push(evaluateStudentMark(m, meta));
   });
 
   const avgNum =

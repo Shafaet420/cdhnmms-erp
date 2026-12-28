@@ -3,8 +3,10 @@ import { ArrowUpRight, Eye, Heart, Lock } from 'lucide-react';
 import { UnifiedExamStats } from './unifiedDashboardHelpers';
 import {
   calculateCanonicalSubjectGrade,
+  filterMarksToActiveCurriculum,
   findSubjectMetaForMark,
   resolveFullMarks,
+  resolveHistoricalExamClassId,
   resolveObtainedMarks,
   resolvePassMarks,
 } from '../../../utils/examGradingEngine';
@@ -20,6 +22,7 @@ interface UnifiedFinanceResultsNoticesColumnProps {
   exams: any[];
   latestExam?: any;
   subjects?: any[];
+  studentClassId?: string;
   examStats: UnifiedExamStats;
   studentMarks: any[];
   studentAchievements: any[];
@@ -36,6 +39,7 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
   exams,
   latestExam,
   subjects = [],
+  studentClassId,
   examStats,
   studentMarks,
   studentAchievements,
@@ -168,10 +172,17 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
             </button>
           </div>
 
-          {studentMarks.length > 0 ? (
+          {(() => {
+            const effectiveClassId = studentClassId || resolveHistoricalExamClassId(studentMarks);
+            const activeStudentMarks = filterMarksToActiveCurriculum(
+              studentMarks,
+              subjects,
+              effectiveClassId || undefined
+            );
+            return activeStudentMarks.length > 0 ? (
             <div className="space-y-3">
-              {studentMarks.slice(0, 5).map((mk, idx) => {
-                const subMeta = findSubjectMetaForMark(mk, subjects);
+              {activeStudentMarks.slice(0, 5).map((mk, idx) => {
+                const subMeta = findSubjectMetaForMark(mk, subjects, effectiveClassId || undefined);
                 const fullMarks = resolveFullMarks(subMeta, mk, 100);
                 const passMarks = resolvePassMarks(fullMarks, subMeta?.pass_marks, mk.pass_marks);
                 const obtained = resolveObtainedMarks(mk);
@@ -187,7 +198,7 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
                   <div key={mk.id || idx} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-slate-800 dark:text-slate-200">
-                        {mk.subject_name || subMeta?.name_bn || subMeta?.name_en || `বিষয় #${idx + 1}`}
+                        {subMeta?.name_bn || subMeta?.name_en || mk.subject_name || `বিষয় #${idx + 1}`}
                       </span>
                       <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                         {mk.is_absent ? 'অনুপস্থিত (F)' : `${obtained}/${fullMarks} (${grade})`}
@@ -215,7 +226,8 @@ export const UnifiedFinanceResultsNoticesColumn: React.FC<UnifiedFinanceResultsN
                 প্রতিষ্ঠান কর্তৃপক্ষ পরীক্ষার ফলাফল চূড়ান্তভাবে প্রকাশ (Publish) করলে বিষয়ভিত্তিক নম্বর ও জিপিএ এখানে স্বয়ংক্রিয়ভাবে প্রদর্শিত হবে।
               </p>
             </div>
-          )}
+          );
+          })()}
 
           {/* Student Achievements Preview */}
           {studentAchievements.length > 0 && (

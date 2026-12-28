@@ -2,11 +2,13 @@ import {
   calculateCanonicalSubjectGrade,
   calculateCanonicalOverallGrade,
   compareMeritCandidates,
-  deduplicateStudentMarksBySubject,
   doesMarkMatchStudent,
   escapeSafeCsvCell,
+  filterMarksToActiveCurriculum,
+  findMarkForSubject,
   findSubjectMetaForMark,
   formatBengaliOrdinal,
+  normalizeSubjectNameKey,
   resolveFullMarks,
   resolveObtainedMarks,
   resolvePassMarks,
@@ -157,7 +159,11 @@ export function computeTabulationData(params: {
         doesMarkMatchStudent(m, std) &&
         (!selectedClassId || !m.class_id || m.class_id === selectedClassId)
     );
-    const stdMarks = deduplicateStudentMarksBySubject(rawStdMarks);
+    const stdMarks = filterMarksToActiveCurriculum(
+      rawStdMarks,
+      subjectLookupPool,
+      selectedClassId || undefined
+    );
 
     let totalObtained = 0;
     let totalFull = 0;
@@ -167,8 +173,23 @@ export function computeTabulationData(params: {
     let enteredCount = 0;
     let requiredEnteredCount = 0;
 
+    const usedMarkIds = new Set<string>();
+    const mappedSubjectIds = new Set<string>();
+    const mappedSubjectNames = new Set<string>();
+
     const subjectBreakdown: SubjectBreakdownItem[] = classSubjects.map((sub) => {
-      const found = stdMarks.find((m) => m.subject_id === sub.id);
+      const found = findMarkForSubject(stdMarks, sub);
+      if (sub?.id) mappedSubjectIds.add(String(sub.id));
+      const subBn = normalizeSubjectNameKey(sub?.name_bn);
+      const subEn = normalizeSubjectNameKey(sub?.name_en);
+      if (subBn) mappedSubjectNames.add(subBn);
+      if (subEn) mappedSubjectNames.add(subEn);
+      if (found) {
+        if (found.id) usedMarkIds.add(found.id);
+        if (found.subject_id) mappedSubjectIds.add(String(found.subject_id));
+        const foundName = normalizeSubjectNameKey(found.subject_name);
+        if (foundName) mappedSubjectNames.add(foundName);
+      }
       const isDirtyLive = selectedSubjectId === sub.id && Boolean(dirtyMarksMap[std.id]);
       const rawActiveInput = isDirtyLive ? marksState[std.id] : undefined;
       const isLiveCleared = Boolean(
@@ -252,27 +273,29 @@ export function computeTabulationData(params: {
       };
     });
 
-    const mappedSubjectIds = new Set(classSubjects.map((sub) => sub.id));
     const seenExtraSubjects = new Set<string>();
     for (const extraMark of stdMarks) {
       const extraSubId = String(extraMark?.subject_id || '');
-      if (!extraSubId || mappedSubjectIds.has(extraSubId) || seenExtraSubjects.has(extraSubId)) {
-        continue;
-      }
-      const extraSubMeta = findSubjectMetaForMark(extraMark, subjectLookupPool);
+      const extraSubMeta = findSubjectMetaForMark(
+        extraMark,
+        subjectLookupPool,
+        classSubjects.length > 0 ? selectedClassId || undefined : undefined
+      );
+      const extraNameKey = normalizeSubjectNameKey(
+        extraSubMeta?.name_bn || extraSubMeta?.name_en || extraMark?.subject_name
+      );
       if (
-        extraSubMeta &&
-        extraSubMeta.class_id &&
-        extraSubMeta.class_id !== 'all' &&
-        selectedClassId &&
-        extraSubMeta.class_id !== selectedClassId
+        (extraMark?.id && usedMarkIds.has(extraMark.id)) ||
+        (extraSubId && (mappedSubjectIds.has(extraSubId) || seenExtraSubjects.has(extraSubId))) ||
+        (extraNameKey && mappedSubjectNames.has(extraNameKey))
       ) {
         continue;
       }
-      if (!extraSubMeta && !includeArchivedSubjects) {
+      if (subjectLookupPool.length > 0 && !extraSubMeta && !includeArchivedSubjects) {
         continue;
       }
-      seenExtraSubjects.add(extraSubId);
+      if (extraSubId) seenExtraSubjects.add(extraSubId);
+      if (extraNameKey) mappedSubjectNames.add(extraNameKey);
       const extraFull = resolveFullMarks(extraSubMeta, extraMark, 100);
       const extraPass = resolvePassMarks(extraFull, extraSubMeta?.pass_marks, extraMark?.pass_marks);
       const isExtraAbsent = Boolean(extraMark?.is_absent);
